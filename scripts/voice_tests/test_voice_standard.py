@@ -206,6 +206,16 @@ check("голоса Камила/Айжан/Сезим: таблица каче�
       all(all(q in p["prompt"] for q in ("Presentation:", "Age:", "Pitch:", "Timbre:", "Texture:", "Loudness:",
                                          "Speech rate:", "Distinctiveness:", "Bishkek", "Kyrgyz", "Russian"))
           and "salon" not in p["prompt"].lower() and p["gender"] == "f" and len(p["script"]) <= 2000 for p in _salon))
+_v2 = {k: _clv.PRESETS[k] for k in _clv.SALON2_PRESETS}
+check("голоса v2 (Айжан 2, Сезим 2, Камила 2): описание ≤ 2000 (лимит OpenAI), рецепты docs — живой человек, "
+      "не диктор, окончания слов, оба языка с бишкекским кыргызским, тот же образец на двух языках, id созданного голоса",
+      all(len(p["prompt"]) <= 2000 and "not a radio or television announcer" in p["prompt"]
+          and "complete word endings" in p["prompt"] and "Bishkek Kyrgyz" in p["prompt"] and "Moscow" in p["prompt"]
+          and re.search(r"[ңөү]", p["script"]) and "здравствуйте" in p["script"].lower() and len(p["script"]) <= 2000
+          and p["voice_id"].startswith("voice_") and p["gender"] == "f" for p in _v2.values()), [len(p["prompt"]) for p in _v2.values()])
+check("Айжан 2 = те же качества голоса, что у Айжан (меняли только общие блоки — «по одному качеству»)",
+      _clv.PRESETS["aizhan"]["prompt"].split(" Delivery:")[0].replace("perceived 25–30", "") in
+      _v2["aizhan2"]["prompt"].replace("perceived 25–30", ""))
 
 print("\nПРОВАЛОВ:", failures)
 sys.exit(1 if failures else 0)

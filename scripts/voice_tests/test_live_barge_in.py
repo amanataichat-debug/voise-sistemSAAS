@@ -392,7 +392,8 @@ check("описания по качествам OpenAI: возраст, высо
           and "broadcast-quality" in v["prompt"] and "never reading aloud" in v["prompt"]
           and "not an announcer" not in v["prompt"] for v in OLD))
 check("голос держится на телефонной линии: чёткие согласные, без придыхания и хрипа",
-      all("phone line" in v["prompt"] and "no breathiness" in v["prompt"].lower() for v in clv.PRESETS.values()))
+      all("phone line" in v["prompt"] and "no breathiness" in v["prompt"].lower()
+          for k, v in clv.PRESETS.items() if k not in clv.SALON2_PRESETS))
 check("образец речи: оба языка, короткие фразы, ≤ 2000 символов; Азим — мужской род",
       all(re.search(r"[ңөү]", v["script"]) and "здравствуйте" in v["script"].lower() and len(v["script"]) <= 2000
           for v in clv.PRESETS.values()) and "записал:" in clv.PRESETS["azim"]["script"]

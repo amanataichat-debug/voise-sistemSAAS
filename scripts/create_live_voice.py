@@ -170,6 +170,93 @@ PRESETS.update({
 
 SALON_PRESETS = ("kamila", "aizhan", "sezim")
 
+# ─── 29.11.2026, вторая версия (aizhan2 / sezim2 / kamila2). Тест-звонки владельца: 1) Айжан — живее всех,
+# 2) Сезим, 3) Камила (ровнее высота голоса, разброс 2,3 полутона против 3,0 у Айжан по voice_listen.py; по
+# разбору — книжное «көмөктөшөт», «ватсап» латиницей, проглоченные окончания). По docs OpenAI custom-voices /
+# live-prompting: «real adult in a one-to-one conversation, not a television announcer», «complete word endings,
+# intelligible consonants, natural breaths», «avoid synthetic buzz… announcer cadence», акцент «audible and
+# sustained throughout», двуязычный голос — «describe how the voice should sound in each language» + оба языка в
+# script_hint, «change one quality at a time». Поэтому: у Айжан качества голоса те же, добавлены только общие
+# блоки (запись, языки, телефон); Сезим — темп спокойнее; Камила — выше и «вперёд» (низкий интимный тембр
+# на линии 8 кГц глохнет). Первая версия остаётся в реестре для сравнения.
+_RECORDING_V2 = (
+    "Recording and realism: sounds like a real adult in a one-to-one phone conversation — not a radio or "
+    "television announcer, not an audiobook narrator, not theatrical. Intelligible consonants, "
+    "complete word endings in both languages, light natural breaths. No synthetic buzz, no metallic or robotic "
+    "flatness, no breathy whisper, no vocal fry. Natural, varied sentence melody: questions rise like real "
+    "questions, statements settle, key words get a small lively lift."
+)
+_LANGS_V2 = (
+    "Languages and accent: a native of Bishkek, fully bilingual, equally warm in both. "
+    "Russian: everyday spoken Russian with standard, Moscow-like pronunciation, natural Russian stress and melody, "
+    "relaxed and simple, no accent, no bookish tone. Kyrgyz: native urban Bishkek Kyrgyz, "
+    "audible and sustained in every Kyrgyz sentence — clear rounded vowels ө and ү, the ң sound, natural Kyrgyz "
+    "stress and sentence melody, every suffix pronounced to the end; Russian everyday words inside Kyrgyz sound "
+    "natural, the way people in Bishkek mix them. No rural dialect, no Kazakh-like sound, no Russian accent in Kyrgyz."
+)
+_PHONE_V2 = (
+    "Phone: a warm, forward mid-range presence that stays rich and clear on a narrowband line."
+)
+_DELIVERY_V2 = (
+    "Delivery: a confident, warm consultant who enjoys people — relaxed, curious and attentive, never reading aloud. "
+    "A smile you can hear; emotionally responsive: a soft natural laugh when something is funny, genuine delight, "
+    "quiet sympathy, curious surprise. Short listening sounds (aha, mm, ооба) come easily."
+)
+_SCRIPT_V2 = (
+    "Алло, здравствуйте! Ага, слышу вас хорошо. Угу… понимаю, клиенты пишут, а ответить некому — обидно, да? "
+    "Смотрите, как у нас: заявка пришла — отвечаем сразу, хоть в ватсапе, хоть по телефону. Стоит семь тысяч "
+    "пятьсот сомов в месяц. Ха-ха, нет-нет, это все сначала так говорят! Давайте посчитаем: один менеджер — это "
+    "сколько в месяц? Вот. Мм, отлично. Тогда пришлю ссылку в ватсап прямо сейчас, а завтра в десять созвонимся — "
+    "удобно?\n"
+    "Саламатсызбы! Ооба, угуп жатам. Ыя, ыя… түшүнөм, клиент жазат, жооп бере турган адам жок — ошол жаман да. "
+    "Карасаңыз, бизде мындай: заявка келээри менен дароо жооп беребиз, ватсаптан да, телефондон да. Айына жети "
+    "миң беш жүз сом. Ха-ха, жок-жок, баары адегенде ушинтип айтат! Келиңиз, бирге эсептеп көрөлү: бир менеджер "
+    "айына канча турат? Ошо. Мм, сонун. Анда азыр ватсапка ссылка жиберем, эртең саат ондо сүйлөшөбүз — ыңгайлуубу?"
+)
+
+
+def _v2(person: str) -> str:
+    return " ".join((person, _DELIVERY_V2, _RECORDING_V2, _PHONE_V2, _LANGS_V2))
+
+
+PRESETS.update({
+    "aizhan2": {
+        "voice_id": "voice_6b0cb4515bec819195d80e3cdece776e",  # создан 29.11.2026 (та же организация OpenAI, что прод)
+        "title": "Айжан 2 — нежный мягкий женский (рус + кырг)",
+        "gender": "f",
+        "prompt": _v2("An original fictional adult woman's voice from Bishkek, Kyrgyzstan. Presentation: soft and very "
+                      "feminine, tender but grown-up and confident. Age: perceived 25–30. Pitch: mid, gentle and "
+                      "light, not childlike. Timbre: soft, silky, warm and rounded. Texture: smooth, satin-like. "
+                      "Loudness: gentle, moderate vocal effort, calm and close. Speech rate: calm, medium-slow, never "
+                      "rushed. Distinctiveness: moderately distinctive, sweet without being sugary."),
+        "script": _SCRIPT_V2,
+    },
+    "sezim2": {
+        "voice_id": "voice_6b0cb460d81c8191859e0c2126142864",  # создан 29.11.2026 (та же организация OpenAI, что прод)
+        "title": "Сезим 2 — тёплый звонкий женский (рус + кырг)",
+        "gender": "f",
+        "prompt": _v2("An original fictional adult woman's voice from Bishkek, Kyrgyzstan. Presentation: feminine, "
+                      "bright and charming. Age: perceived 25–30. Pitch: mid with a lively, musical lift, never "
+                      "shrill. Timbre: warm and clear with a velvety, rounded core. Texture: smooth and clean. "
+                      "Loudness: moderate, energetic but never loud. Speech rate: medium — lively but unhurried, "
+                      "easy to follow. Distinctiveness: moderately distinctive, cheerful, laughs easily."),
+        "script": _SCRIPT_V2,
+    },
+    "kamila2": {
+        "voice_id": "voice_6b0cb4743d488191b6773164ead92a2b",  # создан 29.11.2026 (та же организация OpenAI, что прод)
+        "title": "Камила 2 — бархатный женский (рус + кырг)",
+        "gender": "f",
+        "prompt": _v2("An original fictional adult woman's voice from Bishkek, Kyrgyzstan. Presentation: clearly "
+                      "feminine, elegant and pleasant. Age: perceived 27–33. Pitch: mid-low and relaxed — warm, not "
+                      "deep, never thin or shrill. Timbre: velvety, warm and rich with a soft round resonance. "
+                      "Texture: smooth and clean. Loudness: moderate and present, speaking forward to the listener, "
+                      "not hushed. Speech rate: relaxed medium with natural micro-pauses. Distinctiveness: "
+                      "moderately distinctive, memorable and soothing."),
+        "script": _SCRIPT_V2,
+    },
+})
+SALON2_PRESETS = ("aizhan2", "sezim2", "kamila2")
+
 
 def create_voice(api_key: str, name: str, prompt: str, script: str) -> dict:
     import httpx
@@ -241,8 +328,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--disable")
-    ap.add_argument("--preset", choices=sorted(PRESETS) + ["all", "salon"],
-                    help="all — все образцы; salon — Камила, Айжан, Сезим (бархатные женские, 29.11.2026)")
+    ap.add_argument("--preset", choices=sorted(PRESETS) + ["all", "salon", "salon2"],
+                    help="all — все образцы; salon — Камила, Айжан, Сезим (29.11.2026); salon2 — их вторая версия")
     ap.add_argument("--key")
     ap.add_argument("--title")
     ap.add_argument("--gender", choices=["m", "f"])
@@ -255,10 +342,16 @@ def main() -> None:
         return list_voices()
     if a.disable:
         return disable(a.disable.strip().lower())
-    if a.preset in ("all", "salon"):
+    if a.preset in ("all", "salon", "salon2"):
         if a.key or a.voice_id:
             ap.error("--preset all / salon создаёт несколько голосов сразу: без --key и --voice-id")
-        for name in (PRESETS if a.preset == "all" else SALON_PRESETS):
+        names = {"all": PRESETS, "salon": SALON_PRESETS, "salon2": SALON2_PRESETS}[a.preset]
+        for name in names:
+            vid = (PRESETS[name].get("voice_id") or "") if a.preset == "salon2" else ""
+            if vid:  # голос уже создан у OpenAI — только записать в базу
+                sys.argv = [sys.argv[0], "--preset", name, "--voice-id", vid]
+                main()
+                continue
             sys.argv = [sys.argv[0], "--preset", name] + (["--dry-run"] if a.dry_run else [])
             main()
         return

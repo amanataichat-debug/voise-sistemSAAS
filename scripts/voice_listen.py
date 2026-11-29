@@ -183,12 +183,17 @@ def main():
     ap.add_argument("--lang", default="auto", help="ky | ru | auto")
     ap.add_argument("--model", default="gpt-audio")
     ap.add_argument("--out", default=None)
+    ap.add_argument("--replies", help="replies.json стенда voice_bench: запись = только агент, без разметки")
     a = ap.parse_args()
     out = a.out or tempfile.mkdtemp(prefix="listen_")
     os.makedirs(out, exist_ok=True)
 
     pcm = to_wav(a.audio)
-    segs = diarize(a.audio, a.lang)
+    if a.replies:
+        segs = [dict(r, speaker="agent") for r in json.load(open(a.replies))["replies"]]
+        a.agent = "agent"
+    else:
+        segs = diarize(a.audio, a.lang)
     if not segs:
         sys.exit("Разметка пустая — нет речи?")
     talk = {}
@@ -201,7 +206,7 @@ def main():
     print(f"Перерасшифровываю {len(reps)} реплик агента…", flush=True)
     for r in reps:
         piece = cut(pcm, r["start"], r["end"])
-        if r["end"] - r["start"] >= 0.5:
+        if r["end"] - r["start"] >= 0.5 and not (a.replies and r["text"]):
             r["text"] = retranscribe(piece) or r["text"]
         r["ac"] = acoustics(piece, r["text"])
 
