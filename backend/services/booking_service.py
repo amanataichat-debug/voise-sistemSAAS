@@ -156,6 +156,9 @@ def parse_day(value) -> date:
     except ValueError:
         pass
     words = re.sub(r"[^\wәөүң.\-/ ]+", " ", raw).replace("ё", "е").split()
+    # звонок e5e932f4: модель передала «ближайшее время» — функция упала «Неверная дата»
+    if any(w.startswith(("ближайш", "скорее", "любо", "asap", "азыр", "сейчас", "кайсы")) for w in words):
+        return today
     for w in words:                                   # голос и переписка: «послезавтра», «эртең», «в субботу»
         if w in _DAY_WORDS:
             return today + timedelta(days=_DAY_WORDS[w])
@@ -691,14 +694,77 @@ def free_slots(db: Session, user, service=None, resource_id=None, day=None, days
     return out
 
 
+def parse_time_wish(text_value) -> Optional[Dict[str, Optional[int]]]:
+    """Пожелание по времени словами → минуты дня по Бишкеку: {exact, start, end}.
+    «14:30», «в 2:30» (салон: час до 8 — это день), «после 18», «до 12», «утром», «вечером», «кечинде»."""
+    raw = str(text_value or "").strip().lower().replace("ё", "е")
+    if not raw:
+        return None
+    start, end, exact = 0, 24 * 60, None
+
+    def _hm(h, m=0):
+        h = int(h)
+        if h < 8:                       # «в 2:30», «в 5» — в салоне это день/вечер
+            h += 12
+        return min(h, 23) * 60 + int(m or 0)
+
+    if re.search(r"утр|эртең менен|эртен менен", raw):
+        start, end = 6 * 60, 12 * 60
+    elif re.search(r"дн[её]м|обед|түштө|тушто|түштөн", raw):
+        start, end = 12 * 60, 17 * 60
+    elif re.search(r"вечер|кечинде|кечки|кечке", raw):
+        start, end = 17 * 60, 24 * 60
+    m_after = re.search(r"(?<![а-яәөүң])(?:после|позже|кийин|с)\s*(\d{1,2})(?:[:.](\d{2}))?", raw)
+    m_before = re.search(r"(?<![а-яәөүң])(?:до|раньше|чейин)\s*(\d{1,2})(?:[:.](\d{2}))?", raw)
+    if m_after:
+        start = _hm(m_after.group(1), m_after.group(2))
+    if m_before:
+        end = _hm(m_before.group(1), m_before.group(2))
+    if not m_after and not m_before:
+        m = re.search(r"\b(\d{1,2})[:.](\d{2})\b", raw) or re.search(r"(?:^|\bв\s*|\bна\s*|саат\s*)(\d{1,2})\b", raw)
+        if m:
+            exact = _hm(m.group(1), m.group(2) if m.lastindex and m.lastindex >= 2 else 0)
+    if exact is None and start == 0 and end == 24 * 60:
+        return None
+    return {"exact": exact, "start": start, "end": end}
+
+
+def _local_minutes(start_iso: str) -> int:
+    loc = to_local(parse_start(start_iso))
+    return loc.hour * 60 + loc.minute
+
+
+def fits_wish(start_iso: str, wish: Optional[Dict[str, Optional[int]]]) -> bool:
+    if not wish:
+        return True
+    m = _local_minutes(start_iso)
+    if wish.get("exact") is not None:
+        return m == wish["exact"]
+    return (wish.get("start") or 0) <= m < (wish.get("end") or 24 * 60)
+
+
+def near_wish(slots: List[Dict[str, Any]], wish: Optional[Dict[str, Optional[int]]], count: int) -> List[Dict[str, Any]]:
+    """Нужного времени нет — ближайшие к нему по часам (в первый день, где есть хоть что-то)."""
+    if not slots or not wish:
+        return slots[:count]
+    first_day = to_local(parse_start(slots[0]["start"])).date()
+    same = [s for s in slots if to_local(parse_start(s["start"])).date() == first_day]
+    target = wish["exact"] if wish.get("exact") is not None else wish.get("start") or 0
+    same.sort(key=lambda s: abs(_local_minutes(s["start"]) - target))
+    return sorted(same[:count], key=lambda s: s["start"])
+
+
 def nearest_slots(db: Session, user, service=None, resource_id=None, day=None, count: int = 3,
-                  max_days: int = 14, online_only: bool = True) -> List[Dict[str, Any]]:
+                  max_days: int = 14, online_only: bool = True, wish=None) -> List[Dict[str, Any]]:
     """2–3 ближайших свободных времени (для бота и голоса):
-    [{start, label, resource_id, resource, price, duration_min}] — цена и длительность у этого мастера."""
+    [{start, label, resource_id, resource, price, duration_min}] — цена и длительность у этого мастера.
+    wish — пожелание по времени (parse_time_wish): только подходящие окна."""
     rows = {str(r.id): r for r in resources(db, user.id)}
     out = []
     for d in free_slots(db, user, service, resource_id, day, days=max_days, online_only=online_only):
         for s in d["slots"]:
+            if not fits_wish(s["start"], wish):
+                continue
             rid = s["resource_ids"][0]
             item = {"start": s["start"], "label": fmt_local(parse_start(s["start"])),
                     "resource_id": rid, "resource": rows[rid].name if rid in rows else None,

@@ -363,8 +363,8 @@ class SipGatewayService:
             )
         if assistant_type == "eleven":
             # Минуты Eleven-карточек (и агентов) платятся из кошелька: пустой — не набираем номер
-            from backend.services.wallet_service import WalletService
-            if not WalletService.can_start_call(db, user_id):
+            from backend.services.wallet_service import CALL_MIN_SECONDS, WalletService
+            if not WalletService.can_start_call(db, user_id, CALL_MIN_SECONDS, outbound=True):
                 raise ValueError("Баланс кошелька исчерпан — пополните кошелёк, чтобы звонить")
         call = SipCall(
             id=uuid.uuid4(),
@@ -937,8 +937,15 @@ class SipGatewayService:
         try:
             from backend.models.booking import Booking
             from backend.services import booking_service as bs
-            from backend.services.client_cabinet import client_label
-            rows = (db.query(Booking).filter(Booking.user_id == contact.user_id, Booking.contact_id == contact.id,
+            from sqlalchemy import or_
+            from backend.services.client_cabinet import _phones_of_contact, client_label
+            # Звонок 65a745fc: запись первого звонка лежала без карточки (по номеру) — строка была пуста, и агент
+            # предложил «записаться», хотя клиентка уже записана. Как «Мои записи»: карточка + записи без
+            # карточки с её номером (или в карточке другого агента того же владельца — номер тот же человек).
+            phones = _phones_of_contact(contact)
+            mine = or_(Booking.contact_id == contact.id, Booking.client_phone.in_(phones)) if phones \
+                else Booking.contact_id == contact.id
+            rows = (db.query(Booking).filter(Booking.user_id == contact.user_id, mine,
                                              Booking.status.in_(("booked", "confirmed")),
                                              Booking.start_at > bs.now_utc())
                     .order_by(Booking.start_at).limit(6).all())

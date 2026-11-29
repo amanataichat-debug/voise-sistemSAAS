@@ -199,7 +199,7 @@
   // ══════════════════════════════ ОСНОВНОЕ ═════════════════════════════════
   function fillMain() {
     var b = S.$('#b-main');
-    var voice = A.eleven_voice_engine === 'gpt_live' ? 'Voksy Live · ' + (A.eleven_live_voice || 'marin')
+    var voice = A.eleven_voice_engine === 'gpt_live' ? 'Voksy Live · ' + (A.eleven_live_voice || 'cedar')
       : A.eleven_voice_engine === 'gemini_live' ? 'Voksy Live Go · ' + (A.eleven_live_voice || 'aoede') : (A.eleven_voice_name || 'Voksy Voice');
     b.innerHTML =
       '<div class="st-bot-hero"><span class="st-avatar lg">' + esc(S.initial(A.name)) + '</span>' +

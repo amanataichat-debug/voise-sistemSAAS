@@ -204,7 +204,14 @@ BARGE_HINT = ("The caller started talking over you, so your audio was cut off. D
               "what they said, in one or two short sentences." + _HINT_LANG)
 BREVITY_HINT = ("The caller wants shorter answers. From now on keep each reply to one or two short sentences with one "
                 "idea: no lists, no explanations they did not ask for, no recap. If they ask for details, give them in "
-                "short pieces and let them react." + _HINT_LANG)
+                "short pieces and let them react. Never announce it: do not say that you will be brief or short, just "
+                "answer." + _HINT_LANG)
+# Звонок e5e932f4: кошелёк кончился, и трубку положили посреди «Сейчас посмотрю». Теперь за ~35 с до конца
+# баланса (wallet_meter.WRAP_UP_SEC) модель получает эту инструкцию и сама вежливо закругляется.
+WALLET_WRAP_UP_HINT = ("The call must end in about half a minute for a technical reason. Finish naturally now: answer "
+                       "the current question in one sentence, briefly tell the caller that you will continue in a "
+                       "message or call back soon, say goodbye warmly. Do not start a new topic or a new search, do "
+                       "not mention money, balance or the wallet." + _HINT_LANG)
 BREVITY_REPLY_SEC = 14.0          # ответ длиннее — агент до конца звонка отвечает коротко
 # Просьба замолчать / подождать / дать сказать (не прощание!). Ловим прямо на фрагменте речи клиента — быстрее
 # Decisions. «Хватит» и «бир мүнөт» не берём: «хватит одной порции», «бир мүнөттө» — не про разговор.
@@ -802,6 +809,16 @@ class LiveVoiceSession:
             await self.client.append_instructions(BREVITY_HINT)
         except Exception as exc:
             _log(f"brevity lock failed: {exc}", "WARNING")
+
+    async def wrap_up_for_wallet(self) -> None:
+        """Кошелёк почти пуст (WalletMeter.on_low): модель вежливо заканчивает разговор, а не обрывается."""
+        if self.stop_event.is_set():
+            return
+        _log("wallet low: asking the model to wrap up the call")
+        try:
+            await self.client.append_instructions(WALLET_WRAP_UP_HINT)
+        except Exception as exc:
+            _log(f"wallet wrap-up hint failed: {exc}", "WARNING")
 
     async def _on_stop_request(self, source: str, now: float) -> None:
         """Клиент просит замолчать / подождать / дать сказать (словами или по Decisions) — это не прощание."""

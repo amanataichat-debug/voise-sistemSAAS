@@ -43,7 +43,7 @@ REJECT_TEXT = {
     "agent_inactive": "агент выключен",
     "assistant_inactive": "голосовой ассистент агента выключен",
     "assistant_missing": "у агента нет голосового ассистента",
-    "wallet_empty": "кошелёк пуст",
+    "wallet_empty": "в кошельке меньше чем на минуту разговора",
     "no_access": "тариф не включает агента",
     "inbound_disabled": "приём звонков WhatsApp выключен",
     "gateway_busy": "все линии шлюза заняты",
@@ -281,8 +281,8 @@ def decide_inbound(db: Session, gateway_id: str, event: Dict[str, Any]) -> Dict[
     if not getattr(assistant, "is_active", True):
         return reply("assistant_inactive", agent)
     if atype == "eleven":
-        from backend.services.wallet_service import WalletService
-        if not WalletService.can_start_call(db, account.user_id):
+        from backend.services.wallet_service import CALL_MIN_SECONDS, WalletService
+        if not WalletService.can_start_call(db, account.user_id, CALL_MIN_SECONDS):
             return reply("wallet_empty", agent)
     return reply(None, agent, atype, aid)
 
@@ -493,8 +493,8 @@ def outbound_refusal(db: Session, account: Optional[AgentWaCallAccount], to_digi
     if require_contact_history and not client_reached_us(db, account, to_digits):
         return ("Через WhatsApp первым звоним только тем, кто сам писал или звонил агенту: "
                 "сначала напишите клиенту и дождитесь ответа.")
-    from backend.services.wallet_service import WalletService
-    if not WalletService.can_start_call(db, account.user_id):
+    from backend.services.wallet_service import CALL_MIN_SECONDS, WalletService
+    if not WalletService.can_start_call(db, account.user_id, CALL_MIN_SECONDS):
         return "Баланс кошелька исчерпан — пополните кошелёк, чтобы звонить."
     return None
 

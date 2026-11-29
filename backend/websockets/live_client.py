@@ -83,7 +83,7 @@ LIVE_VOICES = [
     "meridian", "bossa", "tempo", "beacon", "delta", "cinder",
 ]
 LIVE_VOICE_SET = set(LIVE_VOICES)
-LIVE_DEFAULT_VOICE = (getattr(settings, "LIVE_DEFAULT_VOICE", None) or "marin").lower()
+LIVE_DEFAULT_VOICE = (getattr(settings, "LIVE_DEFAULT_VOICE", None) or "cedar").lower()
 
 # Бэкенд-модель для delegation.responses: gpt-5.6-luna — быстрая, gpt-5.6-terra — медленнее/умнее.
 LIVE_DELEGATION_MODEL = getattr(settings, "LIVE_DELEGATION_MODEL", None) or "gpt-6-luna"
@@ -419,15 +419,24 @@ def line_language_note(assistant_config: Any) -> str:
     return KYRGYZ_LINE_NOTE if lang == "ky" else ""
 
 
-def voice_gender_hint(voice: str, gender: Optional[str] = None) -> str:
+def voice_gender_hint(voice: str, gender: Optional[str] = None, full: bool = True) -> str:
     v = (voice or "").lower()
     g = (gender or "").lower()[:1]
+    # Звонок 65a745fc: карточка «Айгерим» на мужском голосе cedar; агент сказал клиентке «хотел», потом вслух
+    # «поправлюсь — хотела». Род собеседника — по нему самому, а имя другого рода в инструкции — не своё имя.
+    # full=False — прежний короткий текст (подсказки Gemini упираются в свой предел длины)
+    other = "" if not full else ("\nО собеседнике говори в его роде: по тому, как он говорит о себе («я записалась» — женщина), или по "
+             "имени; непонятно — строй фразу без рода. Ошибся — не поправляй себя вслух, просто говори дальше верно.")
     if g == "m" or (not g and v in _MASCULINE_VOICES):
         return ("\n\nТвой голос мужской: о себе говори только в мужском роде («рад», «готов», «записал», "
-                "«отправил»), даже если в инструкции выше написано в женском.")
+                "«отправил»), даже если в инструкции выше написано в женском."
+                + (" Если там у тебя женское имя — не называй себя им, представляйся от лица компании." if full else "")
+                + other)
     if g == "f" or (not g and v in _FEMININE_VOICES):
         return ("\n\nТвой голос женский: о себе говори только в женском роде («рада», «готова», «записала», "
-                "«отправила»), даже если в инструкции выше написано в мужском.")
+                "«отправила»), даже если в инструкции выше написано в мужском."
+                + (" Если там у тебя мужское имя — не называй себя им, представляйся от лица компании." if full else "")
+                + other)
     return ""
 
 
@@ -654,7 +663,7 @@ class OpenAILiveClient:
             return v  # свой голос (prompt-to-voice): key → {"id": voice_…} в build_session_config
         if v:
             logger.info(f"[LIVE-CLIENT] Voice '{v}' is not a GPT-Live voice, using '{LIVE_DEFAULT_VOICE}'")
-        return LIVE_DEFAULT_VOICE if LIVE_DEFAULT_VOICE in LIVE_VOICE_SET else "marin"
+        return LIVE_DEFAULT_VOICE if LIVE_DEFAULT_VOICE in LIVE_VOICE_SET else "cedar"
 
     def build_session_config(self) -> Dict[str, Any]:
         system_prompt = (getattr(self.assistant_config, "system_prompt", None) or "").strip() or DEFAULT_SYSTEM_MESSAGE
