@@ -269,6 +269,7 @@ check("отложенный setupComplete → приветствие отпра�
 
 # ---------- промпт: GPT-Live не изменился, Gemini получил те же правила манеры ----------
 import hashlib
+import types
 from backend.websockets import live_client as lc, voice_hints as vh
 
 hint = lc.VOICE_DELEGATION_HINT
@@ -280,8 +281,9 @@ hint = lc.VOICE_DELEGATION_HINT
 # в общих правилах (их получают агенты всех клиентов): test_platform_neutral.py.
 # 14.11.2026 (1411-voice-lean): слой платформы GPT-Live переписан коротко по шаблону OpenAI — LIVE_VOICE_HEAD в начале,
 # LIVE_VOICE_RULES (= VOICE_DELEGATION_HINT) в конце; Gemini по-прежнему на своих подсказках и общих кусках ниже.
-check("GPT-Live: VOICE_DELEGATION_HINT побайтно прежний (обновлён 27.11.2026 — коротко и с целью, стоп посреди фразы, звонок f9b4a269)",
-      hashlib.sha256(hint.encode()).hexdigest() == "917d6316702ccf99ad7ec070851e45e30bda97746afd4eb0f9be3a6fa5069f88", len(hint))
+# 29.11.2026 (2911-live-voices): Backchannel policy — частые разные поддакивания (рецепт OpenAI), без «молча слушай».
+check("GPT-Live: VOICE_DELEGATION_HINT побайтно прежний (обновлён 29.11.2026 — частые поддакивания по рецепту OpenAI)",
+      hashlib.sha256(hint.encode()).hexdigest() == "165875a52995503819d01418b5af8a56b563765e80097a4bec2236fd03c296e2", len(hint))
 check("GPT-Live: телефонная подсказка прежняя",
       hashlib.sha256(lc.VOICE_TELEPHONY_HINT.encode()).hexdigest() == "987187f3747507d2578f880ee5d35194c36f279702faad801a982df246ed08fa")
 check("GPT-Live: хвост инструкций — LIVE_VOICE_RULES, общие куски Gemini в него не входят",
@@ -412,7 +414,8 @@ check("Gemini: голос Puck → мужской род; на сайте без
       and "телефонный звонок" not in vh.build_gemini_voice_hints(fn_list, "Puck", telephony=False))
 _lc_src = open(os.path.join(ROOT, "backend/websockets/live_client.py"), encoding="utf-8").read()
 check("GPT-Live: характер, язык и произношение носителя (без английского акцента) — в самом начале инструкций голоса",
-      "LIVE_VOICE_HEAD + voice_note + line_language_note(self.assistant_config)" in _lc_src and "без английского" in lc.LIVE_VOICE_HEAD
+      "layer_head + voice_note + line_language_note(self.assistant_config)" in _lc_src
+      and lc.voice_layer(types.SimpleNamespace(user_id="nobody"))[0] is lc.LIVE_VOICE_HEAD and "без английского" in lc.LIVE_VOICE_HEAD
       and "как носитель" in lc.LIVE_VOICE_HEAD and "держи его до конца звонка" in lc.LIVE_VOICE_HEAD)
 check("промпт звонков агента: просьба о языке держится до конца, факты — только из базы",
       "до конца звонка" in _pc and "не додумывай" in _pc)

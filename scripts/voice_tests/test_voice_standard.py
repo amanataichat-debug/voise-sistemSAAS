@@ -176,5 +176,36 @@ check("просьба замолчать — не прощание (Decisions st
       {"value": "stop_talking"} in q0["choices"] and h.HARD_BARGE_IN and h._STOP_TALK_RE.search("азыр токто")
       and os.path.exists(os.path.join(ROOT, "backend/websockets/barge_in.py")))
 
+# ── 11. Короткий «живой» слой и голоса (29.11.2026, ветка 2911-live-voices, docs/voice_prompt_audit.md) ────────────
+import types as _types  # noqa: E402
+lean = lc.LIVE_LEAN_HEAD + lc.LIVE_LEAN_RULES
+check("короткий слой — форма OpenAI: ≤ 3 500 символов, три policy, без «молча слушай»",
+      len(lean) <= 3500 and all(x in lean for x in ("Backchannel policy:", "Interruption policy:", "Delegation policy:",
+                                                     "Delegate to the backend when:", "Do not delegate to the backend when:"))
+      and "молча слушай" not in lean, len(lean))
+check("короткий слой: живые эмоции и смех голосом, частые разные поддакивания",
+      all(w in lean for w in ("смешок", "посочувствуй", "порадуйся", "никогда не называй их словами",
+                              "very frequent, varied backchannels")))
+check("короткий слой: твёрдые правила из реальных провалов на месте (факты, цена, без ожидания, функция, hangup)",
+      all(w in lean for w in ("«ЧТО ТЫ ЗНАЕШЬ НАИЗУСТЬ»", "назови цифру", "одну секунду", "пока функция не ответила",
+                              "hangup_call", "No recap")))
+check("короткий слой: кыргызская часть по-кыргызски, фраз в кавычках ≤ 5",
+      "Бишкектегидей сүйлө" in lean and len(QUOTE.findall(lean)) <= 5, len(QUOTE.findall(lean)))
+check("выключатель: по умолчанию полный слой, LIVE_LEAN_USERS — короткий у этих владельцев",
+      lc.voice_layer(_types.SimpleNamespace(user_id="nobody"))[2] == ("lean" if lc.LIVE_PROMPT_STYLE == "lean" else "full")
+      and (lc.LIVE_LEAN_USERS.add("u-test") or lc.voice_layer(_types.SimpleNamespace(user_id="u-test"))[2] == "lean"))
+lc.LIVE_LEAN_USERS.discard("u-test")
+check("короткое «ага» агента не считается перебиванием (BACKCHANNEL_SEC)", 0.5 <= h.BACKCHANNEL_SEC <= 1.2)
+import importlib.util as _ilu  # noqa: E402
+_spec = _ilu.spec_from_file_location("create_live_voice", os.path.join(ROOT, "scripts", "create_live_voice.py"))
+_clv = _ilu.module_from_spec(_spec)
+_spec.loader.exec_module(_clv)
+_salon = [_clv.PRESETS[k] for k in _clv.SALON_PRESETS]
+check("голоса Камила/Айжан/Сезим: таблица качеств OpenAI, рус + кырг носитель Бишкека, без слова «салон» в описании "
+      "(оно уходит в инструкции любого бизнеса), образец ≤ 2000",
+      all(all(q in p["prompt"] for q in ("Presentation:", "Age:", "Pitch:", "Timbre:", "Texture:", "Loudness:",
+                                         "Speech rate:", "Distinctiveness:", "Bishkek", "Kyrgyz", "Russian"))
+          and "salon" not in p["prompt"].lower() and p["gender"] == "f" and len(p["script"]) <= 2000 for p in _salon))
+
 print("\nПРОВАЛОВ:", failures)
 sys.exit(1 if failures else 0)

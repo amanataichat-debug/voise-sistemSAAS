@@ -550,6 +550,8 @@ async def run_gpt_live_session(websocket: WebSocket, assistant: ElevenAssistantC
         call_log.add("session", f"Сессия начата: OpenAI {client.model} (речь в речь), голос {client.voice}, "
                                 f"функции — {client.delegation_model}; подключение {connect_ms} мс",
                      functions=", ".join(client.enabled_functions) or None)
+        if getattr(client, "prompt_style", "full") == "lean":
+            call_log.add("session", "Слой платформы: короткий «живой» (LIVE_PROMPT_STYLE / LIVE_LEAN_USERS)")
 
     await websocket.send_json({
         "type": "connection_status",

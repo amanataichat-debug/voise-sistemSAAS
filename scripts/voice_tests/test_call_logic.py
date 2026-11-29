@@ -394,7 +394,10 @@ def greeting_personal():
     check("подсказка голосу: перебили — замолчи сразу, даже посреди фразы (рецепт OpenAI), поддакивание — только фразу",
           "сразу замолчи" in hint and "stop speaking right away, even in the middle of a sentence" in hint
           and "Don't resume an answer they've replaced." in hint and "договори мысль" not in hint
-          and "можно закончить фразу, но не продолжать мысль" in hint)
+          and "закончи фразу, но не продолжай мысль" in hint)
+    # 29.11.2026: «молча слушай» гасило поддакивания (OpenAI) — частые разные короткие «ага, ооба»
+    check("подсказка голосу: частые разные поддакивания (рецепт OpenAI), без «молча слушай»",
+          "Use frequent short backchannels" in hint and "non-repetitive" in hint and "молча слушай" not in hint)
     check("подсказка голосу: обращение по имени к месту", "по имени к месту, не в каждой фразе" in hint)
     check("подсказка голосу: произношение CRM и латиницы", "«си-ар-эм»" in head and "«ватсап»" in head)
     # 14.11.2026: эталон владельца — демо конкурента (docs/competitor_demo_alo.md)

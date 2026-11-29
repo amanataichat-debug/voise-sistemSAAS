@@ -88,8 +88,11 @@ def is_live_voice(key: Optional[str]) -> bool:
 
 
 def labels() -> Dict[str, str]:
-    """Подписи своих голосов для кабинета: key → «Алия — Бишкек (рус + кырг)»."""
-    return {v["key"]: v["title"] for v in custom_voices()}
+    """Подписи для кабинета: встроенные (род и акцент) + свои голоса key → «Алия — Бишкек (рус + кырг)»."""
+    from backend.websockets.live_client import LIVE_VOICE_TITLES
+    out = dict(LIVE_VOICE_TITLES)
+    out.update({v["key"]: v["title"] for v in custom_voices()})
+    return out
 
 
 def voice_note(voice: Dict[str, Any]) -> str:

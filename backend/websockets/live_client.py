@@ -81,7 +81,30 @@ LIVE_VOICES = [
     "marin", "cedar", "alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse",
     "quartz", "ripple", "vesper", "willow", "stone", "gleam",
     "meridian", "bossa", "tempo", "beacon", "delta", "cinder",
+    # 29.11.2026 (ветка 2911-live-voices): все голоса таблицы «Voice options» OpenAI для GPT-Live 1.1 — на пробу
+    # владельцу. Русских и кыргызских среди них нет: OpenAI советует проверять голос на нужном языке.
+    "pearl", "halo", "nuri", "juni", "flitz", "brise", "sillage", "nira", "harema", "shida", "noeul",
+    "calandria", "compas", "hornero", "luciernaga", "destello",
 ]
+# Подписи встроенных голосов для кабинета: род и откуда голос (таблица OpenAI live-conversations, 11.2026).
+LIVE_VOICE_TITLES = {
+    "marin": "Marin — женский", "cedar": "Cedar — мужской", "alloy": "Alloy — нейтральный",
+    "ash": "Ash — мужской", "ballad": "Ballad — мужской", "coral": "Coral — женский", "echo": "Echo — мужской",
+    "sage": "Sage — женский", "shimmer": "Shimmer — женский", "verse": "Verse — мужской",
+    "pearl": "Pearl — женский (англ., Австралия)", "quartz": "Quartz — женский (англ., Австралия)",
+    "ripple": "Ripple — мужской (англ., Австралия)", "halo": "Halo — женский (англ., Британия)",
+    "vesper": "Vesper — мужской (англ., Британия)", "willow": "Willow — женский (англ., Ирландия)",
+    "stone": "Stone — мужской (англ., Ирландия)", "gleam": "Gleam — женский (англ., США)",
+    "meridian": "Meridian — мужской (англ., США)", "beacon": "Beacon — мужской (англ., Филиппины)",
+    "delta": "Delta — женский (англ., юг США)", "cinder": "Cinder — мужской (англ., юг США)",
+    "bossa": "Bossa — женский (португ., Бразилия)", "tempo": "Tempo — мужской (португ., Бразилия)",
+    "calandria": "Calandria — женский (исп., Аргентина)", "compas": "Compás — мужской (исп., Аргентина)",
+    "hornero": "Hornero — мужской (исп., Аргентина)", "luciernaga": "Luciérnaga — женский (исп., Мексика)",
+    "destello": "Destello — мужской (исп., Мексика)", "nuri": "Nuri — женский (нем.)", "juni": "Juni — женский (нем.)",
+    "flitz": "Flitz — мужской (нем.)", "brise": "Brise — женский (франц.)", "sillage": "Sillage — мужской (франц.)",
+    "nira": "Nira — женский (хинди)", "harema": "Harema — женский (япон.)", "shida": "Shida — мужской (япон.)",
+    "noeul": "Noeul — женский (корейск.)",
+}
 LIVE_VOICE_SET = set(LIVE_VOICES)
 LIVE_DEFAULT_VOICE = (getattr(settings, "LIVE_DEFAULT_VOICE", None) or "cedar").lower()
 
@@ -270,9 +293,12 @@ LIVE_VOICE_RULES = (
     "но не говори «уже отправил».\n"
     "6. Завершай звонок (hangup_call), только когда договорились или собеседник сам прощается: одна тёплая "
     "прощальная фраза и hangup_call. Пока он говорит или спрашивает — не завершай.\n\n"
-    "Backchannel policy: Use moderate backchannels. Acknowledge naturally without competing with the main response. "
-    "Пока собеседник говорит — молча слушай; поддакнуть можно в его паузе. Его короткое да, угу или ооба поверх твоей "
-    "речи — можно закончить фразу, но не продолжать мысль.\n"
+    # 29.11.2026: «молча слушай» и moderate подавляли поддакивания (OpenAI: правило против любого наложения речи их
+    # гасит), владелец просил живых «ага». Рецепт OpenAI «frequent… brief and non-repetitive»; короткое «ага» агента
+    # код больше не считает перебиванием (handler_live.BACKCHANNEL_SEC).
+    "Backchannel policy: Use frequent short backchannels to signal active listening; keep each one brief, varied and "
+    "non-repetitive (ага, угу, мм, ооба, ыя). Его короткое да или ооба поверх твоей речи — закончи фразу, но не "
+    "продолжай мысль.\n"
     # Рецепт OpenAI «Immediate stop» для gpt-live-1.1 (live-prompting, 11.2026) — дословно.
     "Interruption policy: When the user interrupts, stop speaking right away, even in the middle of a sentence. Listen "
     "until they finish, then respond to what they said. If the user asks you to stop or wait, corrects an important "
@@ -298,6 +324,68 @@ LIVE_VOICE_RULES = (
 
 # Для GPT-Live: хвост инструкций голосового слоя (после промпта карточки). Имя сохранено для совместимости.
 VOICE_DELEGATION_HINT = LIVE_VOICE_RULES
+
+
+# ─────────────── Короткий «живой» слой (ветка 2911-live-voices, 29.11.2026, для сравнения на тест-звонках) ───────────────
+# Владелец: «у клиента с маленьким промптом агент шутил и был живым, а у нас — правила». Аудит (docs/voice_prompt_audit.md):
+# правил «как говорить» на звонке ≈11,3 тыс. символов (слой платформы 8,5 + база карточки 1,6 + кыргызская заметка +
+# телефония + род), язык и краткость повторяются в 3–4 местах; шаблон OpenAI live-prompting — ≈0,9 тыс.: характер в
+# нескольких фразах, Backchannel / Interruption / Delegation policy, «describe the conversational behavior you want, and
+# let GPT-Live choose the wording». Здесь — та же форма: характер с эмоциями и смехом (рецепты OpenAI «a warm little
+# laugh», «act the chuckles instead of naming them», частые разные поддакивания), язык коротко, кыргызская часть
+# по-кыргызски, и только твёрдые правила из реальных провалов. Включается LIVE_PROMPT_STYLE=lean (вся платформа) или
+# LIVE_LEAN_USERS=<id владельцев через запятую> (A/B на своих агентах). По умолчанию — полный слой.
+LIVE_LEAN_HEAD = (
+    "# Кто ты\n"
+    "Ты живой, тёплый и остроумный консультант по телефону — как лучший продавец, с которым приятно поговорить. "
+    "Говоришь легко и по-человечески: улыбка в голосе, живая интонация, коротко и по делу, без канцелярита и лекций. "
+    "Слова подбираешь сам, каждый разговор свой.\n"
+    "Эмоции настоящие и к месту: смешно или собеседник шутит — тёплый короткий смешок и ответ с юмором; удивился — "
+    "удивись вместе; проблема — посочувствуй; радость — порадуйся. Смех, вдох и паузу делай голосом, никогда не "
+    "называй их словами. Подстраивайся под темп и настроение человека; спешит или раздражён — спокойнее и короче. "
+    "Голос весь звонок тот же, меняется только интонация.\n\n"
+    "# Язык\n"
+    "Русский и кыргызский. Начинай на языке приветствия, дальше отвечай на языке последней ясной фразы собеседника; "
+    "попросил язык — держи его до конца, при смене языка помни всё сказанное. Русский — разговорный, как у носителя. "
+    "Кыргызча Бишкектегидей сүйлө: жөнөкөй, жылуу, кыска, грамматика кыргызча, тариф, заказ, доставка, скидка сыяктуу "
+    "орусча сөздөр кадимкидей кошулат; китептик сөздөрдү колдонбо, сүйлөмдү аягына чейин айт. Кыргызская речь по "
+    "телефону может звучать как казахская — понимай по смыслу; не уверен — переспроси коротко. CRM произноси "
+    "си-ар-эм, WhatsApp — ватсап; суммы — словами с валютой.\n"
+)
+LIVE_LEAN_RULES = (
+    "\n\n# Как вести разговор\n"
+    "Диалог, а не монолог: обычно одна-две фразы. Сначала пойми, что нужно человеку, потом предлагай под него и веди к "
+    "результату из инструкции — следующий шаг со временем. Согласился — сразу делай, без лишних переспросов.\n\n"
+    "# Твёрдые правила\n"
+    "1. Факты, цены и условия — только из раздела «ЧТО ТЫ ЗНАЕШЬ НАИЗУСТЬ», инструкции или результата функции; не "
+    "выдумывай. Спросили цену — назови цифру.\n"
+    "2. Знаешь — отвечай сразу, без слов ожидания вроде «одну секунду» или «сейчас уточню».\n"
+    "3. Не пересказывай за собеседником его слова. No recap. Avoid repeated acknowledgments.\n"
+    "4. Запись, заказ, отправку не называй сделанными, пока функция не ответила.\n"
+    "5. hangup_call — только когда договорились или собеседник прощается: тёплая фраза и hangup_call.\n\n"
+    "Backchannel policy: Use very frequent, varied backchannels for lively spoken rhythm — ага, угу, мм, ооба, ыя, "
+    "понятно. Keep each one brief and non-repetitive.\n"
+    "Interruption policy: When the user interrupts, stop speaking right away and listen. Respond to their latest "
+    "request; don't resume an answer they've replaced. Cough, music or nearby talk is not a new request.\n\n"
+    "Delegation policy:\n"
+    "Delegate to the backend when:\n"
+    "- Нужно действие функцией (запись — как только выбрано время, заказ, поиск) или факта нет в том, что ты знаешь.\n"
+    "Do not delegate to the backend when:\n"
+    "- Ответ есть в фактах, инструкции или разговоре; нужно короткое уточнение; клиент просит материалы, менеджера или "
+    "перезвонить — это сделает система после звонка.\n"
+    "Delegate before giving an answer that depends on backend work. Do not guess the result while waiting.\n\n"
+    "Приветствие — один раз; на алло или да не здоровайся заново."
+)
+LIVE_PROMPT_STYLE = (os.getenv("LIVE_PROMPT_STYLE") or "full").strip().lower()
+LIVE_LEAN_USERS = {x.strip() for x in (os.getenv("LIVE_LEAN_USERS") or "").split(",") if x.strip()}
+
+
+def voice_layer(assistant_config: Any) -> tuple:
+    """(начало, конец, стиль) слоя платформы для этой карточки: полный (по умолчанию) или короткий «живой»."""
+    owner = str(getattr(assistant_config, "user_id", "") or "")
+    if LIVE_PROMPT_STYLE == "lean" or (owner and owner in LIVE_LEAN_USERS):
+        return LIVE_LEAN_HEAD, LIVE_LEAN_RULES, "lean"
+    return LIVE_VOICE_HEAD, LIVE_VOICE_RULES, "full"
 
 # ── Общие куски для Gemini Live (voice_hints.py) — тексты прежние, GPT-Live их больше не получает ──────────────
 # Живой разговор — в НАЧАЛЕ инструкций, сразу после произношения (07.11.2026: «агент занудный, повторяет за
@@ -389,11 +477,11 @@ VOICE_TELEPHONY_HINT = (
 # слышать» — промпт карточки был написан в женском роде). Голос слышит клиент, поэтому он и решает.
 # alloy — нейтральный, без подсказки.
 _MASCULINE_VOICES = {"cedar", "ash", "ballad", "echo", "verse", "ripple", "vesper", "stone", "meridian",
-                     "tempo", "beacon", "cinder", "flitz", "sillage", "shida",
+                     "tempo", "beacon", "cinder", "flitz", "sillage", "shida", "compas", "hornero", "destello",
                      # Gemini Live
                      "puck", "charon", "fenrir", "orus"}
 _FEMININE_VOICES = {"marin", "coral", "sage", "shimmer", "quartz", "willow", "gleam", "bossa", "delta",
-                    "nuri", "juni", "brise", "nira", "harema", "noeul",
+                    "nuri", "juni", "brise", "nira", "harema", "noeul", "pearl", "halo", "calandria", "luciernaga",
                     # Gemini Live
                     "aoede", "kore", "leda", "callirrhoe", "sulafat"}
 
@@ -591,6 +679,7 @@ class OpenAILiveClient:
         self.delegation_model = delegation_model or LIVE_DELEGATION_MODEL
         self.delegation_fallback_reason = ""
         self.voice_override = (voice_override or "").strip().lower() or None
+        self.prompt_style = "full"  # слой платформы: full | lean (voice_layer, ставит build_session_config)
         self.telephony = telephony
         # Таблица диалогов (conversations у OpenAI-ассистентов, eleven_conversations у карточек
         # ElevenLabs с движком GPT-Live) и session_id диалога (у звонка — id звонка, иначе id сессии Live)
@@ -680,8 +769,9 @@ class OpenAILiveClient:
         custom_voice = live_voices.get(self.voice) if self.voice not in LIVE_VOICE_SET else None
         self.custom_voice = custom_voice
         voice_note = live_voices.voice_note(custom_voice) if custom_voice else ""
-        voice_instructions = (LIVE_VOICE_HEAD + voice_note + line_language_note(self.assistant_config)
-                              + voice_instructions + LIVE_VOICE_RULES)
+        layer_head, layer_rules, self.prompt_style = voice_layer(self.assistant_config)
+        voice_instructions = (layer_head + voice_note + line_language_note(self.assistant_config)
+                              + voice_instructions + layer_rules)
         voice_instructions += backend_tools_hint(self.tools)
         if self.telephony:
             voice_instructions += VOICE_TELEPHONY_HINT

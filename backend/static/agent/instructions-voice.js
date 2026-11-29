@@ -286,7 +286,9 @@ async function loadVoiceEnginePrices(){
   return voiceEnginePrices;
 }
 const LIVE_VOICES = ['marin','cedar','alloy','ash','ballad','coral','echo','sage','shimmer','verse',
-  'quartz','ripple','vesper','willow','stone','gleam','meridian','bossa','tempo','beacon','delta','cinder'];
+  'quartz','ripple','vesper','willow','stone','gleam','meridian','bossa','tempo','beacon','delta','cinder',
+  'pearl','halo','nuri','juni','flitz','brise','sillage','nira','harema','shida','noeul',
+  'calandria','compas','hornero','luciernaga','destello'];
 // Голоса Gemini Live — зеркало GEMINI_LIVE_VOICES (backend/models/eleven_assistant.py); в БД — в нижнем регистре
 const GEMINI_LIVE_VOICE_NAMES = ['Aoede','Kore','Leda','Zephyr','Puck','Charon','Fenrir','Orus','Callirrhoe','Sulafat'];
 const LIVE_ENGINE_IDS = ['gpt_live','gemini_live'];

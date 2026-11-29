@@ -198,6 +198,10 @@ BARGE_AUDIBLE_SEC = 0.6          # голос агента уходил в ли�
 BARGE_RELEASE_CALLER_QUIET = 0.3  # звук агента снова пускаем: клиент молчит столько…
 BARGE_RELEASE_MODEL_QUIET = 0.3   # …и модель после перебивания хоть раз замолчала на столько (старый ответ брошен)
 BARGE_DROP_MAX_SEC = 8.0          # дольше не глушим: модель так и не уступила — пускаем со следующей паузы
+# Поддакивание агента («ага», «ооба», «мм» поверх речи клиента — OpenAI: backchannel) — не повод останавливать агента:
+# речь клиента считается перебиванием, только когда реплика агента звучит дольше этого (29.11.2026: живые «ага»
+# включены в слой платформы, без этого каждое «ага» засчитывалось бы как перебивание и включало короткие ответы).
+BACKCHANNEL_SEC = 0.8
 BARGE_INSTRUCTIONS_MAX = 3        # первые перебивания — instructions.append (прерывает речь), дальше thinking
 BARGE_HINT = ("The caller started talking over you, so your audio was cut off. Do not continue or repeat the answer "
               "you were giving; assume they did not hear the rest of it. Listen until they finish, then answer only "
@@ -715,7 +719,8 @@ class LiveVoiceSession:
                 rms = audioop.rms(pcm, 2)
             except Exception:
                 rms = 0
-            audible = bool(self._last_audio_at) and now - self._last_audio_at < BARGE_AUDIBLE_SEC
+            audible = (bool(self._last_audio_at) and now - self._last_audio_at < BARGE_AUDIBLE_SEC
+                       and self._last_audio_at - self._reply_started_at >= BACKCHANNEL_SEC - 0.01)
             if self.barge.feed(rms, dur, audible, self.echo_gate.threshold(), self.echo_gate.speech_rms):
                 self._barge_pending = "voice"
         agent_active = bool(self.assistant_speaking or (self._last_audio_at and now - self._last_audio_at < ECHO_TAIL_SEC))

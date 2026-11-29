@@ -173,6 +173,7 @@ async def caller_talks(s, seconds, rms=3000):
 
 
 async def scenario():
+    h.BACKCHANNEL_SEC = 0.0  # сценарии ниже: реплика агента — один кусок звука; «ага» агента проверяем отдельно
     # клиент сначала говорит один (громкость его речи меряют ворота), потом агент отвечает долго
     s, cl = session()
     for _ in range(50):
@@ -275,6 +276,24 @@ async def scenario():
 
 
 asyncio.run(scenario())
+
+
+async def backchannel_scenario():
+    """29.11.2026: короткое «ага» агента поверх речи клиента — не перебивание (BACKCHANNEL_SEC); длинная реплика — да."""
+    h.BACKCHANNEL_SEC = 0.8
+    s, cl = session()
+    for _ in range(50):
+        s.echo_gate.process(pcm(3000), False, 0.02)
+    await s._on_audio_delta(VOICE)              # агент сказал «ага» (реплика только началась)
+    await caller_talks(s, 1.0)
+    check("короткое «ага» агента, клиент продолжает говорить — не перебивание", not s._barge_drop and s.barge_total == 0)
+    s._reply_started_at -= 2.0                  # агент говорит уже 2 с — это ответ, а не поддакивание
+    await s._on_audio_delta(VOICE)
+    await caller_talks(s, 0.8)
+    check("клиент перебил длинный ответ агента — остановлен кодом", s._barge_drop and s.barge_total == 1)
+
+
+asyncio.run(backchannel_scenario())
 check("выключатель LIVE_PHONE_BARGE_IN в настройках", hasattr(__import__("backend.core.config", fromlist=["settings"]).settings,
                                                              "LIVE_PHONE_BARGE_IN"))
 
@@ -367,12 +386,13 @@ spec = importlib.util.spec_from_file_location("clv", os.path.join(ROOT, "scripts
 clv = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(clv)
 check("пресеты голосов: aliya, aliya2, azim", set(clv.PRESETS) >= {"aliya", "aliya2", "azim"})
+OLD = [clv.PRESETS[k] for k in ("aliya", "aliya2", "azim")]  # новые (Камила…) — по своей схеме, test_voice_standard
 check("описания по качествам OpenAI: возраст, высота, тембр, темп; дикторская, но разговорная подача",
       all("perceived age" in v["prompt"] and "pitch" in v["prompt"] and "timbre" in v["prompt"] and "pace" in v["prompt"]
           and "broadcast-quality" in v["prompt"] and "never reading aloud" in v["prompt"]
-          and "not an announcer" not in v["prompt"] for v in clv.PRESETS.values()))
+          and "not an announcer" not in v["prompt"] for v in OLD))
 check("голос держится на телефонной линии: чёткие согласные, без придыхания и хрипа",
-      all("phone line" in v["prompt"] and "no breathiness" in v["prompt"] for v in clv.PRESETS.values()))
+      all("phone line" in v["prompt"] and "no breathiness" in v["prompt"].lower() for v in clv.PRESETS.values()))
 check("образец речи: оба языка, короткие фразы, ≤ 2000 символов; Азим — мужской род",
       all(re.search(r"[ңөү]", v["script"]) and "здравствуйте" in v["script"].lower() and len(v["script"]) <= 2000
           for v in clv.PRESETS.values()) and "записал:" in clv.PRESETS["azim"]["script"]

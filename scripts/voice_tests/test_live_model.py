@@ -196,7 +196,11 @@ check("встроенный голос: строка, без описания г
       ["audio"]["output"]["voice"] == "cedar")
 check("реестр: свой голос в списке и проходит проверку выбора, чужой — нет",
       "aigul" in lv.all_live_voices() and lv.is_live_voice("AIGUL") and not lv.is_live_voice("nope")
-      and lv.labels() == {"aigul": "Айгуль — Бишкек"})
+      and lv.labels().get("aigul") == "Айгуль — Бишкек" and lv.labels().get("pearl", "").startswith("Pearl — женский"))
+check("новые встроенные голоса GPT-Live 1.1 в списке и размечены по роду (29.11.2026)",
+      all(v in lc.LIVE_VOICE_SET and lc.voice_gender_hint(v) for v in
+          ("pearl", "halo", "calandria", "compas", "hornero", "luciernaga", "destello", "nuri", "brise", "noeul"))
+      and all(v in lc.LIVE_VOICE_TITLES for v in lc.LIVE_VOICES))
 lv.set_cache([])
 check("голос выключили — карточка звонит голосом по умолчанию",
       lc.OpenAILiveClient("k", a, "cid").build_session_config()["audio"]["output"]["voice"] == lc.LIVE_DEFAULT_VOICE)
