@@ -544,6 +544,9 @@ async def run_gpt_live_session(websocket: WebSocket, assistant: ElevenAssistantC
         if client.model_fallback_reason:
             call_log.add("session", f"Модель {LIVE_MODEL} не открылась на ключе — звонок идёт на {client.model}: "
                                     f"{client.model_fallback_reason}", level="warning")
+        if getattr(client, "voice_fallback_reason", ""):
+            call_log.add("session", f"Выбранный голос не сработал — звонок идёт голосом {client.voice}: "
+                                    f"{client.voice_fallback_reason}", level="warning")
         if client.delegation_fallback_reason:
             call_log.add("session", f"Модель функций не открылась — звонок идёт на {client.delegation_model}: "
                                     f"{client.delegation_fallback_reason}", level="warning")

@@ -201,6 +201,55 @@ check("новые встроенные голоса GPT-Live 1.1 в списке
       all(v in lc.LIVE_VOICE_SET and lc.voice_gender_hint(v) for v in
           ("pearl", "halo", "calandria", "compas", "hornero", "luciernaga", "destello", "nuri", "brise", "noeul"))
       and all(v in lc.LIVE_VOICE_TITLES for v in lc.LIVE_VOICES))
+# Звонок карточки: голос приходит как voice_override (handler_eleven → assistant.live_voice), 29.11.2026:
+# раньше override принимал только встроенные голоса — Камила молча становилась голосом по умолчанию
+b = types.SimpleNamespace(id="x", system_prompt="p", functions={}, voice=None, greeting_message=None)
+cfg_o = lc.OpenAILiveClient("k", b, "cid", voice_override="AIGUL", telephony=True).build_session_config()
+check("свой голос через voice_override (карточка на звонке) уходит в session.start",
+      cfg_o["audio"]["output"]["voice"] == {"id": "voice_abc"}, cfg_o["audio"]["output"]["voice"])
+
+VOICE_REJ = {"code": "invalid_value", "message": "Custom voices are not supported for this model",
+             "param": "session.audio.output.voice"}
+
+
+async def run_voice(reject):
+    sockets = []
+
+    class VoiceWS(FakeWS):  # отказывает только своему голосу ({"id": …}), встроенный проходит
+        async def send(self, raw):
+            msg = json.loads(raw)
+            if msg.get("type") == "session.start" and not isinstance(msg["session"]["audio"]["output"]["voice"], dict):
+                self.sent.append(msg)
+                self._replies.append({"type": "session.started", "session": {"id": "s3"}})
+                return
+            await FakeWS.send(self, raw)
+
+    async def fake_connect(*a, **k):
+        ws = VoiceWS(reject)
+        sockets.append(ws)
+        return ws
+
+    orig = lc.websockets.connect
+    lc.websockets.connect = fake_connect
+    try:
+        c = lc.OpenAILiveClient("k", b, "cid", voice_override="aigul", telephony=True)
+        c._create_conversation_record = lambda: None
+        ok = await c.connect(start_timeout=2)
+        starts = [(m["session"]["model"], m["session"]["audio"]["output"]["voice"])
+                  for ws in sockets for m in ws.sent if m.get("type") == "session.start"]
+        return ok, c, starts
+    finally:
+        lc.websockets.connect = orig
+
+
+ok, c, starts = asyncio.run(run_voice({"gpt-live-1.1": VOICE_REJ}))
+check("1.1 не принял свой голос — повтор на gpt-live-1 с ТЕМ ЖЕ голосом",
+      ok and starts == [("gpt-live-1.1", {"id": "voice_abc"}), ("gpt-live-1", {"id": "voice_abc"})]
+      and not c.voice_fallback_reason, starts)
+ok, c, starts = asyncio.run(run_voice({"gpt-live-1.1": VOICE_REJ, "gpt-live-1": VOICE_REJ}))
+check("свой голос не принят нигде — голос по умолчанию и причина для журнала звонка",
+      ok and starts[-1][1] == lc.LIVE_DEFAULT_VOICE and "aigul" in c.voice_fallback_reason
+      and len(starts) == 3, (starts, ok, c.voice_fallback_reason))
 lv.set_cache([])
 check("голос выключили — карточка звонит голосом по умолчанию",
       lc.OpenAILiveClient("k", a, "cid").build_session_config()["audio"]["output"]["voice"] == lc.LIVE_DEFAULT_VOICE)

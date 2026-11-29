@@ -709,6 +709,8 @@ class OpenAILiveClient:
         self.closed_event: Optional[Dict[str, Any]] = None
         self._pending_byte = b""
         self._voice_retry_done = False
+        self._custom_voice_model_retry_done = False
+        self.voice_fallback_reason = ""  # свой/выбранный голос не принят — звонок идёт голосом по умолчанию
         # Модель голоса этой сессии: LIVE_MODEL, после отказа — STABLE_LIVE_MODEL
         self.model = LIVE_MODEL
         self.model_fallback_reason = ""
@@ -744,6 +746,8 @@ class OpenAILiveClient:
         if self.voice_override:
             if self.voice_override in LIVE_VOICE_SET:
                 return self.voice_override
+            if live_voices.get(self.voice_override):
+                return self.voice_override  # свой голос карточки (handler_eleven отдаёт live_voice сюда)
             logger.warning(f"[LIVE-CLIENT] Unknown voice override '{self.voice_override}', ignoring")
         v = (getattr(self.assistant_config, "voice", None) or "").strip().lower()
         if v in LIVE_VOICE_SET:
@@ -949,10 +953,23 @@ class OpenAILiveClient:
                     self._input_retry_done = True
                     logger.warning("[LIVE-CLIENT] Retrying session.start without greeting in session.input")
                     return await self.connect(start_timeout=start_timeout)
+                voice_err = any(m in msg.lower() for m in _VOICE_ERROR_MARKERS)
+                # Свой голос (prompt-to-voice) не принят новой моделью — сначала та же Камила на gpt-live-1
+                # (в документации OpenAI свои голоса показаны на gpt-live-1), голос по умолчанию — потом
+                if (voice_err and self.custom_voice and self.model != STABLE_LIVE_MODEL
+                        and not self._custom_voice_model_retry_done):
+                    self._custom_voice_model_retry_done = True
+                    self.model_fallback_reason = ("свой голос «" + str(self.voice) + "» не принят: "
+                                                  + str((err if isinstance(err, dict) else {}).get("message") or "")[:160])
+                    logger.warning(f"[LIVE-CLIENT] Custom voice '{self.voice}' rejected on '{self.model}', "
+                                   f"retrying with '{STABLE_LIVE_MODEL}'")
+                    self.model = STABLE_LIVE_MODEL
+                    return await self.connect(start_timeout=start_timeout)
                 # Голос из кабинета не принят этой моделью — один раз повторяем с голосом по умолчанию
-                if (not self._voice_retry_done and self.voice != LIVE_DEFAULT_VOICE
-                        and any(m in msg.lower() for m in _VOICE_ERROR_MARKERS)):
+                if (not self._voice_retry_done and self.voice != LIVE_DEFAULT_VOICE and voice_err):
                     self._voice_retry_done = True
+                    self.voice_fallback_reason = (f"голос «{self.voice}» не принят OpenAI: "
+                                                  + str((err if isinstance(err, dict) else {}).get("message") or msg)[:200])
                     self.voice_override = LIVE_DEFAULT_VOICE
                     logger.warning(f"[LIVE-CLIENT] Retrying session.start with voice '{LIVE_DEFAULT_VOICE}'")
                     return await self.connect(start_timeout=start_timeout)
