@@ -1078,7 +1078,14 @@ def _chat_conscience_refusal(tool_name: str, tool_args: dict, context: dict, db:
             rows = telegram_user_service.get_thread(db, contact_id, limit=20)
         else:
             rows = whatsapp_service.get_thread(db, contact_id, limit=20)
-        return chat_conscience.send_refusal(rows, text.replace("\n---\n", "\n"))
+        from backend.services import booking_confirm
+        live = False
+        try:
+            uid = context.get("user_id") or getattr(context.get("user"), "id", None)
+            live = bool(uid and booking_confirm.pending_block(db, uid, contact_id))
+        except Exception:
+            db.rollback()
+        return chat_conscience.send_refusal(rows, text.replace("\n---\n", "\n"), booking_summary=live)
     except Exception as e:
         logger.warning(f"[AGENT-TOOLS] chat conscience check failed: {e}")
         try:

@@ -154,7 +154,37 @@ def parse_day(value) -> date:
     try:
         return date.fromisoformat(raw[:10])
     except ValueError:
-        raise BookingError("Неверная дата: нужно, например, 2026-11-20")
+        pass
+    words = re.sub(r"[^\wәөүң.\-/ ]+", " ", raw).replace("ё", "е").split()
+    for w in words:                                   # голос и переписка: «послезавтра», «эртең», «в субботу»
+        if w in _DAY_WORDS:
+            return today + timedelta(days=_DAY_WORDS[w])
+        for key, wd in _WEEKDAY_WORDS:
+            if w.startswith(key):
+                ahead = (wd - today.weekday()) % 7
+                return today + timedelta(days=ahead or (7 if "след" in raw or "кийин" in raw else 0))
+    m = re.search(r"\b(\d{1,2})[./](\d{1,2})(?:[./](\d{2,4}))?\b", raw)
+    if m:
+        d, mo = int(m.group(1)), int(m.group(2))
+        y = int(m.group(3)) if m.group(3) else today.year
+        if y < 100:
+            y += 2000
+        try:
+            got = date(y, mo, d)
+            if not m.group(3) and got < today - timedelta(days=1):
+                got = date(y + 1, mo, d)
+            return got
+        except ValueError:
+            pass
+    raise BookingError("Неверная дата: нужно, например, 2026-11-20, «завтра» или «в субботу»")
+
+
+_DAY_WORDS = {"сегодня": 0, "бүгүн": 0, "today": 0, "завтра": 1, "эртең": 1, "эртен": 1, "tomorrow": 1,
+              "послезавтра": 2, "бүрсүгүнү": 2, "бурсугуну": 2}
+# начало слова → день недели (0 — понедельник); RU и KY
+_WEEKDAY_WORDS = [("понедельн", 0), ("дүйшөмбү", 0), ("дуйшомбу", 0), ("вторн", 1), ("шейшемби", 1),
+                  ("сред", 2), ("шаршемби", 2), ("четверг", 3), ("бейшемби", 3), ("пятниц", 4), ("жума", 4),
+                  ("суббот", 5), ("ишемби", 5), ("воскресен", 6), ("жекшемби", 6)]
 
 
 def fmt_local(dt: datetime) -> str:

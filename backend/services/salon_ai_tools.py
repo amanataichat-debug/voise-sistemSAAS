@@ -319,7 +319,8 @@ def _staff_dict(r, services: Dict[str, Any], detailed: bool, ratings: Optional[D
     d = {"id": str(r.id), "name": r.name, "specialty": r.role or None,
          "experience_years": bs.experience_years(r.experience_since),
          "works_photos": len(media_items(r.portfolio, "caption")), "has_photo": bool(r.photo_id),
-         "services": items, "online_booking": bs.bookable_online(r)}
+         "services": items, "online_booking": bs.bookable_online(r),
+         "works": bs.schedule_text(r.schedule)}      # «пн–пт 09:00–19:00, вс выходной» — график словами
     if r.bio:
         d["about"] = _clip(r.bio, 400 if detailed else 160)
     certs = [c.get("title") for c in media_items(r.certificates, "title") if c.get("title")]

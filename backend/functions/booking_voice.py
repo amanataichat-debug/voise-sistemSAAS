@@ -43,6 +43,21 @@ def _call_phone(db, context: Dict[str, Any]) -> Optional[str]:
         return None
 
 
+def _call_channel(db, context: Dict[str, Any]) -> str:
+    """«call» для звонка оператора, «wa_call» для звонка WhatsApp — чтобы журнал и аналитика их различали."""
+    ws = context.get("websocket")
+    call_id = getattr(ws, "call_id", None) or getattr(getattr(ws, "ws", None), "call_id", None)
+    if not call_id:
+        return "call"
+    try:
+        from backend.models.sip_gateway import SipCall
+        call = db.query(SipCall).filter(SipCall.id == call_id).first()
+        return "wa_call" if call is not None and (call.call_metadata or {}).get("channel") == "whatsapp" else "call"
+    except Exception:
+        db.rollback()
+        return "call"
+
+
 @register_function
 class FindBookingSlotsFunction(FunctionBase):
     """Ближайшее свободное время для записи."""
@@ -79,17 +94,32 @@ class FindBookingSlotsFunction(FunctionBase):
             if user is None or not booking_enabled(db, user):
                 return {"ok": False, "error": "Онлайн-запись выключена — предложи передать заявку администратору"}
             service = bs.find_service(db, user.id, None, arguments.get("service")) if arguments.get("service") else None
+            masters = [r for r in bs.resources(db, user.id) if bs.bookable_online(r)]
+            if arguments.get("service") and service is None:
+                # раньше искали время «на что-нибудь», а потом book_appointment падал «не нашёл услугу»
+                return {"ok": False, "error": "Такой услуги в прайсе нет — уточни у клиента, что именно он хочет",
+                        "services": [e.title for e in bs.services(db, user.id)][:15]}
+            if service is not None and not bs.service_online(service):
+                return {"ok": False, "error": f"На «{service.title}» записывает только администратор — "
+                                              "предложи передать заявку, время не называй"}
             res = _match_resource(db, user.id, arguments.get("master"))
+            if arguments.get("master") and res is None:
+                return {"ok": False, "error": f"Мастера «{arguments.get('master')}» нет — назови клиенту тех, кто есть",
+                        "masters": [r.name for r in masters]}
+            if res is not None and not bs.bookable_online(res):
+                return {"ok": False, "error": f"К мастеру {res.name} записывает администратор — предложи другого "
+                                              "мастера или передать заявку", "masters": [r.name for r in masters]}
             slots = bs.nearest_slots(db, user, service, res.id if res else None, arguments.get("date"), count=3)
             db.commit()
-            note = None if slots else "Свободного времени в ближайшие 2 недели нет"
-            if res is not None and not bs.bookable_online(res):
-                note = f"К мастеру {res.name} записывает администратор — предложи другого мастера или передать заявку"
+            note = None if slots else "Свободного времени в ближайшие 2 недели нет — предложи лист ожидания или администратора"
             return {"ok": True, "slots": [dict({"start": s["start"], "say": s["label"], "master": s["resource"]},
                                                **({"price": s["price"], "duration_min": s["duration_min"]}
                                                   if "duration_min" in s else {})) for s in slots],
                     "service": bs.service_to_dict(service) if service else None,
-                    "note": note}
+                    "masters": [r.name for r in masters], "note": note}
+        except bs.BookingError as e:
+            db.rollback()
+            return {"ok": False, "error": str(e)}
         except Exception as e:
             db.rollback()
             logger.error(f"[VOICE-BOOKING] slots failed: {e}", exc_info=True)
@@ -122,6 +152,8 @@ class BookAppointmentFunction(FunctionBase):
             "service": {"type": "string", "description": "Услуга словами"},
             "master": {"type": "string", "description": "Имя мастера (необязательно)"},
             "client_name": {"type": "string", "description": "Как зовут клиента"},
+            "client_phone": {"type": "string", "description": "Номер клиента — только если система ответила, "
+                                                              "что номер звонка не определился"},
             "note": {"type": "string", "description": "Пожелания клиента"},
         }, "required": ["start"]}
 
@@ -137,10 +169,18 @@ class BookAppointmentFunction(FunctionBase):
             if user is None or not booking_enabled(db, user):
                 return {"ok": False, "error": "Онлайн-запись выключена — предложи передать заявку администратору"}
             res = _match_resource(db, user.id, arguments.get("master"))
+            phone = _call_phone(db, context)
+            if not phone and context.get("websocket") is not None and getattr(context.get("websocket"), "call_id", None):
+                # звонок WhatsApp со скрытого номера: без телефона карточка клиента была бы «гостем» без связи
+                from backend.utils.phone import normalize_phone_e164
+                phone = normalize_phone_e164(arguments.get("client_phone") or "") if arguments.get("client_phone") else None
+                if not phone:
+                    return {"ok": False, "error": "Номер звонка не определился — спроси номер телефона клиента "
+                                                  "и вызови book_appointment ещё раз с client_phone"}
             b = bs.create_booking(db, user, start=arguments.get("start"), service_query=arguments.get("service"),
                                   resource_id=res.id if res else None, client_name=arguments.get("client_name"),
-                                  client_phone=_call_phone(db, context), note=arguments.get("note"),
-                                  source="call", channel="call")
+                                  client_phone=phone, note=arguments.get("note"),
+                                  source="call", channel=_call_channel(db, context))
             db.commit()
             try:
                 from backend.core.spawn import spawn

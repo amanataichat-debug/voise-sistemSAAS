@@ -63,13 +63,29 @@ const CREDITS_API = '/api/credits';
 let creditsState = null;
 let creditsTimer = null;
 
+const _apiInflight = new Map();
 function getToken(){ return localStorage.getItem('auth_token'); }
 async function apiFetch(url, options={}){
   const token = getToken();
   if(!token){ location.href='/static/login.html'; return; }
   url = withAgentId(url);
   const headers = { 'Authorization':'Bearer '+token, 'Content-Type':'application/json', ...options.headers };
-  const resp = await fetch(url, { ...options, headers });
+  const method = (options.method || 'GET').toUpperCase();
+  let resp;
+  if(method === 'GET' && !options.body){
+    // несколько блоков страницы при открытии просят одно и то же (/stats ×4, /calls ×2) — один запрос на всех
+    const hit = _apiInflight.get(url);
+    let p = hit && Date.now() - hit.t < 1500 ? hit.p : null;
+    if(!p){
+      p = fetch(url, { ...options, headers });
+      _apiInflight.set(url, { p, t: Date.now() });
+      p.catch(()=>{}).finally(()=> setTimeout(()=>{ const h=_apiInflight.get(url); if(h && h.p===p) _apiInflight.delete(url); }, 1500));
+    }
+    resp = (await p).clone();
+  } else {
+    _apiInflight.clear();          // запись — следующее чтение идёт за свежими данными
+    resp = await fetch(url, { ...options, headers });
+  }
   if(resp.status===401){ localStorage.removeItem('auth_token'); location.href='/static/login.html'; return; }
   if(resp.status===402){ await handle402(resp); }
   return resp;

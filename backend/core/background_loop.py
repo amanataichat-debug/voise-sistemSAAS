@@ -84,3 +84,115 @@ async def run(coro):
     """
     future = asyncio.run_coroutine_threadsafe(coro, _ensure_loop())
     return await asyncio.wrap_future(future)
+
+
+# ───────────────────────────── один «главный» воркер для общих циклов ─────────────────────────────
+# На Render 4 воркера gunicorn, и раньше КАЖДЫЙ крутил все фоновые циклы: напоминания салонов, ИИ-управляющий,
+# отчёты, проверки подписок — ×4 запросов к базе и процессора в те же секунды, когда воркеры отвечают на
+# нажатия в кабинете. Дубли сообщений не возникали (idem_key, SKIP LOCKED), но кабинет тормозил.
+# Теперь общие циклы идут только в воркере, который держит advisory-блокировку PostgreSQL на своём
+# соединении. Воркер упал или потерял соединение — блокировка снимается сама, через ≤20 с её берёт другой.
+# Поллеры мессенджеров и планировщик звонков остаются во всех воркерах (у них своя аренда по аккаунту/задаче).
+# Выключатель: BG_LEADER=0 — как раньше, во всех воркерах.
+
+import os as _os
+
+LEADER_LOCK_KEY = 29112026
+LEADER_CHECK_SECONDS = 20
+_leader_conn = None
+_leader_flag = False
+_leader_task = None
+
+
+def _leader_try() -> bool:
+    """Синхронно: взять или удержать блокировку на своём соединении (вызывается в потоке)."""
+    global _leader_conn, _leader_flag
+    try:
+        if _leader_conn is not None:
+            with _leader_conn.cursor() as cur:
+                cur.execute("SELECT 1")
+            return _leader_flag
+    except Exception:
+        try:
+            _leader_conn.close()
+        except Exception:
+            pass
+        _leader_conn, _leader_flag = None, False
+    try:
+        import psycopg2
+        from backend.core.config import settings
+        url = (settings.DATABASE_URL or "").replace("postgresql+psycopg2://", "postgresql://")
+        conn = psycopg2.connect(url, connect_timeout=10, application_name="voksy-bg-leader")
+        conn.autocommit = True
+        with conn.cursor() as cur:
+            cur.execute("SELECT pg_try_advisory_lock(%s)", (LEADER_LOCK_KEY,))
+            got = bool(cur.fetchone()[0])
+        if got:
+            _leader_conn, _leader_flag = conn, True
+            logger.info(f"[BG-LOOP] этот воркер (pid {_os.getpid()}) ведёт общие фоновые циклы")
+        else:
+            conn.close()
+        return got
+    except Exception as e:
+        logger.warning(f"[BG-LOOP] leader check failed: {e}")
+        return False
+
+
+def leader_enabled() -> bool:
+    if _os.getenv("BG_LEADER", "1").strip() in ("0", "false", "no"):
+        return False
+    try:
+        from backend.core.config import settings
+        return (settings.DATABASE_URL or "").startswith("postgres")
+    except Exception:
+        return False
+
+
+def is_leader() -> bool:
+    return _leader_flag or not leader_enabled()
+
+
+async def _leader_watch() -> None:
+    global _leader_flag
+    while True:
+        try:
+            await asyncio.to_thread(_leader_try)
+        except Exception:
+            _leader_flag = False
+        await asyncio.sleep(LEADER_CHECK_SECONDS)
+
+
+def _ensure_leader_watch() -> None:
+    global _leader_task
+    loop = asyncio.get_event_loop()
+    if _leader_task is None or _leader_task.done() or getattr(_leader_task, "_vx_loop", None) is not loop:
+        _leader_task = asyncio.ensure_future(_leader_watch())
+        _leader_task._vx_loop = loop
+
+
+def leader_only(factory: Callable[[], Awaitable]) -> Callable[[], Awaitable]:
+    """Обёртка цикла: работает, только пока этот воркер главный; потерял главенство — цикл останавливается."""
+    if not leader_enabled():
+        return factory
+
+    async def run() -> None:
+        _ensure_leader_watch()
+        while True:
+            if not _leader_flag:
+                await asyncio.to_thread(_leader_try)      # первая попытка сразу, не через 20 с
+            if not _leader_flag:
+                await asyncio.sleep(LEADER_CHECK_SECONDS)
+                continue
+            task = asyncio.ensure_future(factory())
+            while not task.done():
+                await asyncio.sleep(2)
+                if not _leader_flag:
+                    task.cancel()
+                    logger.warning("[BG-LOOP] главенство потеряно — общий цикл остановлен в этом воркере")
+                    break
+            if task.done() and not task.cancelled():
+                task.result()          # цикл кончился/упал — пусть увидит guarded()
+                return
+
+    run.__name__ = getattr(factory, "__name__", "job")
+    return run

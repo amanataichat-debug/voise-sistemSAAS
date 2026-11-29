@@ -73,7 +73,9 @@
   // Окно данных: неделя (день и неделя) или 6 недель сетки месяца
   function winOf() {
     if (st.view === 'month') return { start: monday(firstOfMonth(st.day)), days: 42 };
-    return { start: monday(st.day), days: 7 };
+    // лента дней на телефоне — с «−3» до «+10» от выбранного дня: грузим всё, что в ней видно,
+    // иначе в воскресенье следующие дни выглядели пустыми (счётчиков нет — данных нет)
+    return { start: monday(addDays(st.day, -3)), days: 21 };
   }
   function load(force) {
     var w = winOf(), key = w.start + ':' + w.days;

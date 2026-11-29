@@ -97,12 +97,30 @@ async function loadCurrentAgent(){
   const r = await apiFetch(API + '/');   // withAgentId подставит agent_id
   if(r && r.status===200){
     agentData = await r.json();
-    // Каждый вход / перезагрузка страницы = новый диалог: чистим серверную
-    // историю чата, чтобы агент не получал прошлый контекст (последние 20 сообщений).
-    apiFetch(API + '/chat/clear', { method:'POST' }).catch(()=>{});
     showDashboard();
+    resumeOrClearChat();
   }
   else { showWizard(); }
+}
+
+// Свежий разговор (последняя реплика моложе 6 ч) продолжаем — его мог начать владелец на телефоне
+// (экран «AI») или голосом; старый — очищаем, чтобы агент не тянул прошлый контекст.
+const CHAT_RESUME_MS = 6 * 3600 * 1000;
+async function resumeOrClearChat(){
+  try{
+    const r = await apiFetch(API + '/chat/history');
+    const data = r && r.status === 200 ? await r.json() : null;
+    const msgs = (data && data.messages) || [];
+    const ts = msgs.length ? String(msgs[msgs.length - 1].ts || '') : '';
+    // в истории время UTC без пояса — без «Z» браузер в Бишкеке понял бы его на 6 часов позже
+    const last = ts ? Date.parse(/[zZ]|[+-]\d\d:?\d\d$/.test(ts) ? ts : ts + 'Z') : NaN;
+    if(msgs.length && !isNaN(last) && Date.now() - last < CHAT_RESUME_MS){
+      if(typeof hideWelcome === 'function') hideWelcome();
+      msgs.forEach(m => addBubble(m.text, m.role === 'user' ? 'user' : 'assistant'));
+      return;
+    }
+  }catch(e){ /* нет истории — новый диалог */ }
+  apiFetch(API + '/chat/clear', { method:'POST' }).catch(()=>{});
 }
 
 async function selectAgent(id){
