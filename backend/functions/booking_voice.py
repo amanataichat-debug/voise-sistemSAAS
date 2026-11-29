@@ -112,7 +112,15 @@ class FindBookingSlotsFunction(FunctionBase):
             slots = bs.nearest_slots(db, user, service, res.id if res else None, arguments.get("date"), count=3)
             db.commit()
             note = None if slots else "Свободного времени в ближайшие 2 недели нет — предложи лист ожидания или администратора"
-            return {"ok": True, "slots": [dict({"start": s["start"], "say": s["label"], "master": s["resource"]},
+            if slots:
+                several = any(len(s.get("resources") or []) > 1 for s in slots)
+                note = ("Назови клиенту 2–3 времени" + (" и, если в выбранное время свободно несколько мастеров, "
+                        "спроси, к кому он хочет" if several else "") + ". Номер телефона не спрашивай — он виден "
+                        "из звонка; имя спроси, если ещё не знаешь. Когда клиент выбрал время — СРАЗУ вызови "
+                        "book_appointment (start, service, master, client_name): без этого вызова записи НЕТ. "
+                        "Не говори «записала» и «ждём вас», пока book_appointment не ответила ok.")
+            return {"ok": True, "slots": [dict({"start": s["start"], "say": s["label"], "master": s["resource"],
+                                                "free_masters": s.get("resources") or []},
                                                **({"price": s["price"], "duration_min": s["duration_min"]}
                                                   if "duration_min" in s else {})) for s in slots],
                     "service": bs.service_to_dict(service) if service else None,
@@ -142,8 +150,10 @@ class BookAppointmentFunction(FunctionBase):
 
     @classmethod
     def get_description(cls) -> str:
-        return ("Записать клиента на согласованное время (start из find_booking_slots). Только после явного согласия "
-                "клиента. Номер телефона клиента система возьмёт из звонка. После записи подтверди одной фразой.")
+        return ("Записать клиента на согласованное время (start из find_booking_slots). Вызывай сразу, как клиент "
+                "согласился на время: без этого вызова записи нет, даже если ты сказал «записываю». Передай "
+                "client_name (спроси имя, если не знаешь) и master, если клиент выбрал мастера. Номер телефона "
+                "система возьмёт из звонка — не спрашивай его. После ok подтверди одной фразой.")
 
     @classmethod
     def get_parameters(cls) -> Dict[str, Any]:

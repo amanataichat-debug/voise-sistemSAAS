@@ -701,7 +701,9 @@ def nearest_slots(db: Session, user, service=None, resource_id=None, day=None, c
         for s in d["slots"]:
             rid = s["resource_ids"][0]
             item = {"start": s["start"], "label": fmt_local(parse_start(s["start"])),
-                    "resource_id": rid, "resource": rows[rid].name if rid in rows else None}
+                    "resource_id": rid, "resource": rows[rid].name if rid in rows else None,
+                    # все мастера, свободные в это время: клиент выбирает, к кому (раньше видел только первого)
+                    "resources": [rows[x].name for x in s["resource_ids"] if x in rows]}
             if service is not None:
                 dur, price = service_terms(rows.get(rid), service)
                 item["duration_min"], item["price"] = dur, price

@@ -185,6 +185,15 @@ v = asyncio.run(FindBookingSlotsFunction.execute({"service": "маникюр", "
 check("голос: неизвестный мастер — ошибка со списком мастеров", not v.get("ok") and "Айгуль" in v.get("masters", []), v)
 v = asyncio.run(FindBookingSlotsFunction.execute({"service": "маникюр", "date": "послезавтра"}, {"assistant_config": _AC()}))
 check("голос: «послезавтра» понимается, есть время и список мастеров", v.get("ok") and v["slots"] and v["masters"], v)
+# второй мастер в тот же день — на окно видны оба, и подсказка: имя спросить, без book_appointment записи нет
+m2 = bs.BookingResource(user_id=u.id, name="Нурсултан", role="Массажист", is_active=True,
+                        schedule={d: [["09:00", "19:00"]] for d in ("mon", "tue", "wed", "thu", "fri", "sat")})
+db.add(m2)
+db.commit()
+v = asyncio.run(FindBookingSlotsFunction.execute({"service": "маникюр", "date": "послезавтра"}, {"assistant_config": _AC()}))
+check("голос: на время — все свободные мастера и подсказка записать функцией",
+      v.get("ok") and any(len(s["free_masters"]) >= 2 for s in v["slots"]) and "book_appointment" in (v.get("note") or "")
+      and "имя" in v["note"] and "Номер телефона не спрашивай" in v["note"], v)
 v = asyncio.run(FindBookingSlotsFunction.execute({"service": "свадебный образ"}, {"assistant_config": _AC()}))
 check("голос: услуга только через админа — без времени", not v.get("ok") and "администратор" in v.get("error", ""), v)
 

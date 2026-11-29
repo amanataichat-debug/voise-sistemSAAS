@@ -1163,6 +1163,16 @@ class PostCallOrchestrator:
         finally:
             db.close()
 
+    @staticmethod
+    def _booking_on(agent_call, db) -> bool:
+        """Включена ли у владельца онлайн-запись (правило «запись со звонка» — только тогда)."""
+        try:
+            from backend.models.user import User
+            from backend.services.booking_tools import booking_enabled
+            return booking_enabled(db, db.query(User).filter(User.id == agent_call.user_id).first())
+        except Exception:
+            return False
+
     def _build_postcall_input(self, agent_call, agent_contact, transcript, call_status, duration_seconds, db, call_direction: str = "outbound") -> str:
         # Вся предыстория (звонки + SMS + Telegram) — единой хронологией, исключая
         # текущее событие (оно ниже отдельным блоком «ТЕКУЩИЙ …»).
@@ -1246,6 +1256,19 @@ class PostCallOrchestrator:
         # полчаса», голосовой агент пообещал передать — а в правилах разбора ЗВОНКА передачи владельцу не было
         # (handoff_rule стоял только у переписки), обещание повисало. Голос теперь не ходит за этим к бэкенду,
         # а говорит «передам» — выполняет обещание этот шаг.
+        # Звонок cb963c6c (29.11.2026, массажный салон): голосовой агент нашёл окна, клиент выбрал 9:30,
+        # агент сказал «записываю, ждём вас» — а book_appointment не вызвал, в журнале пусто. Разбор звонка
+        # доводит обещанное до записи; правило нейтральное (любой бизнес с онлайн-записью).
+        call_booking_rule = (
+            "\n   ЗАПИСЬ СО ЗВОНКА: если на звонке клиент согласился на конкретный день и время\n"
+            "   (агент сказал «записываю», «ждём вас», «договорились на …»), проверь list_bookings этого\n"
+            "   клиента. Записи на это время нет — создай её сам: create_booking с этим временем, услугой и\n"
+            "   мастером из разговора, client_name — имя, которое назвал клиент (не назвал — без имени).\n"
+            "   Время заняли — подбери ближайшее через find_booking_slots и напиши клиенту в мессенджер,\n"
+            "   что предлагаешь вместо. Обе ситуации — коротко владельцу (notify_owner_handoff не нужен,\n"
+            "   достаточно итога разбора)."
+        ) if self._booking_on(agent_call, db) else ""
+
         call_handoff_rule = (
             "\n   ЧЕЛОВЕК / ВСТРЕЧА: клиент на звонке просил менеджера, живого человека, очную\n"
             "   встречу или чтобы ему перезвонил менеджер — голосовой агент обещал передать. ОБЯЗАТЕЛЬНО\n"
@@ -1521,6 +1544,7 @@ class PostCallOrchestrator:
                 "   является поводом для авто-перезвона."
                 + timing_rule
                 + materials_rule
+                + call_booking_rule
                 + call_handoff_rule
                 + call_spam_rule
             )
@@ -1561,6 +1585,7 @@ class PostCallOrchestrator:
                 "   как спам и грозит блокировкой нашего номера у оператора."
                 + timing_rule
                 + materials_rule
+                + call_booking_rule
                 + call_handoff_rule
                 + call_spam_rule
             )
