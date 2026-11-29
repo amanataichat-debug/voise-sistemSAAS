@@ -44,8 +44,8 @@ def contact():
 
 # --- текст последнего сообщения ---
 t = spam_guard.farewell_text(agent(), "+996 705 701 707")
-check("прощание: не подойдёт + контакт из базы знаний + всего доброго",
-      "не подойдёт" in t and "+996 705 701 707" in t and "администратору" in t and "Всего доброго" in t, t)
+check("прощание: не сможем помочь + контакт из базы знаний + всего доброго",
+      "не сможем вам помочь" in t and "+996 705 701 707" in t and "администратору" in t and "Всего доброго" in t, t)
 check("прощание: ни слова о технологии, модели и API",
       not any(w in t.lower() for w in ("api", "модел", "gpt", "базу данных", "архитектур")), t)
 t2 = spam_guard.farewell_text(agent(contacts="Админ: @voksy_admin\n+996 555 000 000\nvoksyai.online"))
@@ -53,7 +53,7 @@ check("контакта в вызове нет → берём первую ст�
       "@voksy_admin" in t2 and "voksyai.online" not in t2, t2)
 t3 = spam_guard.farewell_text(agent())
 check("контакта нет совсем → короткое прощание без контакта",
-      "не подойдёт" in t3 and "администратору" not in t3, t3)
+      "не сможем вам помочь" in t3 and "администратору" not in t3, t3)
 
 # --- последствия блокировки ---
 c = contact()
@@ -189,7 +189,7 @@ from backend.services.agent_prompts import VOICE_AGENT_PROMPT_BASE as vp
 check("промпт звонка: про модель/API отвечаем «наша разработка»",
       "собственная разработка" in vp and "не раскрываем" in vp)
 check("промпт звонка: спамеру — фраза с контактом админа и hangup_call(spam_caller)",
-      "spam_caller" in vp and "администратору" in vp and "Наша система вам не подойдёт" in vp)
+      "spam_caller" in vp and "администратору" in vp and "не сможем вам помочь" in vp)
 check("промпт звонка: заинтересованному клиенту трубку не кладут", "трубку не кладут" in vp)
 
 # --- защита hangup_call пропускает спамера, остальное как было ---
