@@ -71,10 +71,10 @@ def farewell_text(agent, explicit_contact: Optional[str] = None) -> str:
     """
     contact = admin_contact(agent, explicit_contact)
     if contact:
-        return ("Наша система вам не подойдёт.\n"
+        return ("К сожалению, мы не сможем вам помочь.\n"
                 f"По остальным вопросам напишите администратору: {contact}\n"
                 "Всего доброго.")
-    return "Наша система вам не подойдёт. Всего доброго."
+    return "К сожалению, мы не сможем вам помочь. Всего доброго."
 
 
 def do_not_call_stage_key(agent) -> Optional[str]:

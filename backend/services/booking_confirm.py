@@ -165,7 +165,9 @@ def consent_state(messages: List[Dict[str, Any]]) -> Tuple[str, Optional[str]]:
     «нет» после «да» побеждает: «да… хотя нет, давайте в субботу»."""
     shown = None
     for i, m in enumerate(messages):
-        if m["direction"] == "outbound":
+        # итог показывает бот; ответ владельца из инбокса и служебный ответ платформы итогом не считаются —
+        # иначе «да» клиента на сообщение владельца подтвердило бы запись, которую бот ещё не показал
+        if m["direction"] == "outbound" and (m.get("sent_by") or "") not in ("owner", "auto"):
             shown = i
             break
     if shown is None:

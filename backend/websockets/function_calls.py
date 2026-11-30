@@ -136,7 +136,9 @@ async def _send(websocket, payload: Dict[str, Any]) -> None:
 # это слышно как запинки. Выполняются в фоновом потоке со своим циклом событий (core/background_loop);
 # журнал звонка (contextvar) переносится туда же. Функции, которые трогают сам звонок (hangup_call и др.),
 # остаются в основном потоке.
-OFFLOAD_FUNCTIONS = {"search_knowledge_base", "find_products", "find_client", "search_pinecone"}
+OFFLOAD_FUNCTIONS = {"search_knowledge_base", "find_products", "find_client", "search_pinecone",
+                     # запись на звонке: запросы к журналу записи замирали в цикле звонка на 0,7 с (cb963c6c)
+                     "find_booking_slots", "book_appointment", "client_bookings", "change_booking"}
 
 
 async def run_function(function_name: str, arguments: Dict[str, Any], context: Dict[str, Any]) -> Any:

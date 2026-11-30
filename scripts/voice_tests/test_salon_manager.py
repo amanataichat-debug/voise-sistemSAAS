@@ -122,6 +122,15 @@ db.add(agent)
 db.flush()
 from backend.services.business_profile import apply_to_agent  # noqa: E402
 apply_to_agent(db, u, agent)
+# звонок клиенту уходит, только если у агента есть голос и у владельца номер с исходящими
+from backend.models.eleven_assistant import ElevenAssistantConfig  # noqa: E402
+from backend.models.sip_gateway import SipPhoneNumber  # noqa: E402
+voice = ElevenAssistantConfig(user_id=u.id, name="Голос салона")
+db.add(voice)
+db.flush()
+agent.assistant_type, agent.eleven_assistant_id = "eleven", voice.id
+db.add(SipPhoneNumber(user_id=u.id, phone_number="996312000111", allow_outbound=True, is_active=True))
+db.flush()
 nails = AgentKnowledgeEntry(user_id=u.id, agent_config_id=agent.id, kind="product", title="Маникюр", body="", price=1200,
                             duration_min=60, collection="Ногти", repeat_days=21)
 cut = AgentKnowledgeEntry(user_id=u.id, agent_config_id=agent.id, kind="product", title="Стрижка", body="", price=1000,
@@ -412,6 +421,35 @@ r = cl.post("/api/push/subscribe", headers=H, json={"subscription": {"endpoint":
 check("push: неполная подписка — 400", r.status_code == 400)
 r = cl.post("/api/push/unsubscribe", headers=H, json={"endpoint": sub["endpoint"]}).json()
 check("push: отписка", r.get("devices") == 0)
+
+# ── звонок только когда он реально уйдёт; зависшие действия; занятый клиент ──
+from backend.models.salon_manager import ManagerAction  # noqa: E402
+db.expire_all()
+ag = db.query(AgentConfig).get(agent.id)
+usr = db.query(User).get(u.id)
+cc = db.query(AgentContact).get(caller.id)
+check("звонок: номер с исходящими и голос есть → 'call'", sm.channel_for(db, usr, ag, cc) == "call")
+db.query(SipPhoneNumber).filter(SipPhoneNumber.user_id == u.id).update({"allow_outbound": False})
+db.commit()
+check("звонок: нет номера с исходящими → не 'call' (раньше задача падала у планировщика)",
+      sm.channel_for(db, usr, ag, cc) != "call")
+db.query(SipPhoneNumber).filter(SipPhoneNumber.user_id == u.id).update({"allow_outbound": True})
+db.commit()
+stuck = ManagerAction(user_id=u.id, agent_config_id=agent.id, contact_id=caller.id, scenario="winback", kind="message",
+                      status="running", payload={}, done_at=sm.bs.now_utc() - timedelta(minutes=40))
+db.add(stuck)
+db.commit()
+sm._reap_stuck(db)
+db.expire_all()
+check("зависшее «выполняется» > 20 мин → прервано", db.query(ManagerAction).get(stuck.id).status == "failed")
+busy = ManagerAction(user_id=u.id, agent_config_id=agent.id, contact_id=caller.id, scenario="winback", kind="message",
+                     status="running", payload={})
+db.add(busy)
+cc.ai_busy_until = sm.bs.now_utc() + timedelta(minutes=1)
+db.query(Booking).filter(Booking.contact_id == caller.id, Booking.start_at > sm.bs.now_utc()).delete()
+db.commit()
+st = asyncio.run(sm.execute_action(db, str(busy.id)))
+check("клиент сейчас переписывается с ботом → действие ждёт, а не «агент решил не писать»", st == "approved", st)
 
 db.close()
 print(f"ПРОВАЛОВ: {failures}")

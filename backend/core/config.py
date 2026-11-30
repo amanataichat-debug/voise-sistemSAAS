@@ -66,7 +66,7 @@ class Settings(BaseSettings):
     # Голос и произношение задаёт голосовая модель GPT-Live (LIVE_MODEL) — смена бэкенда их НЕ меняет.
     LIVE_DELEGATION_MODEL: str = os.getenv("LIVE_DELEGATION_MODEL", "gpt-6-luna")  # отказ → gpt-5.6-luna
     # Голос по умолчанию, если у ассистента выбран голос, которого нет у GPT-Live
-    LIVE_DEFAULT_VOICE: str = os.getenv("LIVE_DEFAULT_VOICE", "marin")
+    LIVE_DEFAULT_VOICE: str = os.getenv("LIVE_DEFAULT_VOICE", "cedar")
     # Сколько СИМВОЛОВ промпта ассистента получает голосовой слой (полный промпт идёт бэкенду).
     # Лимит OpenAI — 16 384 ТОКЕНА instructions (docs/openai_gpt_live_audio_reference.md §8.1), а не
     # символов: русский текст — примерно 2,5–3 символа на токен, то есть 16 384 токена ≈ 40 тыс.

@@ -281,7 +281,7 @@ hint = lc.VOICE_DELEGATION_HINT
 # 14.11.2026 (1411-voice-lean): слой платформы GPT-Live переписан коротко по шаблону OpenAI — LIVE_VOICE_HEAD в начале,
 # LIVE_VOICE_RULES (= VOICE_DELEGATION_HINT) в конце; Gemini по-прежнему на своих подсказках и общих кусках ниже.
 check("GPT-Live: VOICE_DELEGATION_HINT побайтно прежний (обновлён 27.11.2026 — коротко и с целью, стоп посреди фразы, звонок f9b4a269)",
-      hashlib.sha256(hint.encode()).hexdigest() == "56e54082a045c78f9c0fdb1096b38e6f39a96734540d467f046672ff0bada052", len(hint))
+      hashlib.sha256(hint.encode()).hexdigest() == "917d6316702ccf99ad7ec070851e45e30bda97746afd4eb0f9be3a6fa5069f88", len(hint))
 check("GPT-Live: телефонная подсказка прежняя",
       hashlib.sha256(lc.VOICE_TELEPHONY_HINT.encode()).hexdigest() == "987187f3747507d2578f880ee5d35194c36f279702faad801a982df246ed08fa")
 check("GPT-Live: хвост инструкций — LIVE_VOICE_RULES, общие куски Gemini в него не входят",
@@ -436,7 +436,7 @@ check("договорённость: принять коротко, итог о�
       "один раз, перед прощанием" in lc.VOICE_DIALOG_RULES and "спроси, всё ли верно" not in lc.VOICE_DIALOG_RULES
       and "без пересказа" in vh.GEMINI_CALL_RULES)
 check("делегирование: менеджер / встреча / перезвон — не к бэкенду",
-      "просит менеджера или перезвонить" in lc.LIVE_VOICE_RULES)
+      "просит материалы, менеджера или перезвонить" in lc.LIVE_VOICE_RULES)
 check("бэкенд не пересказывает клиента", "Не повторяй за клиентом его слова" in lc.BACKEND_SYSTEM_PROMPT)
 from backend.websockets import handler_live as _hl
 check("Decisions wants_human: время спросить один раз и только если не названо, не к бэкенду",

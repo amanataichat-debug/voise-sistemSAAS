@@ -10,7 +10,8 @@
 модуль «Запись» (agent_voice_context.apply_live_booking_functions).
 """
 
-from typing import Any, Dict, Optional
+import re
+from typing import Any, Dict, List, Optional
 
 from backend.core.logging import get_logger
 from backend.functions.base import FunctionBase
@@ -43,6 +44,90 @@ def _call_phone(db, context: Dict[str, Any]) -> Optional[str]:
         return None
 
 
+def _call_channel(db, context: Dict[str, Any]) -> str:
+    """«call» для звонка оператора, «wa_call» для звонка WhatsApp — чтобы журнал и аналитика их различали."""
+    ws = context.get("websocket")
+    call_id = getattr(ws, "call_id", None) or getattr(getattr(ws, "ws", None), "call_id", None)
+    if not call_id:
+        return "call"
+    try:
+        from backend.models.sip_gateway import SipCall
+        call = db.query(SipCall).filter(SipCall.id == call_id).first()
+        return "wa_call" if call is not None and (call.call_metadata or {}).get("channel") == "whatsapp" else "call"
+    except Exception:
+        db.rollback()
+        return "call"
+
+
+_SPLIT_SERVICES = re.compile(r"\s*(?:\+|,|;|\bи\b|\bплюс\b|\bжана\b|\bменен\b)\s*", re.IGNORECASE)
+
+
+def _service_list(db, user, arguments: Dict[str, Any]) -> List[str]:
+    """Услуги визита. Звонок e5e932f4: модель передала одной строкой «лимфодренажный массаж и фито-бочка» —
+    поиск выбрал фито-бочку (20 мин, 1000 сом), и агент назвал клиенту чужие слоты. Строку с «и / + / ,»
+    делим на услуги, если каждая часть — своя услуга прайса."""
+    from backend.services import booking_service as bs
+    raw = arguments.get("services")
+    items = [str(x).strip() for x in raw if str(x).strip()] if isinstance(raw, list) else []
+    single = str(arguments.get("service") or "").strip()
+    if not items and single:
+        parts = [p for p in _SPLIT_SERVICES.split(single) if p and len(p) >= 3]
+        if len(parts) > 1:
+            found = [bs.find_service(db, user.id, None, p) for p in parts]
+            if all(found) and len({str(f.id) for f in found}) == len(found):
+                items = parts
+        if not items:
+            items = [single]
+    return items[:bs.MAX_VISIT_ITEMS]
+
+
+def _wish_text(wish: Dict[str, Any]) -> str:
+    def hm(m):
+        return f"{m // 60:02d}:{m % 60:02d}"
+    if wish.get("exact") is not None:
+        return hm(wish["exact"])
+    if wish.get("start") and wish.get("end", 1440) < 1440:
+        return f"время с {hm(wish['start'])} до {hm(wish['end'])}"
+    if wish.get("start"):
+        return f"время после {hm(wish['start'])}"
+    return f"время до {hm(wish.get('end') or 1440)}"
+
+
+def _visit_slots_voice(db, user, queries: List[str], arguments: Dict[str, Any], wish) -> Dict[str, Any]:
+    """Несколько услуг подряд за один визит — та же логика, что у бота (booking_service.visit_slots)."""
+    from datetime import timedelta
+    from backend.services import booking_service as bs
+    from backend.services.booking_tools import _match_resource, _resolve_items
+    res = _match_resource(db, user.id, arguments.get("master"))
+    items = _resolve_items(db, user, {"services": queries}, res)
+    names = {str(r.id): r.name for r in bs.resources(db, user.id, active_only=False)}
+    day = bs.parse_day(arguments.get("date")) if arguments.get("date") else bs.to_local(bs.now_utc()).date()
+    every: List[Dict[str, Any]] = []
+    for i in range(14):
+        got = bs.visit_slots(db, user, items, day + timedelta(days=i), source="call")
+        every += got
+        if [s for s in every if bs.fits_wish(s["start"], wish)][:3] and len(every) >= 3:
+            break
+    db.commit()
+    fit = [s for s in every if bs.fits_wish(s["start"], wish)][:3]
+    wish_note = None
+    if wish and not fit:
+        fit = bs.near_wish(every, wish, 3)
+        wish_note = f"На {_wish_text(wish)} весь визит не помещается — скажи это и предложи ближайшие варианты"
+    services = [bs.find_service(db, user.id, it["service_id"]) for it in items]
+    total = sum(float(s.price or 0) for s in services if s is not None)
+    out = {"ok": True, "visit": True,
+           "services": [bs.service_to_dict(s) for s in services if s is not None],
+           "total_price": total or None,
+           "slots": [{"start": s["start"], "say": bs.fmt_local(bs.parse_start(s["start"])) + f" (до {s['end_time']})",
+                      "masters": [names.get(m) for m in s["masters"]]} for s in fit]}
+    note = ("Это визит из нескольких услуг подряд: назови клиенту время начала и до скольки, сумму total_price. "
+            "Клиент выбрал — СРАЗУ book_appointment с тем же services и start.") if fit else \
+        "Весь визит целиком в ближайшие 2 недели не помещается — предложи услуги в разные дни"
+    out["note"] = (wish_note + ". " + note) if wish_note else note
+    return out
+
+
 @register_function
 class FindBookingSlotsFunction(FunctionBase):
     """Ближайшее свободное время для записи."""
@@ -65,7 +150,12 @@ class FindBookingSlotsFunction(FunctionBase):
         return {"type": "object", "properties": {
             "service": {"type": "string", "description": "Услуга словами: «стрижка», «маникюр с покрытием»"},
             "master": {"type": "string", "description": "Имя мастера, если клиент просит конкретного"},
-            "date": {"type": "string", "description": "С какого дня: YYYY-MM-DD, «сегодня», «завтра»"},
+            "services": {"type": "array", "items": {"type": "string"},
+                         "description": "Несколько услуг за один визит подряд: [«лимфодренажный массаж», «фито-бочка»]"},
+            "date": {"type": "string", "description": "С какого дня: YYYY-MM-DD, «сегодня», «завтра», «в субботу», "
+                                                      "«ближайшее»"},
+            "time": {"type": "string", "description": "Пожелание по времени словами клиента: «14:30», «после 18», "
+                                                      "«вечером», «утром»"},
         }}
 
     @staticmethod
@@ -78,18 +168,59 @@ class FindBookingSlotsFunction(FunctionBase):
             user = _owner(db, (context or {}).get("assistant_config"))
             if user is None or not booking_enabled(db, user):
                 return {"ok": False, "error": "Онлайн-запись выключена — предложи передать заявку администратору"}
-            service = bs.find_service(db, user.id, None, arguments.get("service")) if arguments.get("service") else None
+            wish = bs.parse_time_wish(arguments.get("time"))
+            queries = _service_list(db, user, arguments)
+            if len(queries) > 1:
+                return _visit_slots_voice(db, user, queries, arguments, wish)
+            service =bs.find_service(db, user.id, None, arguments.get("service")) if arguments.get("service") else None
+            masters = [r for r in bs.resources(db, user.id) if bs.bookable_online(r)]
+            if arguments.get("service") and service is None:
+                # раньше искали время «на что-нибудь», а потом book_appointment падал «не нашёл услугу»
+                return {"ok": False, "error": "Такой услуги в прайсе нет — уточни у клиента, что именно он хочет",
+                        "services": [e.title for e in bs.services(db, user.id)][:15]}
+            if service is not None and not bs.service_online(service):
+                return {"ok": False, "error": f"На «{service.title}» записывает только администратор — "
+                                              "предложи передать заявку, время не называй"}
             res = _match_resource(db, user.id, arguments.get("master"))
-            slots = bs.nearest_slots(db, user, service, res.id if res else None, arguments.get("date"), count=3)
-            db.commit()
-            note = None if slots else "Свободного времени в ближайшие 2 недели нет"
+            if arguments.get("master") and res is None:
+                return {"ok": False, "error": f"Мастера «{arguments.get('master')}» нет — назови клиенту тех, кто есть",
+                        "masters": [r.name for r in masters]}
             if res is not None and not bs.bookable_online(res):
-                note = f"К мастеру {res.name} записывает администратор — предложи другого мастера или передать заявку"
-            return {"ok": True, "slots": [dict({"start": s["start"], "say": s["label"], "master": s["resource"]},
+                return {"ok": False, "error": f"К мастеру {res.name} записывает администратор — предложи другого "
+                                              "мастера или передать заявку", "masters": [r.name for r in masters]}
+            rid = res.id if res else None
+            slots = bs.nearest_slots(db, user, service, rid, arguments.get("date"), count=3, wish=wish)
+            wish_note = None
+            if wish and (not slots or (wish.get("exact") is not None and arguments.get("date")
+                                       and bs.to_local(bs.parse_start(slots[0]["start"])).date()
+                                       != bs.parse_day(arguments.get("date")))):
+                # нужного времени нет (звонок e5e932f4: «а в 2:30 есть?» — агент дважды получил те же 9:30–10:30)
+                around = bs.nearest_slots(db, user, service, rid, arguments.get("date"), count=40)
+                wanted = _wish_text(wish)
+                slots = bs.near_wish(around, wish, 3)
+                wish_note = (f"На {wanted} свободного времени нет — скажи это клиенту и предложи ближайшие варианты "
+                             "из slots" if slots else None)
+            elif wish and wish.get("exact") is not None:
+                wish_note = f"{_wish_text(wish)} свободно — можно сразу записывать"
+            db.commit()
+            note = None if slots else "Свободного времени в ближайшие 2 недели нет — предложи лист ожидания или администратора"
+            if slots:
+                several = any(len(s.get("resources") or []) > 1 for s in slots)
+                note = ("Назови клиенту 2–3 времени" + (" и, если в выбранное время свободно несколько мастеров, "
+                        "спроси, к кому он хочет" if several else "") + ". Номер телефона не спрашивай — он виден "
+                        "из звонка; имя спроси, если ещё не знаешь. Когда клиент выбрал время — СРАЗУ вызови "
+                        "book_appointment (start, service, master, client_name): без этого вызова записи НЕТ. "
+                        "Не говори «записала» и «ждём вас», пока book_appointment не ответила ok.")
+            return {"ok": True, "slots": [dict({"start": s["start"], "say": s["label"], "master": s["resource"],
+                                                "free_masters": s.get("resources") or []},
                                                **({"price": s["price"], "duration_min": s["duration_min"]}
                                                   if "duration_min" in s else {})) for s in slots],
                     "service": bs.service_to_dict(service) if service else None,
-                    "note": note}
+                    "masters": [r.name for r in masters],
+                    "note": (wish_note + ". " + note) if wish_note and note else (wish_note or note)}
+        except bs.BookingError as e:
+            db.rollback()
+            return {"ok": False, "error": str(e)}
         except Exception as e:
             db.rollback()
             logger.error(f"[VOICE-BOOKING] slots failed: {e}", exc_info=True)
@@ -112,16 +243,22 @@ class BookAppointmentFunction(FunctionBase):
 
     @classmethod
     def get_description(cls) -> str:
-        return ("Записать клиента на согласованное время (start из find_booking_slots). Только после явного согласия "
-                "клиента. Номер телефона клиента система возьмёт из звонка. После записи подтверди одной фразой.")
+        return ("Записать клиента на согласованное время (start из find_booking_slots). Вызывай сразу, как клиент "
+                "согласился на время: без этого вызова записи нет, даже если ты сказал «записываю». Передай "
+                "client_name (спроси имя, если не знаешь) и master, если клиент выбрал мастера. Номер телефона "
+                "система возьмёт из звонка — не спрашивай его. После ok подтверди одной фразой.")
 
     @classmethod
     def get_parameters(cls) -> Dict[str, Any]:
         return {"type": "object", "properties": {
             "start": {"type": "string", "description": "Время из find_booking_slots (поле start)"},
             "service": {"type": "string", "description": "Услуга словами"},
+            "services": {"type": "array", "items": {"type": "string"},
+                         "description": "Несколько услуг за один визит — как в find_booking_slots"},
             "master": {"type": "string", "description": "Имя мастера (необязательно)"},
             "client_name": {"type": "string", "description": "Как зовут клиента"},
+            "client_phone": {"type": "string", "description": "Номер клиента — только если система ответила, "
+                                                              "что номер звонка не определился"},
             "note": {"type": "string", "description": "Пожелания клиента"},
         }, "required": ["start"]}
 
@@ -137,10 +274,30 @@ class BookAppointmentFunction(FunctionBase):
             if user is None or not booking_enabled(db, user):
                 return {"ok": False, "error": "Онлайн-запись выключена — предложи передать заявку администратору"}
             res = _match_resource(db, user.id, arguments.get("master"))
-            b = bs.create_booking(db, user, start=arguments.get("start"), service_query=arguments.get("service"),
-                                  resource_id=res.id if res else None, client_name=arguments.get("client_name"),
-                                  client_phone=_call_phone(db, context), note=arguments.get("note"),
-                                  source="call", channel="call")
+            phone = _call_phone(db, context)
+            if not phone and context.get("websocket") is not None and getattr(context.get("websocket"), "call_id", None):
+                # звонок WhatsApp со скрытого номера: без телефона карточка клиента была бы «гостем» без связи
+                from backend.utils.phone import normalize_phone_e164
+                phone = normalize_phone_e164(arguments.get("client_phone") or "") if arguments.get("client_phone") else None
+                if not phone:
+                    return {"ok": False, "error": "Номер звонка не определился — спроси номер телефона клиента "
+                                                  "и вызови book_appointment ещё раз с client_phone"}
+            queries = _service_list(db, user, arguments)
+            if len(queries) > 1:
+                # визит из нескольких услуг подряд (массаж + фито-бочка) — одной записью-визитом
+                from backend.services.booking_tools import _resolve_items
+                items = _resolve_items(db, user, {"services": queries}, res)
+                rows = bs.create_visit(db, user, items, arguments.get("start"), client_name=arguments.get("client_name"),
+                                       client_phone=phone, note=arguments.get("note"), source="call",
+                                       channel=_call_channel(db, context))
+                b = rows[0]
+            else:
+                rows = [bs.create_booking(db, user, start=arguments.get("start"),
+                                          service_query=queries[0] if queries else None,
+                                          resource_id=res.id if res else None, client_name=arguments.get("client_name"),
+                                          client_phone=phone, note=arguments.get("note"),
+                                          source="call", channel=_call_channel(db, context))]
+                b = rows[0]
             db.commit()
             try:
                 from backend.core.spawn import spawn
@@ -149,7 +306,12 @@ class BookAppointmentFunction(FunctionBase):
             except Exception:
                 pass
             names = {str(r.id): r.name for r in bs.resources(db, user.id, active_only=False)}
-            d = bs.booking_to_dict(b, names)
+            dd = [bs.booking_to_dict(x, names) for x in rows]
+            d = dict(dd[0])
+            if len(dd) > 1:
+                d["service"] = ", ".join(x["service"] for x in dd if x.get("service"))
+                d["resource"] = ", ".join(dict.fromkeys(x["resource"] for x in dd if x.get("resource")))
+                d["prepay_amount"] = sum(float(x.get("prepay_amount") or 0) for x in dd) or None
             out = {"ok": True, "say": f"Записал: {d['label']}" + (f", {d['service']}" if d["service"] else "")
                    + (f", мастер {d['resource']}" if d["resource"] else ""), "booking_id": d["id"]}
             if d.get("prepay_amount"):
@@ -245,7 +407,8 @@ class ClientBookingsFunction(FunctionBase):
     def get_description(cls) -> str:
         return ("Предстоящие записи этого клиента по номеру звонка: когда, услуги, специалист, подтверждена ли, можно "
                 "ли перенести или отменить. Вызывай, когда клиент хочет подтвердить, перенести или отменить запись, "
-                "или звонок — про его запись.")
+                "или звонок — про его запись. Клиент сказал, что передумал или не хочет услугу, на которую записан, — "
+                "не оставляй это висеть: спроси, отменить запись или заменить услугу/время (change_booking).")
 
     @classmethod
     def get_parameters(cls) -> Dict[str, Any]:

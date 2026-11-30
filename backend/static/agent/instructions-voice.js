@@ -315,7 +315,7 @@ function elevenVoiceControlHtml(cur, ids){
   // Новый агент (движок ещё не выбран) — Voksy Live, как у новых карточек на сервере (DEFAULT_VOICE_ENGINE)
   const engine = LIVE_ENGINE_IDS.includes(cur.eleven_voice_engine) ? cur.eleven_voice_engine : (cur.eleven_voice_engine ? 'eleven' : 'gpt_live');
   const liveVoice = String(cur.eleven_live_voice || '').toLowerCase();
-  const liveOpts = liveVoiceOptionsHtml(engine, liveVoice || 'marin');
+  const liveOpts = liveVoiceOptionsHtml(engine, liveVoice || 'cedar');
   const isLive = LIVE_ENGINE_IDS.includes(engine);
   // В inline-обработчик — имя глобальной константы: esc() не экранирует кавычки, JSON ломал атрибут
   const idsRef = ids === W_VOICE_IDS ? 'W_VOICE_IDS' : 'I_VOICE_IDS';

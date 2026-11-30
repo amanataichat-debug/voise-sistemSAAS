@@ -431,8 +431,8 @@ async def _wa_file(args, user_id, agent_config, db_):
     return {"ok": True}
 agent_tools.fn_whatsapp_send_file = _wa_file
 r = run("send_staff_portfolio", {"master": "айгуль"})
-check("send_staff_portfolio: 4 фото в WhatsApp, первое с подписью «Работы мастера Айгуль … опыт 7 лет»",
-      r.get("ok") and r["sent_photos"] == 4 and len(sent) == 4 and "Работы мастера Айгуль" in sent[0]["caption"]
+check("send_staff_portfolio: 4 фото в WhatsApp, первое с подписью «Айгуль — Мастер маникюра, опыт 7 лет»",
+      r.get("ok") and r["sent_photos"] == 4 and len(sent) == 4 and sent[0]["caption"].startswith("Айгуль — Мастер маникюра")
       and "7 лет" in sent[0]["caption"], (r, [s.get("caption") for s in sent]))
 sent.clear()
 r = run("send_staff_portfolio", {"master": "Айгуль", "count": 2})
@@ -443,6 +443,18 @@ check("копии фото не видны в библиотеке файлов 
       str(lib)[:200])
 r = run("send_staff_portfolio", {"master": "Бегимай"})
 check("нет фото у мастера — расскажи словами", not r.get("ok") and "словами" in r["error"], r)
+# портрет первым, затем работы; салон, который не называет мастеров, — подпись без имени
+avatar = salon_media.store(db, u.id, "avatar", jpeg("yellow"), resource_id=uuid.UUID(m_main))
+res_row = db.query(__import__("backend.models.booking", fromlist=["x"]).BookingResource).get(uuid.UUID(m_main))
+res_row.photo_id = avatar.id
+db.commit()
+sent.clear()
+r = run("send_staff_portfolio", {"master": "Айгуль", "count": 2, "with_name": False})
+first = db.query(AgentFile).filter(AgentFile.id == uuid.UUID(sent[0]["file_id"])).first() if sent else None
+check("портрет мастера идёт первым, подпись без имени — специализация и опыт",
+      r.get("ok") and len(sent) == 2 and first is not None and first.external_message_id == f"salon:{avatar.id}"
+      and "Айгуль" not in sent[0]["caption"] and "маникюра" in sent[0]["caption"].lower() and "7 лет" in sent[0]["caption"]
+      and r["master"] != "Айгуль", (r, [x.get("caption") for x in sent]))
 
 # ── отчёт салона владельцу
 past = db.query(Booking).filter(Booking.contact_id == client.id).order_by(Booking.start_at).all()

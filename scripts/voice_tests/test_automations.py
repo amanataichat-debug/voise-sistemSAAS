@@ -574,6 +574,40 @@ removed = nq.cleanup(db, force=True)
 check("чистка: старше 180 дней удалены, свежие на месте", removed == 1 and not q(idem_key="t:api:none") and q(idem_key="t:api:0"),
       removed)
 
+# ── перенос и отмена записи: напоминание с верным временем, без дублей ──
+db.query(NotificationQueue).delete()
+db.commit()
+mv = contact("Перенос", "+996555600600")
+b_mv = booking(mv, NOON + timedelta(hours=20), created=NOON - timedelta(days=3))
+au.plan_bookings(db, NOON)
+r1 = [x for x in q(rule="reminder_24h") if x.contact_id == mv.id]
+check("перенос: первое напоминание встало", len(r1) == 1, len(r1))
+new_start = NOON + timedelta(hours=21, minutes=10)
+bs.update_booking(db, user, b_mv.id, start=new_start, resource_id=m2.id, source="owner")
+db.commit()
+process(NOON + timedelta(minutes=1))
+check("перенос: старое напоминание с прежним временем не ушло", q(id=r1[0].id)[0].status == "skipped"
+      and not [m for c_, m in sent if c_ == str(mv.id)], q(id=r1[0].id)[0].last_error)
+au.plan_bookings(db, NOON + timedelta(hours=2))
+r2 = [x for x in q(rule="reminder_24h") if x.contact_id == mv.id and x.status == "pending"]
+check("перенос: новое напоминание с новым временем", len(r2) == 1 and bs.to_local(new_start).strftime("%H:%M") in r2[0].text,
+      [x.text for x in r2])
+bs.cancel_booking(db, user, b_mv.id, source="owner")
+db.commit()
+process(NOON + timedelta(hours=2, minutes=1))
+check("отмена: напоминание не уходит", q(id=r2[0].id)[0].status == "skipped" and q(id=r2[0].id)[0].last_error == "Запись отменена")
+# напоминание ждало утра — «завтра» превращается в «сегодня»
+nt = contact("Ночь", "+996555700700")
+b_nt = booking(nt, at(TOM, "12:00"), created=NOON - timedelta(days=3))
+nq.enqueue(db, user_id=u.id, contact_id=nt.id, rule="reminder_24h", text_="Напоминаем: завтра в 12:00",
+           idem_key=f"reminder_24h:{b_nt.id}:{int(b_nt.start_at.timestamp())}", booking_id=b_nt.id, lang="ru",
+           send_after=at(TOM, "08:00"), expires_at=b_nt.start_at)
+db.commit()
+sent.clear()
+process(at(TOM, "08:01"))
+txt = [m for c_, m in sent if c_ == str(nt.id)]
+check("утром текст пересобран: «сегодня в 12:00»", txt and "сегодня в 12:00" in txt[0] and "завтра" not in txt[0], txt)
+
 db.close()
 print(f"ПРОВАЛОВ: {failures}")
 sys.exit(1 if failures else 0)

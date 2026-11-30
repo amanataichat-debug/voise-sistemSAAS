@@ -23,6 +23,9 @@ from backend.websockets.call_log import CallLogRecorder
 logger = get_logger(__name__)
 
 WATCH_SEC = 10
+# За столько секунд до конца баланса агенту велят вежливо закончить разговор (звонок e5e932f4: трубку
+# положили посреди «Сейчас посмотрю», клиент не понял, что случилось).
+WRAP_UP_SEC = 35
 EMPTY_MESSAGE = "Баланс кошелька исчерпан. Пополните кошелёк, чтобы продолжить разговор."
 
 
@@ -42,6 +45,9 @@ class WalletMeter:
         self.stopped_by_wallet = False
         self._task: Optional[asyncio.Task] = None
         self._done = False
+        # сессия ставит сюда корутину «закончи разговор» (GPT-Live: LiveVoiceSession.wrap_up_for_wallet)
+        self.on_low = None
+        self._warned = False
 
     # ------------------------------------------------------------------ до старта
     async def prepare(self) -> bool:
@@ -84,6 +90,17 @@ class WalletMeter:
         try:
             while True:
                 await asyncio.sleep(WATCH_SEC)
+                if (not self._warned and self.on_low is not None
+                        and cost_tyiyn(self.engine, self.elapsed() + WRAP_UP_SEC, self.outbound) >= self.balance):
+                    self._warned = True
+                    log = CallLogRecorder.current()
+                    if log is not None:
+                        log.add("wallet", f"Баланса хватит примерно на {WRAP_UP_SEC} с — агенту велено вежливо "
+                                          "закончить разговор", level="warning")
+                    try:
+                        await self.on_low()
+                    except Exception as exc:
+                        logger.warning(f"[WALLET] wrap-up hint failed: {exc}")
                 if cost_tyiyn(self.engine, self.elapsed() + WATCH_SEC / 2, self.outbound) < self.balance:
                     continue
                 self.stopped_by_wallet = True

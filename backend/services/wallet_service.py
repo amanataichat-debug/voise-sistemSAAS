@@ -62,6 +62,10 @@ def som_per_minute(engine: str) -> float:
     return round(tyiyn_per_minute(engine) / 100, 2)
 
 
+# Звонок (телефон, WhatsApp) начинаем, только если денег хватит хотя бы на столько секунд разговора.
+CALL_MIN_SECONDS = 60
+
+
 def cost_tyiyn(engine: str, seconds: float, outbound: bool = False) -> int:
     if seconds <= 0:
         return 0
@@ -144,13 +148,18 @@ class WalletService:
         return True
 
     @classmethod
-    def can_start_call(cls, db: Session, user_id) -> bool:
-        """Есть ли чем платить за разговор (бесплатным пользователям — всегда)."""
+    def can_start_call(cls, db: Session, user_id, min_seconds: float = 0, outbound: bool = False) -> bool:
+        """Есть ли чем платить за разговор (бесплатным пользователям — всегда).
+        min_seconds — звонку нужно хотя бы столько секунд (звонок e5e932f4: приняли с балансом на 2 минуты,
+        и трубку положили посреди фразы агента)."""
         uid = user_id if isinstance(user_id, uuid.UUID) else uuid.UUID(str(user_id))
         user = db.query(User).filter(User.id == uid).first()
         if user is None or is_free_user(user):
             return True
-        return cls.get_balance(db, uid) > 0
+        balance = cls.get_balance(db, uid)
+        if min_seconds > 0:
+            return balance >= max(1, cost_tyiyn("gpt_live", min_seconds, outbound))
+        return balance > 0
 
     # ------------------------------------------------------------------ зачисления
     @classmethod

@@ -34,7 +34,7 @@ from __future__ import annotations
 import copy
 import logging
 import uuid
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
 from sqlalchemy import text
@@ -177,20 +177,48 @@ def _contact_ok(db: Session, contact) -> bool:
         return True
 
 
+def can_dial(db: Session, user, agent, contact) -> bool:
+    """Звонок реально уйдёт: тариф + номер O! (или звонки WhatsApp), у агента есть голос,
+    а у владельца — номер с исходящими или маршрут WhatsApp. Раньше действие помечалось «Поставил звонок»,
+    а планировщик потом проваливал задачу «нет исходящего номера» — владелец этого не видел."""
+    from backend.services.agent_tools import agent_can_call_contact, assistant_task_kwargs
+    ok, _ = agent_can_call_contact(db, user, contact)
+    if not ok or not any(assistant_task_kwargs(agent).values()):
+        return False
+    try:
+        from backend.services import wa_call_service
+        channel, _, _ = wa_call_service.choose_outbound_channel(db, contact.agent_config_id, contact)
+        if channel == "whatsapp":
+            return True
+    except Exception:
+        db.rollback()
+    from backend.services.sip_gateway_service import SipGatewayService
+    return SipGatewayService.outbound_number_for_user(db, user.id) is not None
+
+
 def channel_for(db: Session, user, agent, contact) -> Optional[str]:
-    """'message' — клиент есть в мессенджере, 'call' — можно позвонить (O!, тариф), None — некуда."""
-    from backend.services.agent_tools import _detect_recent_channel, agent_can_call_contact
+    """'message' — клиент есть в мессенджере или ему можно написать в WhatsApp по номеру,
+    'call' — звонок реально уйдёт, None — некуда."""
+    from backend.services.agent_tools import _detect_recent_channel
     try:
         if _detect_recent_channel(db, str(agent.id), str(contact.id)):
             return "message"
     except Exception:
         db.rollback()
     try:
-        ok, _ = agent_can_call_contact(db, user, contact)
-        return "call" if ok else None
+        if can_dial(db, user, agent, contact):
+            return "call"
+    except Exception as e:
+        db.rollback()
+        logger.warning(f"[MANAGER] can_dial: {e}")
+    # клиент записывался по ссылке или его завели вручную — переписки нет, но WhatsApp по номеру открыть можно
+    try:
+        from backend.services import inbox_service
+        if (inbox_service.send_channels(db, contact, agent).get("whatsapp") or {}).get("can_send"):
+            return "message"
     except Exception:
         db.rollback()
-        return None
+    return None
 
 
 def _resource_by_name(db: Session, user_id, name: Optional[str]):
@@ -481,9 +509,24 @@ def decide(db: Session, user_id, ids: Optional[List[str]], approve: bool, user=N
 
 # ───────────────────────────── исполнение ─────────────────────────────
 
+RUNNING_STUCK = timedelta(minutes=20)
+
+
+def _reap_stuck(db: Session) -> int:
+    """Действие «выполняется» дольше 20 минут — сервер перезапустился посреди него. Не держим клиента
+    в «уже предлагали» неделю: помечаем как прерванное (повторно не шлём — сообщение могло уйти)."""
+    res = db.execute(text("UPDATE manager_actions SET status = 'failed', result = 'Прервано перезапуском сервера' "
+                          "WHERE status = 'running' AND done_at IS NOT NULL AND done_at < :t"),
+                     {"t": bs.now_utc() - RUNNING_STUCK})
+    db.commit()
+    return res.rowcount or 0
+
+
 def _claim_batch(db: Session, limit: int = EXEC_PER_TICK) -> List[str]:
+    _reap_stuck(db)
+    # done_at у 'running' — момент, когда действие взяли (по нему находим зависшие); при завершении перезаписывается
     rows = db.execute(text("""
-        UPDATE manager_actions SET status = 'running'
+        UPDATE manager_actions SET status = 'running', done_at = now()
         WHERE id IN (SELECT id FROM manager_actions WHERE status = 'approved'
                      ORDER BY created_at LIMIT :lim FOR UPDATE SKIP LOCKED)
         RETURNING id
@@ -521,6 +564,15 @@ def build_instruction(a, fresh_slots: Optional[List[Dict[str, Any]]] = None) -> 
                       master_part=(f" к мастеру {master}" if master else ""),
                       service=p.get("service") or "услугу",
                       slots=_slots_text(slots) or "уточни у клиента удобный день и найди время через find_booking_slots")
+
+
+def _contact_busy(contact) -> bool:
+    until = getattr(contact, "ai_busy_until", None)
+    if until is None:
+        return False
+    if until.tzinfo is None:
+        until = until.replace(tzinfo=timezone.utc)
+    return until > bs.now_utc()
 
 
 async def _run_message(db: Session, a, agent, contact, user, instruction: str) -> str:
@@ -595,6 +647,11 @@ async def execute_action(db: Session, action_id: str) -> Optional[str]:
         if not fresh and a.scenario == "fill_gaps":
             return finish("skipped", "Свободное время уже заняли")
     instruction = build_instruction(a, fresh)
+    if a.kind == "message" and _contact_busy(contact):
+        # клиент прямо сейчас переписывается с ботом — не встреваем, вернёмся на следующем тике
+        a.status, a.done_at = "approved", None
+        db.commit()
+        return "approved"
     try:
         result = await (_run_message if a.kind == "message" else _run_call)(db, a, agent, contact, user, instruction)
     except Exception as e:
@@ -867,7 +924,6 @@ def _owner_agents(db: Session) -> List[Any]:
 
 async def tick(db: Session, now: Optional[datetime] = None) -> Dict[str, int]:
     from backend.models.user import User
-    from backend.services.owner_notifications import claim_agent_job
     loc = now_local(now)
     day = loc.date()
     stat = {"reports": 0, "planned": 0, "executed": 0}
@@ -878,20 +934,20 @@ async def tick(db: Session, now: Optional[datetime] = None) -> Dict[str, int]:
                 continue
             cfg = settings_of(agent)
             if cfg["morning_report"]["on"] and loc.hour >= cfg["morning_report"]["hour"] and loc.hour < 13:
-                if claim_agent_job(db, agent.id, "salon_morning", day):
-                    if await make_report(db, user, agent, "morning", day):
-                        stat["reports"] += 1
+                stat["reports"] += await _daily(db, agent, "salon_morning", day,
+                                                lambda: make_report(db, user, agent, "morning", day))
             if cfg["weekly_report"]["on"] and loc.weekday() == 0 and loc.hour >= cfg["morning_report"]["hour"] and loc.hour < 13:
-                if claim_agent_job(db, agent.id, "salon_weekly", day):
-                    if await make_report(db, user, agent, "weekly", day):
-                        stat["reports"] += 1
+                stat["reports"] += await _daily(db, agent, "salon_weekly", day,
+                                                lambda: make_report(db, user, agent, "weekly", day))
             if can_run_scenarios(user) and loc.hour >= PLAN_HOUR and loc.hour < WORK_HOURS[1] - 2 and agent.is_active:
-                if any(cfg[k]["on"] for k in ("winback", "fill_gaps", "repeat_review")) and \
-                        claim_agent_job(db, agent.id, "salon_plan", day):
-                    rows = plan_actions(db, user, agent)
-                    stat["planned"] += len(rows)
-                    if rows and cfg["autonomy"] == "approve":
-                        await _ask_approval(db, user, agent, len(rows))
+                if any(cfg[k]["on"] for k in ("winback", "fill_gaps", "repeat_review")):
+                    async def _plan():
+                        rows = plan_actions(db, user, agent)
+                        stat["planned"] += len(rows)
+                        if rows and cfg["autonomy"] == "approve":
+                            await _ask_approval(db, user, agent, len(rows))
+                        return False
+                    await _daily(db, agent, "salon_plan", day, _plan)
         except Exception as e:
             db.rollback()
             logger.error(f"[MANAGER] tick agent {agent.id}: {e}", exc_info=True)
@@ -901,6 +957,19 @@ async def tick(db: Session, now: Optional[datetime] = None) -> Dict[str, int]:
         db.rollback()
         logger.error(f"[MANAGER] execute_due: {e}", exc_info=True)
     return stat
+
+
+async def _daily(db: Session, agent, job: str, day: date, run) -> int:
+    """Задание раз в день: отметка → выполнение; упало — отметка снимается, повторим через 5 минут."""
+    from backend.services.owner_notifications import claim_agent_job, release_agent_job
+    if not claim_agent_job(db, agent.id, job, day):
+        return 0
+    try:
+        return 1 if await run() else 0
+    except Exception as e:
+        logger.error(f"[MANAGER] {job} agent {agent.id}: {e}", exc_info=True)
+        release_agent_job(db, agent.id, job, day)
+        return 0
 
 
 async def _ask_approval(db: Session, user, agent, n: int) -> None:

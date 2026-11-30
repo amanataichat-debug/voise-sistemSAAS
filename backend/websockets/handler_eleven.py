@@ -577,6 +577,7 @@ async def run_gpt_live_session(websocket: WebSocket, assistant: ElevenAssistantC
     session = LiveVoiceSession(websocket, assistant, client, db, client_id, telephony=telephony,
                                assistant_type="eleven", call_log=call_log, default_greeting=DEFAULT_ELEVEN_GREETING)
     if meter is not None:
+        meter.on_low = session.wrap_up_for_wallet if telephony else None
         meter.start(websocket)
         session.on_session_end = lambda: meter.finish(client.dialog_session_id)
     await session.run()
