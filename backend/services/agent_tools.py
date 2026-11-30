@@ -2967,6 +2967,14 @@ AGENT_CHAT_TOOLS = [
             "type": "object",
             "properties": {
                 "agent_contact_id": {"type": "string", "description": "UUID контакта агента"},
+                "channel_order": {
+                    "type": "string", "enum": ["whatsapp_first", "o_first"],
+                    "description": (
+                        "Порядок каналов звонка. whatsapp_first (по умолчанию) — сначала звонок в WhatsApp, "
+                        "не взял — сразу обычный звонок на номер О!. o_first — сначала номер О!, потом WhatsApp "
+                        "(обзвон своей базы). Используй, только если инструкция владельца или он сам просит иначе."
+                    ),
+                },
                 "scheduled_at": {
                     "type": "string",
                     "description": (
@@ -3235,6 +3243,14 @@ AGENT_CHAT_TOOLS = [
         "parameters": {
             "type": "object",
             "properties": {
+                "channel_order": {
+                    "type": "string", "enum": ["whatsapp_first", "o_first"],
+                    "description": (
+                        "Порядок каналов звонка. whatsapp_first — сначала звонок в WhatsApp, "
+                        "не взял — сразу обычный звонок на номер О!. o_first (по умолчанию для обзвона) — сначала номер О!, потом WhatsApp "
+                        "(обзвон своей базы). Используй, только если инструкция владельца или он сам просит иначе."
+                    ),
+                },
                 "agent_contact_ids": {
                     "type": "array",
                     "items": {"type": "string"},
@@ -3262,6 +3278,14 @@ AGENT_CHAT_TOOLS = [
             "properties": {
                 "agent_contact_id": {"type": "string", "description": "UUID контакта агента"},
                 "title": {"type": "string", "description": "Название задачи (опционально)"},
+                "channel_order": {
+                    "type": "string", "enum": ["whatsapp_first", "o_first"],
+                    "description": (
+                        "Порядок каналов звонка. whatsapp_first (по умолчанию) — сначала звонок в WhatsApp, "
+                        "не взял — сразу обычный звонок на номер О!. o_first — сначала номер О!, потом WhatsApp "
+                        "(обзвон своей базы). Используй, только если инструкция владельца или он сам просит иначе."
+                    ),
+                },
             },
             "required": ["agent_contact_id"],
         },
@@ -3439,6 +3463,14 @@ AGENT_POSTCALL_TOOLS = [
             "type": "object",
             "properties": {
                 "agent_contact_id": {"type": "string", "description": "UUID контакта агента"},
+                "channel_order": {
+                    "type": "string", "enum": ["whatsapp_first", "o_first"],
+                    "description": (
+                        "Порядок каналов звонка. whatsapp_first (по умолчанию) — сначала звонок в WhatsApp, "
+                        "не взял — сразу обычный звонок на номер О!. o_first — сначала номер О!, потом WhatsApp "
+                        "(обзвон своей базы). Используй, только если инструкция владельца или он сам просит иначе."
+                    ),
+                },
                 "scheduled_at": {
                     "type": "string",
                     "description": (
@@ -3646,6 +3678,7 @@ async def fn_create_agent_task(args: dict, user_id: str, agent_config_id: str, d
         scheduled_time=scheduled_at,
         title=args.get("title") or ("Сообщение в Telegram" if is_telegram else "Звонок агента"),
         description=args.get("notes", ""),
+        call_route=call_route_from_args(args, default="wa_first") if not is_telegram else None,
         **assistant_task_kwargs(agent_config),
     )
     db.add(task)
@@ -4701,6 +4734,7 @@ async def fn_bulk_schedule_calls(args: dict, user_id: str, agent_config_id: str,
             scheduled_time=slot,
             title=title,
             description=args.get("notes", ""),
+            call_route=call_route_from_args(args, default="o_first"),
             **task_kwargs,
         )
         db.add(task)
@@ -4767,6 +4801,12 @@ def call_window_text(window: Optional[tuple]) -> str:
 def _bishkek_now() -> datetime:
     from backend.core.timezone_utils import now_bishkek
     return now_bishkek()
+
+
+def call_route_from_args(args: dict, default: str = "wa_first") -> str:
+    """Порядок каналов звонка задачи (tasks.call_route): wa_first — WhatsApp, потом О!; o_first — наоборот."""
+    order = str((args or {}).get("channel_order") or "").strip().lower()
+    return {"whatsapp_first": "wa_first", "o_first": "o_first"}.get(order, default)
 
 
 def _check_call_guards(contact: AgentContact, scheduled_utc: datetime, *, allow_shift: bool = True,
@@ -5153,6 +5193,7 @@ async def fn_trigger_immediate_call(args: dict, user_id: str, agent_config_id: s
         scheduled_time=datetime.now(timezone.utc),
         title=args.get("title") or "Немедленный звонок",
         description="",
+        call_route=call_route_from_args(args, default="wa_first"),
         **assistant_task_kwargs(agent_config),
     )
     db.add(task)

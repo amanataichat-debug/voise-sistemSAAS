@@ -2314,6 +2314,11 @@ def ensure_inbox_schema():
                     conn.execute(text("SET LOCAL lock_timeout = '15s'"))
                     conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS created_by VARCHAR(16)"))
                 logger.info("✅ ensure_inbox_schema: tasks.created_by added")
+            if "call_route" not in cols:
+                with engine.begin() as conn:
+                    conn.execute(text("SET LOCAL lock_timeout = '15s'"))
+                    conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS call_route VARCHAR(16)"))
+                logger.info("✅ ensure_inbox_schema: tasks.call_route added")
         if not {"users", "agent_contacts"} <= existing:
             return  # пустая база: таблицы создаст общий create_all
         ModelsBase.metadata.create_all(
