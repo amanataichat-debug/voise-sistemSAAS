@@ -653,6 +653,7 @@ def background_jobs():
     from backend.services.signup_notify import start_signup_notify_loop
     from backend.services.booking_notify import start_booking_reminders_loop
     from backend.services.team_service import start_team_seats_loop
+    from backend.services.chat_crm import start_loop as chat_crm_loop
     from backend.core.background_loop import leader_only, job_lane
 
     def one(factory, lane):
@@ -672,6 +673,7 @@ def background_jobs():
         one(start_signup_notify_loop, "bg-signup"),                  # админу в Telegram: новая регистрация
         one(start_booking_reminders_loop, "bg-booking"),             # онлайн-запись: напоминания клиентам
         one(start_team_seats_loop, "bg-team"),                       # сотрудники: продление мест с кошелька
+        one(chat_crm_loop, "bg-chat-crm"),                           # карточка клиента после переписки (не во время ответа)
     ]
 
 
