@@ -86,7 +86,44 @@ hours = sp.salon_hours([_R({"mon": [["10:00", "14:00"], ["15:00", "19:00"]], "tu
 check("часы салона = раннее начало и поздний конец мастеров", hours[0]["open"] == "09:30" and hours[0]["close"] == "20:00"
       and hours[1]["open"] == "09:00" and hours[6]["open"] is None and hours[5]["close"] == "16:00", hours[:2])
 check("часы словами склеивают одинаковые дни", sp.hours_text([{"title": t, "open": "09:00" if i < 5 else None, "close": "19:00"}
-                                                            for i, t in enumerate(bs.DAY_TITLES)]) == "пн–пт 09:00–19:00")
+                                                            for i, t in enumerate(bs.DAY_TITLES)]) == "пн–пт 09:00–19:00, сб–вс выходной")
+
+# ── режим работы салона и ночные смены (30.11.2026: спа до 03:00, бот говорил «до 7 вечера») ──
+from datetime import date as _date  # noqa: E402
+check("ночная смена мастера не отбрасывается", bs.clean_schedule({"mon": [["10:00", "03:00"]]})["mon"] == [["10:00", "03:00"]])
+check("смена «до 24:00» и «до 00:00» принимаются", bs.clean_schedule({"mon": [["18:00", "00:00"]], "tue": [["10:00", "24:00"]]})["mon"]
+      == [["18:00", "00:00"]] and bs.clean_schedule({"tue": [["10:00", "24:00"]]})["tue"] == [["10:00", "23:59"]])
+check("пустой интервал по-прежнему отбрасывается", bs.clean_schedule({"mon": [["10:00", "10:00"]]})["mon"] == [])
+
+
+class _RW(_R):
+    days_off = []
+
+
+_iv = bs._work_intervals(_RW({"mon": [["10:00", "03:00"]]}), _date(2026, 11, 30))
+check("ночная смена кончается на следующий день", len(_iv) == 1 and (_iv[0][1] - _iv[0][0]).total_seconds() == 17 * 3600, _iv)
+_h = sp.salon_hours([_R({"mon": [["10:00", "19:00"]]}), _R({"mon": [["12:00", "03:00"]]})])
+check("часы по мастерам: ночная смена главнее «до 19»", _h[0]["open"] == "10:00" and _h[0]["close"] == "03:00" and _h[0]["overnight"], _h[0])
+_wh = sp.clean_work_hours({"mon": ["10:00", "03:00"], "tue": ["10:00", "03:00"], "wed": ["10:00", "03:00"], "thu": ["10:00", "03:00"],
+                           "fri": ["10:00", "03:00"], "sat": ["12:00", "03:00"], "sun": None})
+check("режим работы владельца чистится", _wh["mon"] == ["10:00", "03:00"] and _wh["sun"] is None, _wh)
+_h2 = sp.salon_hours([_R({"mon": [["09:00", "19:00"]]})], {"work_hours": _wh})
+check("режим владельца главнее графика мастеров", _h2[0]["close"] == "03:00" and _h2[6]["open"] is None, _h2[0])
+check("режим словами — «ночи» и выходной", sp.hours_text(_h2) == "пн–пт 10:00–03:00 ночи, сб 12:00–03:00 ночи, вс выходной",
+      sp.hours_text(_h2))
+check("пустой режим = считать по мастерам", sp.clean_work_hours({}) == {} and sp.clean_work_hours(None) == {})
+for _bad in ({"mon": ["10:00", "10:00"]}, {"mon": ["1000", "18:00"]}, {d: None for d in bs.DAYS}):
+    try:
+        sp.clean_work_hours(_bad)
+        check(f"неверный режим отклонён {_bad}", False)
+    except sp.PageError:
+        check(f"неверный режим отклонён {list(_bad.items())[0]}", True)
+_page_js = open(os.path.join(ROOT, "backend/static/booking/page.js"), encoding="utf-8").read()
+check("в кабинете есть «Режим работы» и «Поставить всем мастерам»", "Режим работы" in _page_js and "/api/booking/page/hours/apply" in _page_js
+      and "work_hours" in _page_js)
+from backend.services import team_service as _ts  # noqa: E402
+check("сотрудник с «Мастера и график» может поставить режим мастерам",
+      any("POST" in m and rx.match("/api/booking/page/hours/apply") and "booking_setup" in perms for m, rx, perms in _ts.STAFF_RULES))
 view = {"name": 'Салон "Айпери" <b>', "tagline": "Ногти</script><script>alert(1)</script>", "address": "Бишкек", "hours": hours,
         "cover_url": "/media/salon/x", "gallery": [], "staff_word": "Мастера", "phone": "+996700123456",
         "instagram": "salon.aiperi", "accent": "#d6336c"}
@@ -361,5 +398,62 @@ r = cl.put("/api/booking/page", headers=H2, json={"tagline": "От управл�
 check("управляющий («Мастера и график») меняет страницу", r.status_code == 200 and r.json()["profile"]["tagline"] == "От управляющего")
 
 db.close()
+# ── режим работы до 03:00: страница, мастера, запись ночью, строка для агента (30.11.2026) ──
+from backend.services import salon_page as _sp2  # noqa: E402
+from backend.services.agent_prompts import build_business_block  # noqa: E402
+night = User(email="spa@night.kg", password_hash=hash_password("Passw0rd!"), email_verified=True, is_active=True,
+             first_name="Спа", company_name="Ночной спа", business_niche="massage_spa", business_profile={"modules": {"booking": True}})
+night.subscription_plan_id = plan("start").id
+night.subscription_end_date = now + timedelta(days=20)
+db.add(night)
+db.flush()
+night_agent = AgentConfig(user_id=night.id, name="Бот спа")
+db.add(night_agent)
+db.commit()
+HN = {"Authorization": f"Bearer {create_jwt_token(night.id)}"}
+WH = {d: ["10:00", "03:00"] for d in bs.DAYS}
+r = cl.post("/api/booking/page/hours/apply", headers=HN)
+check("поставить мастерам без режима — понятный отказ", r.status_code == 400 and "режим" in err(r).lower(), err(r))
+r = cl.put("/api/booking/page", headers=HN, json={"work_hours": WH, "hours_note": "В праздники по записи"})
+check("режим работы сохраняется", r.status_code == 200 and r.json()["profile"]["work_hours"]["mon"] == ["10:00", "03:00"]
+      and r.json()["hours"][0]["close"] == "03:00", r.text[:300])
+r = cl.put("/api/booking/page", headers=HN, json={"work_hours": {"mon": ["10:00", "10:00"]}})
+check("кривой режим — 400 с текстом", r.status_code == 400 and "совпадают" in err(r), err(r))
+r = cl.post("/api/booking/resources", headers=HN, json={"name": "Асель"})
+check("новый мастер получает график салона", r.status_code == 200, r.text[:200])
+masters = bs.resources(db, night.id)
+db.expire_all()
+masters = bs.resources(db, night.id)
+check("график нового мастера = режим салона", masters and all(bs.clean_schedule(m.schedule)["mon"] == [["10:00", "03:00"]] for m in masters),
+      [m.schedule for m in masters])
+for m in masters:
+    m.schedule = dict(bs.DEFAULT_SCHEDULE)
+db.commit()
+r = cl.post("/api/booking/page/hours/apply", headers=HN)
+db.expire_all()
+check("«поставить всем мастерам» меняет график", r.status_code == 200 and r.json().get("applied") == len(masters)
+      and all(bs.clean_schedule(m.schedule)["tue"] == [["10:00", "03:00"]] for m in bs.resources(db, night.id)), r.text[:200])
+tomorrow = (bs.to_local(bs.now_utc()) + timedelta(days=1)).date()
+days = bs.free_slots(db, night, day=tomorrow.isoformat(), days=1)
+times = [x["time"] for x in days[0]["slots"]] if days else []
+check("свободное время есть после полуночи (ночная смена)", "01:00" in times and "23:00" in times and "02:00" in times, times[-8:])
+check("клиент уходит до закрытия: последнее окно 02:00 для часа", "02:30" not in times or bs.DEFAULT_DURATION < 30, times[-4:])
+start = datetime.combine(tomorrow + timedelta(days=1), datetime.min.time()).replace(hour=1, tzinfo=bs.BISHKEK)
+try:
+    b = bs.create_booking(db, night, start=start, client_name="Нурлан", client_phone="+996700111222", source="online")
+    db.commit()
+    check("запись на 01:00 ночи по ссылке проходит", b is not None and bs.to_local(b.start_at).hour == 1)
+except bs.BookingError as e:
+    db.rollback()
+    check("запись на 01:00 ночи по ссылке проходит", False, str(e))
+line = _sp2.hours_for_agent(db, night.id)
+check("агенту: «10:00–03:00 ночи» и примечание", "10:00–03:00 ночи" in line and "праздники" in line, line)
+check("в промпте бота — режим работы", "10:00–03:00 ночи" in build_business_block(night_agent, db=db))
+from backend.services.agent_voice_context import build_voice_knowledge_block  # noqa: E402
+_vb, _vst = build_voice_knowledge_block(db, night_agent)
+check("на звонке агент знает режим работы", "10:00–03:00 ночи" in _vb and _vst.get("hours"), _vst)
+pub = cl.get("/api/public/booking/" + bs.get_page(db, night).slug)
+check("витрина отдаёт ночные часы", pub.status_code == 200 and pub.json()["salon"]["hours"][0].get("overnight") is True, pub.text[:200])
+
 print(f"ПРОВАЛОВ: {failures}")
 sys.exit(1 if failures else 0)

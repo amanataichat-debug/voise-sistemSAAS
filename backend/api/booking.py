@@ -415,7 +415,7 @@ def booking_resource_create(body: ResourceIn, current_user: User = Depends(get_c
     if body.is_active is not False:
         _check_master_limit(db, current_user)
     r = BookingResource(user_id=current_user.id, name="Мастер", color=bs.COLORS[count % len(bs.COLORS)],
-                        schedule=dict(bs.DEFAULT_SCHEDULE), days_off=[], position=count)
+                        schedule=bs.default_schedule_for(db, current_user.id), days_off=[], position=count)
     try:
         _apply_resource(r, body)
     except bs.BookingError as e:
@@ -736,7 +736,7 @@ def _page_payload(db: Session, user: User, page: BookingPage) -> Dict[str, Any]:
         "ok": True, "page": info,
         "profile": {**{k: prof.get(k) for k in ("tagline", "about", "phone", "whatsapp", "instagram", "telegram",
                                                "website", "map_url", "hours_note", "amenities", "promos", "accent",
-                                               "show_prices")},
+                                               "show_prices", "work_hours")},
                     "title": bs.settings_of(page).get("title") or "", "address": bs.settings_of(page).get("address") or "",
                     "logo": {"id": prof.get("logo_id"), "url": sm.url_of(prof.get("logo_id"))} if prof.get("logo_id") else None,
                     "cover": {"id": prof.get("cover_id"), "url": sm.url_of(prof.get("cover_id"))} if prof.get("cover_id") else None,
@@ -744,7 +744,8 @@ def _page_payload(db: Session, user: User, page: BookingPage) -> Dict[str, Any]:
                                 for it in prof.get("gallery") or [] if isinstance(it, dict) and it.get("id")]},
         "default_title": user.company_name or user.first_name or "",
         "readiness": sp.readiness(db, page, user),
-        "hours": sp.salon_hours(bs.resources(db, user.id)),
+        "hours": sp.salon_hours(bs.resources(db, user.id), prof),
+        "masters_hours": sp.salon_hours(bs.resources(db, user.id)),
         "amenities": [{"key": k, "title": t} for k, t in sp.AMENITIES.items()],
         "accents": list(sp.ACCENTS),
         "qr": _qr(info.get("page_url")), "qr_book": _qr(info.get("url")),
@@ -790,9 +791,33 @@ def booking_page_put(data: Dict[str, Any] = Body(...), current_user: User = Depe
     return _page_payload(db, current_user, page)
 
 
+@router.post("/page/hours/apply")
+def booking_page_hours_apply(current_user: User = Depends(get_current_user),
+                             db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """«Поставить этот режим всем мастерам»: график каждого активного мастера = режим работы салона.
+    Без этого бот и запись по ссылке предлагают время только в часы мастеров (по умолчанию 09:00–19:00)."""
+    from backend.services import salon_page as sp
+    page = bs.get_page(db, current_user)
+    wh = sp.profile_of(page).get("work_hours") or {}
+    if not wh:
+        raise HTTPException(status_code=400, detail="Сначала задайте и сохраните режим работы салона")
+    schedule = bs.clean_schedule({d: ([iv] if iv else []) for d, iv in wh.items()})
+    masters = bs.ensure_resources(db, current_user)
+    for r in masters:
+        r.schedule = dict(schedule)
+    activity.log(db, current_user.id, "master.update", "master",
+                 f"Режим работы салона поставлен всем мастерам ({len(masters)}): {bs.schedule_text(schedule)}",
+                 user=current_user)
+    bs.notify_changed(db, current_user.id)
+    db.commit()
+    out = _page_payload(db, current_user, page)
+    out["applied"] = len(masters)
+    return out
+
+
 _PAGE_LOG = {"title": "название", "address": "адрес", "tagline": "слоган", "about": "о салоне", "phone": "телефон",
              "whatsapp": "WhatsApp", "instagram": "Instagram", "telegram": "Telegram", "website": "сайт",
-             "map_url": "карта", "hours_note": "примечание к часам", "amenities": "удобства", "promos": "акции",
+             "map_url": "карта", "hours_note": "примечание к часам", "work_hours": "режим работы", "amenities": "удобства", "promos": "акции",
              "accent": "цвет", "show_prices": "показывать цены", "gallery": "порядок и подписи фото"}
 _CHAT_LOG = {"chat_enabled": "чат", "chat_title": "подпись чата", "chat_greeting": "первое сообщение"}
 

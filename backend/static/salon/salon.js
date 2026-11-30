@@ -167,8 +167,11 @@
   function openState() {
     var h = SAL.hours || [];
     if (!h.some(function (x) { return x.open; })) return null;
-    var n = nowLocal(), t = h[n.day];
-    if (t && t.open && n.min >= toMin(t.open) && n.min < toMin(t.close)) return { on: true, text: 'Открыто до ' + t.close };
+    var n = nowLocal(), t = h[n.day], y = h[(n.day + 6) % 7];
+    // ночная смена вчерашнего дня (10:00–03:00): после полуночи ещё открыто
+    if (y && y.open && toMin(y.close) <= toMin(y.open) && n.min < toMin(y.close)) return { on: true, text: 'Открыто до ' + y.close };
+    var tEnd = t && t.open ? toMin(t.close) + (toMin(t.close) <= toMin(t.open) ? 1440 : 0) : 0;
+    if (t && t.open && n.min >= toMin(t.open) && n.min < tEnd) return { on: true, text: 'Открыто до ' + t.close + (tEnd > 1440 ? ' ночи' : '') };
     if (t && t.open && n.min < toMin(t.open)) return { on: false, text: 'Откроется сегодня в ' + t.open };
     for (var i = 1; i <= 7; i++) {
       var x = h[(n.day + i) % 7];
@@ -298,7 +301,7 @@
     var n = nowLocal();
     var rows = (SAL.hours || []).map(function (h, i) {
       return '<tr class="' + (i === n.day ? 'today' : '') + (h.open ? '' : ' off') + '"><td>' + esc(['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье'][i]) + '</td>' +
-        '<td>' + (h.open ? esc(h.open + ' – ' + h.close) : 'выходной') + '</td></tr>';
+        '<td>' + (h.open ? esc(h.open + ' – ' + h.close + (h.overnight ? (h.close === '00:00' ? '' : ' (ночь)') : '')) : 'выходной') + '</td></tr>';
     }).join('');
     var c = [];
     if (SAL.address) c.push('<a href="' + esc(SAL.map_url || '#') + '" target="_blank" rel="noopener">' + ic('pin') + '<div>' + esc(SAL.address) + '<span>Открыть на карте</span></div></a>');

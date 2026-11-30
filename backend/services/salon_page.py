@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import html
 import json
+import logging
 import re
 from typing import Any, Dict, List, Optional
 from urllib.parse import quote, urlparse
@@ -31,6 +32,8 @@ from sqlalchemy.orm import Session
 
 from backend.services import booking_service as bs
 from backend.services.salon_media import url_of
+
+logger = logging.getLogger(__name__)
 
 ACCENTS = ("#d6336c", "#be185d", "#9d174d", "#7c3aed", "#2a5ce8", "#0d9488", "#b45309", "#111827")
 DEFAULT_ACCENT = "#d6336c"
@@ -163,6 +166,8 @@ def save_profile(db: Session, page, data: Dict[str, Any]) -> Dict[str, Any]:
         prof["map_url"] = _url(data.get("map_url"), "Ссылка на карту")
     if "hours_note" in data:
         prof["hours_note"] = _line(data.get("hours_note"), 160)
+    if "work_hours" in data:
+        prof["work_hours"] = clean_work_hours(data.get("work_hours"))
     if "amenities" in data:
         prof["amenities"] = [k for k in dict.fromkeys(data.get("amenities") or []) if k in AMENITIES]
     if "promos" in data:
@@ -202,32 +207,93 @@ def reorder_gallery(current: Any, wanted: Any) -> List[Dict[str, Any]]:
 
 # ───────────────────────────── часы работы ─────────────────────────────
 
-def salon_hours(resources: List[Any]) -> List[Dict[str, Any]]:
-    """Часы салона по дням недели = от раннего начала до позднего конца смен активных мастеров."""
-    out = []
-    for i, d in enumerate(bs.DAYS):
-        lo, hi = None, None
-        for r in resources:
-            for a, b in bs.clean_schedule(r.schedule or bs.DEFAULT_SCHEDULE).get(d, []):
-                lo = a if lo is None or a < lo else lo
-                hi = b if hi is None or b > hi else hi
-        out.append({"day": d, "title": bs.DAY_TITLES[i], "open": lo, "close": hi})
+def clean_work_hours(raw: Any) -> Dict[str, Any]:
+    """Режим работы салона, заданный владельцем: {день: [открытие, закрытие] | None (выходной)}.
+    Закрытие раньше открытия (10:00–03:00) — работают через полночь. Пусто / не dict → {} (считать по мастерам)."""
+    if not isinstance(raw, dict) or not raw:
+        return {}
+    out: Dict[str, Any] = {}
+    for d in bs.DAYS:
+        iv = raw.get(d)
+        if not iv:
+            out[d] = None
+            continue
+        if not isinstance(iv, (list, tuple)) or len(iv) != 2:
+            raise PageError("Режим работы: укажите время открытия и закрытия")
+        a, b = bs.parse_hm(iv[0]), bs.parse_hm(iv[1])
+        if not a or not b:
+            raise PageError("Режим работы: время в формате ЧЧ:ММ, например 10:00")
+        if a == b:
+            raise PageError(f"Режим работы ({bs.DAY_TITLES[bs.DAYS.index(d)]}): открытие и закрытие совпадают")
+        out[d] = [a.strftime("%H:%M"), b.strftime("%H:%M")]
+    if not any(out.values()):
+        raise PageError("Режим работы: отметьте хотя бы один рабочий день")
     return out
 
 
+def _min(t: str) -> int:
+    h, m = t.split(":")
+    return int(h) * 60 + int(m)
+
+
+def salon_hours(resources: List[Any], profile: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    """Часы салона по дням недели. Задан режим работы на странице салона — он; иначе от раннего
+    начала до позднего конца смен активных мастеров. close раньше open → работают за полночь (overnight)."""
+    wh = (profile or {}).get("work_hours") or {}
+    out = []
+    for i, d in enumerate(bs.DAYS):
+        if wh:
+            iv = wh.get(d)
+            lo, hi = (iv[0], iv[1]) if iv else (None, None)
+        else:
+            lo, hi, hi_m = None, None, -1
+            for r in resources:
+                for a, b in bs.clean_schedule(r.schedule or bs.DEFAULT_SCHEDULE).get(d, []):
+                    lo = a if lo is None or a < lo else lo
+                    bm = _min(b) + (1440 if _min(b) <= _min(a) else 0)     # ночная смена — до утра
+                    if bm > hi_m:
+                        hi, hi_m = b, bm
+        out.append({"day": d, "title": bs.DAY_TITLES[i], "open": lo, "close": hi,
+                    "overnight": bool(lo and hi and _min(hi) <= _min(lo))})
+    return out
+
+
+def _close_word(h: Dict[str, Any]) -> str:
+    if not h.get("overnight"):
+        return h["close"]
+    return "24:00" if h["close"] == "00:00" else f'{h["close"]} ночи'
+
+
 def hours_text(hours: List[Dict[str, Any]]) -> str:
-    """«пн–пт 09:00–20:00, сб 10:00–18:00» — для описания и разметки."""
+    """«пн–пт 09:00–20:00, сб 10:00–03:00 ночи, вс выходной» — для описания, разметки и агента."""
+    if not any(h.get("open") for h in hours):
+        return ""
     parts, i = [], 0
     while i < len(hours):
         h = hours[i]
         j = i
         while j + 1 < len(hours) and hours[j + 1]["open"] == h["open"] and hours[j + 1]["close"] == h["close"]:
             j += 1
-        if h["open"]:
-            days = h["title"] if i == j else f'{h["title"]}–{hours[j]["title"]}'
-            parts.append(f'{days} {h["open"]}–{h["close"]}')
+        days = h["title"] if i == j else f'{h["title"]}–{hours[j]["title"]}'
+        parts.append(f'{days} {h["open"]}–{_close_word(h)}' if h["open"] else f"{days} выходной")
         i = j + 1
     return ", ".join(parts)
+
+
+def hours_for_agent(db: Session, user_id) -> str:
+    """Строка для промпта бота и звонка: режим работы салона + примечание. Пусто — нечего сказать."""
+    try:
+        from backend.models.booking import BookingPage
+        page = db.query(BookingPage).filter(BookingPage.user_id == user_id).first()
+        prof = profile_of(page) if page is not None else {}
+        txt = hours_text(salon_hours(bs.resources(db, user_id), prof))
+        if not txt:
+            return ""
+        note = prof.get("hours_note") or ""
+        return f"Режим работы: {txt}." + (f" {note}" if note else "")
+    except Exception as e:
+        logger.warning(f"[SALON] hours for agent failed: {e}")
+        return ""
 
 
 # ───────────────────────────── публичная выдача ─────────────────────────────
@@ -290,7 +356,7 @@ def public_view(db: Session, page, owner) -> Dict[str, Any]:
     prof = profile_of(page)
     cfg = bs.settings_of(page)
     active = bs.resources(db, owner.id)
-    hours = salon_hours(active)
+    hours = salon_hours(active, prof)
     today = bs.to_local(bs.now_utc()).date().isoformat()
     promos = [p for p in prof.get("promos") or [] if not p.get("until") or p["until"] >= today]
     gallery = [{"id": it["id"], "url": url_of(it["id"]), "caption": it.get("caption") or ""}

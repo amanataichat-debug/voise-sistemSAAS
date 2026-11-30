@@ -224,7 +224,8 @@ def clean_schedule(raw: Any) -> Dict[str, List[List[str]]]:
             if not isinstance(iv, (list, tuple)) or len(iv) != 2:
                 continue
             a, b = parse_hm(iv[0]), parse_hm(iv[1])
-            if a and b and a < b:
+            # конец раньше начала (10:00–03:00) — смена через полночь, кончается на следующий день
+            if a and b and a != b:
                 items.append([a.strftime("%H:%M"), b.strftime("%H:%M")])
         items.sort()
         out[d] = items
@@ -256,13 +257,25 @@ def resources(db: Session, user_id, active_only: bool = True) -> List[BookingRes
     return q.order_by(BookingResource.position, BookingResource.created_at).all()
 
 
+def default_schedule_for(db: Session, user_id) -> Dict[str, List[List[str]]]:
+    """График нового мастера: режим работы салона со страницы салона, если задан, иначе пн–сб 9–19."""
+    try:
+        page = db.query(BookingPage).filter(BookingPage.user_id == user_id).first()
+        wh = ((getattr(page, "profile", None) or {}).get("work_hours") or {}) if page is not None else {}
+        if isinstance(wh, dict) and any(wh.values()):
+            return clean_schedule({d: ([iv] if iv else []) for d, iv in wh.items()})
+    except Exception as e:
+        logger.warning(f"[BOOKING] salon hours for new master: {e}")
+    return dict(DEFAULT_SCHEDULE)
+
+
 def ensure_resources(db: Session, user) -> List[BookingResource]:
-    """Первый заход в записи: один мастер — сам владелец, с графиком пн–сб 9–19."""
+    """Первый заход в записи: один мастер — сам владелец, с графиком салона (по умолчанию пн–сб 9–19)."""
     rows = resources(db, user.id, active_only=False)
     if rows:
         return [r for r in rows if r.is_active]
     r = BookingResource(user_id=user.id, name=(getattr(user, "first_name", None) or "Мастер")[:120],
-                        role="Мастер", color=COLORS[0], schedule=dict(DEFAULT_SCHEDULE), days_off=[], position=0)
+                        role="Мастер", color=COLORS[0], schedule=default_schedule_for(db, user.id), days_off=[], position=0)
     db.add(r)
     db.flush()
     return [r]
@@ -495,9 +508,16 @@ def _work_intervals(r: BookingResource, day: date) -> List[Tuple[datetime, datet
     out = []
     for a, b in sched.get(DAYS[day.weekday()], []):
         ta, tb = parse_hm(a), parse_hm(b)
+        end_day = day + timedelta(days=1) if tb <= ta else day     # ночная смена: 22:00–03:00
         out.append((datetime.combine(day, ta, BISHKEK).astimezone(timezone.utc),
-                    datetime.combine(day, tb, BISHKEK).astimezone(timezone.utc)))
+                    datetime.combine(end_day, tb, BISHKEK).astimezone(timezone.utc)))
     return out
+
+
+def overnight(a: Any, b: Any) -> bool:
+    """Смена «через полночь»: конец раньше начала или равен ему (10:00–03:00, 18:00–00:00)."""
+    ta, tb = parse_hm(a), parse_hm(b)
+    return bool(ta and tb and tb <= ta)
 
 
 def _aw(dt: datetime) -> datetime:
@@ -629,7 +649,7 @@ def free_slots(db: Session, user, service=None, resource_id=None, day=None, days
     earliest = now_utc() + (timedelta(0) if ignore_lead else timedelta(minutes=cfg["lead_min"]))
     horizon = to_local(now_utc()).date() + timedelta(days=cfg["horizon_days"])
     window_start = datetime.combine(start_day, time(0), BISHKEK).astimezone(timezone.utc)
-    window_end = window_start + timedelta(days=days)
+    window_end = window_start + timedelta(days=days + 1)     # +1 день: ночные смены уходят за полночь
     busy = _busy(db, [r.id for r in res], window_start, window_end, cfg["buffer_min"], user_id=user.id)
     need_rooms = service_rooms(db, user.id, service)
     if service is not None and getattr(service, "room_ids", None) and not need_rooms:
@@ -746,7 +766,9 @@ def _check_free(db: Session, user, resource: BookingResource, start: datetime, e
                 extra: Optional[List[Tuple[datetime, datetime]]] = None) -> None:
     if within_hours:
         day = to_local(start).date()
-        ok = any(a <= start - timedelta(minutes=prep) and end <= b for a, b in _work_intervals(resource, day))
+        # после полуночи время может относиться к ночной смене вчерашнего дня
+        ok = any(a <= start - timedelta(minutes=prep) and end <= b
+                 for d in (day, day - timedelta(days=1)) for a, b in _work_intervals(resource, d))
         if not ok:
             raise BookingError(f"У «{resource.name}» это время нерабочее")
     taken = _busy(db, [resource.id], start - timedelta(days=1), end + timedelta(days=1), cfg["buffer_min"],
