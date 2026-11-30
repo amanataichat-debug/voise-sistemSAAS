@@ -311,11 +311,11 @@ async def _execute(tool_name: str, args: Dict[str, Any], context: Dict[str, Any]
                 same_day = (not slots or not args.get("date")
                             or bs.to_local(bs.parse_start(slots[0]["start"])).date() == bs.parse_day(args.get("date")))
                 if wish and (not slots or not same_day):
-                    around = bs.nearest_slots(db, user, service, rid, args.get("date"), count=60)
+                    around = bs.nearest_slots(db, user, service, rid, args.get("date"), count=80)
                     slots = bs.near_wish(around, wish, count)
                     if slots:
-                        note = ("На это время свободного нет — скажи клиенту и предложи ближайшие до и после "
-                                "из slots")
+                        same = [x for x in around if x.get("day") == around[0].get("day")]
+                        note = bs.wish_miss_note(same, wish)
             db.commit()
             out = {"ok": True, "slots": slots,
                    "service": bs.service_to_dict(service) if service else None,
@@ -449,21 +449,17 @@ def _resolve_items(db: Session, user, args: Dict[str, Any], res) -> List[Dict[st
 
 def _visit_slots(db: Session, user, args, res, count: int, names: Dict[str, str]) -> str:
     items = _resolve_items(db, user, args, res)
-    day = bs.parse_day(args.get("date")) if args.get("date") else bs.to_local(bs.now_utc()).date()
-    found: List[Dict[str, Any]] = []
-    for i in range(14):
-        for s in bs.visit_slots(db, user, items, day + timedelta(days=i), source="bot", limit=count):
-            found.append({"start": s["start"], "label": bs.fmt_local(bs.parse_start(s["start"])),
-                          "end_time": s["end_time"], "masters": [names.get(m) for m in s["masters"]]})
-            if len(found) >= count:
-                break
-        if len(found) >= count:
-            break
+    wish = bs.parse_time_wish(args.get("time"))
+    slots, note = bs.visit_search(db, user, items, args.get("date"), wish, count=count, source="bot")
     db.commit()
+    found = [{"start": s["start"], "label": bs.fmt_local(bs.parse_start(s["start"])), "end_time": s["end_time"],
+              "masters": [names.get(m) for m in s["masters"]]} for s in slots]
     out = {"ok": True, "visit": True, "slots": found,
            "services": [bs.service_to_dict(bs.find_service(db, user.id, it["service_id"])) for it in items]}
+    if note:
+        out["note"] = note
     if not found:
-        out["note"] = "Весь визит целиком в ближайшие 2 недели не помещается — предложи услуги в разные дни"
+        out["note"] = "Весь визит целиком в ближайшие дни не помещается — предложи услуги в разные дни"
     return json.dumps(out, ensure_ascii=False)
 
 

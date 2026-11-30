@@ -95,8 +95,8 @@ def tool(name, args):
 
 out = tool("find_booking_slots", {"service": "тайский", "date": day.isoformat(), "time": "в 3"})
 times = [bs.to_local(bs.parse_start(s["start"])).strftime("%H:%M") for s in out.get("slots", [])]
-check("время «в 3» занято → ближайшие до и после", "13:00" in times and "17:00" in times and "15:00" not in times
-      and "до и после" in (out.get("note") or ""), (times, out.get("note")))
+check("время «в 3» занято → ближайшие до и после, «мастера заняты»", "13:00" in times and "17:00" in times
+      and "15:00" not in times and "заняты" in (out.get("note") or ""), (times, out.get("note")))
 out = tool("find_booking_slots", {"service": "тайский", "date": day.isoformat(), "time": "после 18"})
 times = [bs.to_local(bs.parse_start(s["start"])).strftime("%H:%M") for s in out.get("slots", [])]
 check("«после 18» → окна с 18:00", times and all(t >= "18:00" for t in times), times)
@@ -110,6 +110,43 @@ check("итог записи целиком: услуга, длительнос�
       and "Услуга: Тайский массаж (1 ч)" in card and "18:00–19:00" in card and "Стоимость: 2 500 сом" in card
       and "Адрес: Чуйкова 132в" in card and card.count("\n") >= 3, card)
 check("подсказка модели: отправить card целиком", "card целиком" in (out.get("next") or ""), out.get("next"))
+
+# ── звонок 91293eef: визит из двух услуг «завтра в 23:00», быстро ──
+import time as _time  # noqa: E402
+neck = AgentKnowledgeEntry(user_id=u.id, agent_config_id=agent.id, kind="product", title="Шейно-позвоночниковый массаж",
+                           body="", price=1800, duration_min=30, prep_min=10, after_min=10)
+heal = AgentKnowledgeEntry(user_id=u.id, agent_config_id=agent.id, kind="product", title="Лечебный массаж", body="",
+                           price=2500, duration_min=60, prep_min=10, after_min=10)
+db.add_all([neck, heal])
+from backend.models.booking import BookingResource as _BR  # noqa: E402
+master2 = _BR(user_id=u.id, name="Азиза", color="#2a5ce8", position=1, days_off=[],
+                             schedule={d: [["10:00", "00:00"]] for d in bs.DAYS})
+db.add(master2)
+master.schedule = {d: [["10:00", "00:00"]] for d in bs.DAYS}
+db.commit()
+from backend.functions.booking_voice import FindBookingSlotsFunction  # noqa: E402
+vctx = {"assistant_config": type("A", (), {"user_id": u.id, "id": None})()}
+args = {"services": ["Шейно-позвоночниковый массаж", "Лечебный массаж"], "date": day.isoformat(), "time": "23:00"}
+t0 = _time.monotonic()
+res = asyncio.run(FindBookingSlotsFunction.execute(args, vctx))
+took = _time.monotonic() - t0
+check("визит до 00:00: на 23:00 не успеваем — причина и последнее начало", res.get("ok") and
+      "не успеваем до конца рабочего времени" in (res.get("note") or "") and "22:" in (res.get("note") or ""),
+      (res.get("note"), [x["say"] for x in res.get("slots", [])]))
+check("поиск визита быстрый (было 11–25 с)", took < 3.0, round(took, 2))
+for m in (master, master2):
+    m.schedule = {d: [["10:00", "03:00"]] for d in bs.DAYS}
+db.commit()
+res = asyncio.run(FindBookingSlotsFunction.execute(args, vctx))
+says = [x["say"] for x in res.get("slots", [])]
+check("смена до 03:00: 23:00 есть", res.get("ok") and any("23:00" in x for x in says), (says, res.get("note")))
+args2 = dict(args, time="12 ночи")
+res = asyncio.run(FindBookingSlotsFunction.execute(args2, vctx))
+says = [x["say"] for x in res.get("slots", [])]
+check("«12 ночи» = полночь, а не полдень", any(" 00:00" in x for x in says) and not any(" 12:00" in x for x in says), says)
+out = tool("find_booking_slots", {"services": ["шейно", "лечебный"], "date": day.isoformat(), "time": "23:00"})
+check("в переписке визит тоже понимает время", out.get("ok") and out["slots"]
+      and bs.to_local(bs.parse_start(out["slots"][0]["start"])).strftime("%H:%M") == "23:00", out.get("slots", [])[:1])
 
 # ── клиент замолчал ──
 from backend.services import silence_call  # noqa: E402
