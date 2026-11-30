@@ -288,6 +288,7 @@ PRESETS.update({
         "script": _SCRIPT_SALON,
     },
     "aizhan_young_ky": {
+        "voice_id": "voice_6b0cfa5dedc4819184cacde692dee5cc",  # создан 30.11.2026
         "title": "Айжан молодая KY — нежный женский, 20+ (кырг + рус)",
         "gender": "f",
         "prompt": _AIZHAN_YOUNG,
