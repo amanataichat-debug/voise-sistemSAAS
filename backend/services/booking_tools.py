@@ -237,6 +237,8 @@ def _match_resource(db: Session, user_id, master: Optional[str]):
     best = None
     for r in rows:
         name = (r.name or "").lower()
+        if not name:
+            continue
         if m == name or m in name or name.split()[0][:4] == m[:4]:
             best = r
             break
@@ -252,7 +254,12 @@ def _contact_for(context: Dict[str, Any], args: Dict[str, Any]) -> Optional[str]
 
 def _contact_booking(db: Session, user, args, context):
     if args.get("booking_id"):
-        return bs.get_booking(db, user.id, args["booking_id"])
+        b = bs.get_booking(db, user.id, args["booking_id"])
+        # в разборе переписки бот меняет только записи клиента, с которым говорит
+        if context.get("surface") == "postcall" and context.get("current_contact_id") and b is not None \
+                and str(b.contact_id or "") != str(context["current_contact_id"]):
+            raise bs.BookingError("Это запись другого клиента — менять её нельзя")
+        return b
     cid = _contact_for(context, args)
     if not cid:
         raise bs.BookingError("Не указано, чью запись менять")
@@ -293,7 +300,10 @@ async def _execute(tool_name: str, args: Dict[str, Any], context: Dict[str, Any]
                    "masters": [r.name for r in bs.resources(db, user.id) if bs.bookable_online(r)]}
             if args.get("service") and service is None:
                 out["note"] = "Такую услугу в каталоге не нашёл — уточни у клиента название (get_services — весь прайс)"
-            if not slots:
+            if service is not None and not bs.service_online(service):
+                out["note"] = (f"На «{service.title}» записывает только администратор — скажи это клиенту "
+                               "и передай владельцу (notify_owner_handoff), время не ищи")
+            elif not slots:
                 out["note"] = "Свободного времени в ближайшие 2 недели нет — предложи записаться в лист ожидания или передай владельцу"
             if res is not None and not bs.bookable_online(res):
                 out["note"] = (f"К мастеру {res.name} записывает администратор — предложи другого мастера "
@@ -560,6 +570,24 @@ def _guard_late(db: Session, user, b, context) -> None:
         raise _Refusal(msg)
 
 
+def _move(db: Session, user, b, new_start, source: str = "bot"):
+    """Перенос записи; визит из нескольких услуг сдвигается ЦЕЛИКОМ (раньше бот двигал одну услугу,
+    и визит разваливался). Возвращает первую часть после переноса."""
+    parts = []
+    if b.visit_id:
+        parts = [x for x in bs.visit_bookings(db, user.id, b.visit_id) if x.status not in ("cancelled",)]
+    if len(parts) <= 1:
+        return bs.update_booking(db, user, b.id, start=new_start, source=source)
+    parts.sort(key=lambda x: x.start_at)
+    delta = bs.parse_start(new_start) - bs._aw(parts[0].start_at)
+    if not delta:
+        raise bs.BookingError("Это то же самое время")
+    ids = [x.id for x in parts]
+    for x in (reversed(parts) if delta > timedelta(0) else parts):    # части визита не мешают друг другу
+        bs.update_booking(db, user, x.id, start=bs._aw(x.start_at) + delta, source=source)
+    return min((bs.get_booking(db, user.id, i) for i in ids), key=lambda x: x.start_at)
+
+
 def _reschedule(db: Session, user, args, context, names) -> str:
     from backend.services import booking_confirm as bc
     contact_id = _contact_for(context, args)
@@ -573,7 +601,7 @@ def _reschedule(db: Session, user, args, context, names) -> str:
             raise _Refusal(refusal, needs_confirmation=True)
         b = bs.get_booking(db, user.id, row.payload["booking_id"])
         _guard_late(db, user, b, context)
-        b = bs.update_booking(db, user, b.id, start=row.payload["new_start"], source="bot")
+        b = _move(db, user, b, row.payload["new_start"])
         bc.mark_used(row, b.id)
         db.commit()
         return json.dumps({"ok": True, "booking": bs.booking_to_dict(b, names),
@@ -583,14 +611,14 @@ def _reschedule(db: Session, user, args, context, names) -> str:
     b = _contact_booking(db, user, args, context)
     _guard_late(db, user, b, context)
     if not two_step:
-        b = bs.update_booking(db, user, b.id, start=args.get("new_start"), source="bot")
+        b = _move(db, user, b, args.get("new_start"))
         db.commit()
         return json.dumps({"ok": True, "booking": bs.booking_to_dict(b, names)}, ensure_ascii=False)
     was = _line(b, names, db, user.id)
     bid = b.id
     sp = db.begin_nested()
     try:
-        moved = bs.update_booking(db, user, bid, start=args.get("new_start"), source="bot")
+        moved = _move(db, user, b, args.get("new_start"))
         now_text = _line(moved, names, db, user.id)
         new_start = moved.start_at.isoformat()
     finally:

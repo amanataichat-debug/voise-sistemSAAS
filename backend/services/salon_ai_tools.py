@@ -93,8 +93,9 @@ TOOLS = [
         "type": "function",
         "name": "send_staff_portfolio",
         "description": (
-            "Отправить клиенту фото работ мастера (до 4) в его мессенджер, первое — с подписью: имя, специализация, "
-            "опыт. Когда клиент хочет посмотреть работы или выбирает мастера. Потом коротко спроси, записать ли к нему."
+            "Отправить клиенту фото мастера в его мессенджер: сначала портрет из карточки мастера, затем его работы "
+            "(всего до 4), первое — с подписью: специализация, опыт (и имя, если with_name). Когда клиент просит фото "
+            "мастера, хочет посмотреть работы или выбирает мастера. Потом коротко спроси, записать ли к нему."
         ),
         "parameters": {
             "type": "object",
@@ -102,6 +103,8 @@ TOOLS = [
                 "master": {"type": "string", "description": "Имя мастера"},
                 "agent_contact_id": {"type": "string", "description": "Клиент (в переписке — текущий)"},
                 "count": {"type": "integer", "description": "Сколько фото (1–4, по умолчанию 4)"},
+                "with_name": {"type": "boolean", "description": "Подписать имя мастера (по умолчанию да; false — "
+                                                                "если салон не называет клиентам имён мастеров)"},
                 "channel": {"type": "string", "enum": ["whatsapp", "telegram", "instagram", "webchat"],
                             "description": "Канал (пусто — где клиент писал последним)"},
             },
@@ -319,7 +322,8 @@ def _staff_dict(r, services: Dict[str, Any], detailed: bool, ratings: Optional[D
     d = {"id": str(r.id), "name": r.name, "specialty": r.role or None,
          "experience_years": bs.experience_years(r.experience_since),
          "works_photos": len(media_items(r.portfolio, "caption")), "has_photo": bool(r.photo_id),
-         "services": items, "online_booking": bs.bookable_online(r)}
+         "services": items, "online_booking": bs.bookable_online(r),
+         "works": bs.schedule_text(r.schedule)}      # «пн–пт 09:00–19:00, вс выходной» — график словами
     if r.bio:
         d["about"] = _clip(r.bio, 400 if detailed else 160)
     certs = [c.get("title") for c in media_items(r.certificates, "title") if c.get("title")]
@@ -578,23 +582,29 @@ async def send_staff_portfolio(db: Session, user, args: Dict[str, Any], context:
         count = max(1, min(int(args.get("count") or MAX_PORTFOLIO_SEND), MAX_PORTFOLIO_SEND))
     except (TypeError, ValueError):
         count = MAX_PORTFOLIO_SEND
-    works = media_items(r.portfolio, "caption")[:count]
-    photos = [(w["id"], w.get("caption") or "") for w in works]
-    if not photos and r.photo_id:
-        photos = [(str(r.photo_id), "")]
+    # портрет первым: клиенты массажных и других салонов чаще хотят увидеть человека, а не только работы
+    photos = [(str(r.photo_id), "")] if r.photo_id else []
+    photos += [(w["id"], w.get("caption") or "") for w in media_items(r.portfolio, "caption")]
+    photos = photos[:count]
     years = bs.experience_years(r.experience_since)
-    head = r.name + (f" — {r.role}" if r.role else "") + (f", опыт {years} {_years_word(years)}" if years else "")
+    with_name = args.get("with_name") is not False and str(args.get("with_name")).lower() != "false"
+    role = (r.role or "").strip()
+    exp = f"опыт {years} {_years_word(years)}" if years else ""
+    if with_name:
+        head = (f"{r.name} — {role}" if role else f"Мастер {r.name}") + (f", {exp}" if exp else "")
+    else:
+        head = (role[:1].upper() + role[1:] if role else "Наш мастер") + (f", {exp}" if exp else "")
     if not photos:
-        return {"ok": False, "error": f"У мастера {r.name} нет фото работ — расскажи о нём словами (get_staff)"}
+        return {"ok": False, "error": "У этого мастера нет фото — расскажи о нём словами (get_staff)"}
     from backend.services import webchat_service
     send_file = {"whatsapp": at.fn_whatsapp_send_file, "telegram": at.fn_telegram_send_file,
                  "instagram": at.fn_instagram_send_file, "webchat": webchat_service.fn_webchat_send_file}[channel]
     sent = 0
     for i, (mid, cap) in enumerate(photos):
-        f = await _mirror(db, user.id, agent.id, mid, f"{r.name}-{i + 1}.jpg", cap or r.name)
+        f = await _mirror(db, user.id, agent.id, mid, f"master-{str(r.id)[:8]}-{i + 1}.jpg", cap or (r.name if with_name else ""))
         if f is None or not f.storage_key:
             continue
-        caption = (("Работы мастера " + head) + (f"\n{cap}" if cap else "")) if sent == 0 else cap
+        caption = (head + (f"\n{cap}" if cap else "")) if sent == 0 else cap
         res = await send_file({"agent_contact_id": str(contact.id), "file_id": str(f.id), "caption": caption},
                               str(user.id), agent, db)
         if not res.get("ok"):
@@ -604,7 +614,7 @@ async def send_staff_portfolio(db: Session, user, args: Dict[str, Any], context:
         sent += 1
     if not sent:
         return {"ok": False, "error": "Фото мастера сейчас недоступны — расскажи о нём словами"}
-    return {"ok": True, "channel": channel, "sent_photos": sent, "master": r.name,
+    return {"ok": True, "channel": channel, "sent_photos": sent, "master": r.name if with_name else (role or "мастер"),
             "note": "Фото отправлены. Не описывай их заново — коротко спроси, записать ли к этому мастеру."}
 
 

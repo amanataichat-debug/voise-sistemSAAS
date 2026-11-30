@@ -196,6 +196,17 @@ async def process(db: Session, now: Optional[datetime] = None, limit: int = 60) 
     sent = 0
     users: Dict[str, Any] = {}
     for qid in ids:
+        # аренда — на каждую строку от текущего времени: медленная отправка (Telegram, повторы каналов)
+        # не должна отдавать ещё не обработанные строки другому воркеру — иначе двойная отправка
+        try:
+            still = db.execute(text("UPDATE notification_queue SET lease_until = :l WHERE id = :id AND status = 'sending' "
+                                    "RETURNING id"), {"l": bs.now_utc() + LEASE, "id": qid}).first()
+            db.commit()
+        except Exception:
+            db.rollback()
+            still = None
+        if still is None:
+            continue
         item = db.query(NotificationQueue).filter(NotificationQueue.id == qid).first()
         if item is None:
             continue
@@ -233,6 +244,13 @@ async def _process_one(db: Session, item, now: datetime, users: Dict[str, Any], 
     if contact is None:
         _set(db, item, "skipped", error="Клиент удалён")
         return False
+    from backend.services import automations
+    verdict, fresh = automations.booking_message_now(db, item, now)
+    if verdict == "skip":
+        _set(db, item, "skipped", error=fresh)
+        return False
+    if verdict == "text" and fresh and fresh.strip() and fresh.strip() != (item.text or "").strip():
+        item.text = fresh.strip()[:4000]      # перенесли запись или наступил новый день — текст с верным временем
     if _spam_blocked(contact):
         _set(db, item, "skipped", error="Бот с клиентом выключен навсегда")
         return False

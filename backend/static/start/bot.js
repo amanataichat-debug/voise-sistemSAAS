@@ -199,7 +199,7 @@
   // ══════════════════════════════ ОСНОВНОЕ ═════════════════════════════════
   function fillMain() {
     var b = S.$('#b-main');
-    var voice = A.eleven_voice_engine === 'gpt_live' ? 'Voksy Live · ' + (A.eleven_live_voice || 'marin')
+    var voice = A.eleven_voice_engine === 'gpt_live' ? 'Voksy Live · ' + (A.eleven_live_voice || 'cedar')
       : A.eleven_voice_engine === 'gemini_live' ? 'Voksy Live Go · ' + (A.eleven_live_voice || 'aoede') : (A.eleven_voice_name || 'Voksy Voice');
     b.innerHTML =
       '<div class="st-bot-hero"><span class="st-avatar lg">' + esc(S.initial(A.name)) + '</span>' +
@@ -270,7 +270,7 @@
       var values = list.map(function (v) { return gem ? String(v).toLowerCase() : v; });
       var cur = values.indexOf(prev) !== -1 ? prev : def;
       S.$('#v-live').innerHTML = list.map(function (v, i) {
-        var label = gem ? v : ((voiceOpts.live_voice_labels || {})[v] || v);
+        var label = gem ? (((voiceOpts.gemini_voice_labels || {})[v]) ? v + ' — ' + voiceOpts.gemini_voice_labels[v] : v) : ((voiceOpts.live_voice_labels || {})[v] || v);
         return '<option value="' + esc(values[i]) + '"' + (values[i] === cur ? ' selected' : '') + '>' + esc(label) + '</option>';
       }).join('');
       S.$('#v-live-label').textContent = gem ? 'Голос Voksy Live Go' : 'Голос Voksy Live';

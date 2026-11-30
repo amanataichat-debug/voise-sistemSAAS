@@ -653,18 +653,20 @@ def background_jobs():
     from backend.services.signup_notify import start_signup_notify_loop
     from backend.services.booking_notify import start_booking_reminders_loop
     from backend.services.team_service import start_team_seats_loop
+    from backend.core.background_loop import leader_only as one
+    # one(...) — общие циклы только в «главном» воркере (advisory-блокировка PostgreSQL), см. background_loop
     return [
-        start_subscription_checker,                                  # раз в час
+        one(start_subscription_checker),                             # раз в час
         lambda: start_task_scheduler(check_interval=30),             # задачи обзвона
-        start_subscription_blocker,                                  # каждые 5 мин
+        one(start_subscription_blocker),                             # каждые 5 мин
         start_telegram_user_poller,                                  # личный Telegram агента (TG_POLL_SECONDS)
         start_instagram_poller,                                      # Instagram DM агента
-        start_weekly_jobs_loop,                                      # вск 21:00 отчёт + пн 10:00 подогрев
+        one(start_weekly_jobs_loop),                                 # отчёты, ИИ-управляющий, касса, воронка, чистка
         demo_voice.setup_demo_bot_on_startup,                        # демо-бот: вебхук и кнопка Mini App
-        wa_sweep_loop,                                               # WhatsApp: неотвеченные после деплоя
-        start_signup_notify_loop,                                    # админу в Telegram: новая регистрация
-        start_booking_reminders_loop,                                # онлайн-запись: напоминания клиентам
-        start_team_seats_loop,                                       # сотрудники: продление мест с кошелька
+        one(wa_sweep_loop),                                          # WhatsApp: неотвеченные после деплоя
+        one(start_signup_notify_loop),                               # админу в Telegram: новая регистрация
+        one(start_booking_reminders_loop),                           # онлайн-запись: напоминания клиентам
+        one(start_team_seats_loop),                                  # сотрудники: продление мест с кошелька
     ]
 
 
@@ -2312,6 +2314,11 @@ def ensure_inbox_schema():
                     conn.execute(text("SET LOCAL lock_timeout = '15s'"))
                     conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS created_by VARCHAR(16)"))
                 logger.info("✅ ensure_inbox_schema: tasks.created_by added")
+            if "call_route" not in cols:
+                with engine.begin() as conn:
+                    conn.execute(text("SET LOCAL lock_timeout = '15s'"))
+                    conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS call_route VARCHAR(16)"))
+                logger.info("✅ ensure_inbox_schema: tasks.call_route added")
         if not {"users", "agent_contacts"} <= existing:
             return  # пустая база: таблицы создаст общий create_all
         ModelsBase.metadata.create_all(

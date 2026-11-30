@@ -491,8 +491,6 @@ _MARKERS = {"reminder_24h": "reminder_24h_at", "reminder_2h": "reminder_2h_at", 
 
 def plan_bookings(db: Session, now: Optional[datetime] = None) -> int:
     """Записи → очередь. Метка у записи ставится атомарно (несколько воркеров), сообщение — с idem_key."""
-    from backend.models.agent_contact import AgentContact
-    from backend.models.booking import Booking
     now = now or bs.now_utc()
     n = 0
     users: Dict[str, Any] = {}
@@ -501,47 +499,103 @@ def plan_bookings(db: Session, now: Optional[datetime] = None) -> int:
     lims: Dict[str, Dict[str, Any]] = {}
     stcache: Dict[str, Dict[str, Any]] = {}
     for booking_id, rule in due_bookings(db, now):
-        col = _MARKERS.get(rule)
-        if col:
-            got = db.execute(text(f"UPDATE bookings SET {col} = now() WHERE id = :id AND {col} IS NULL RETURNING id"),
-                             {"id": booking_id}).first()
-            db.commit()
-            if got is None:
-                continue
-        b = db.query(Booking).filter(Booking.id == booking_id).first()
-        if b is None:
-            continue
-        uid = str(b.user_id)
-        if uid not in users:
-            users.update(_users_with(db, [b.user_id]))
-            from backend.models.booking import BookingResource
-            masters[uid] = {str(m.id): m.name for m in db.query(BookingResource).filter(BookingResource.user_id == b.user_id).all()}
-            lims[uid] = limits_for(db, uid)
-        user = users.get(uid)
-        if user is None or not user.has_agent_chat_access():
-            continue
-        if uid not in salons:
-            salons[uid] = _salon_values(db, user)
-        contact = db.query(AgentContact).filter(AgentContact.id == b.contact_id).first()
-        if contact is None:
-            continue
-        lang = client_lang(db, contact.id, lims[uid]["lang"])
-        if uid not in stcache:
-            stcache[uid] = states(db, uid)
-        stt = stcache[uid][rule]
-        tpl = stt["template_ky"] if lang == "ky" else stt["template_ru"]
-        vals = values_for_booking(db, user, b, now, lang, salons[uid], masters[uid])
-        msg = render(tpl, vals)
-        # визит из нескольких услуг — одно сообщение (подтверждение, «спасибо»/оценка, «не пришёл»)
-        key_id = str(b.visit_id) if b.visit_id and rule in ("confirm", "no_show", "thanks", "review") else str(b.id)
-        expires = {"confirm": b.start_at, "reminder_24h": b.start_at - timedelta(hours=1),
-                   "reminder_2h": b.start_at, "thanks": b.end_at + timedelta(days=2),
-                   "review": b.end_at + timedelta(days=2), "no_show": b.start_at + timedelta(days=2)}[rule]
-        if nq.enqueue(db, user_id=b.user_id, contact_id=contact.id, rule=rule, text_=msg, idem_key=f"{rule}:{key_id}",
-                      kind="service", lang=lang, booking_id=b.id, expires_at=expires, send_after=now):
-            n += 1
-        db.commit()
+        try:
+            n += _plan_one_booking(db, now, booking_id, rule, users, salons, masters, lims, stcache)
+        except Exception as e:
+            # одна «сломанная» запись не останавливает напоминания всем остальным салонам
+            db.rollback()
+            logger.warning(f"[AUTO] booking {booking_id} rule {rule} failed: {e}")
     return n
+
+
+# Сообщения, текст которых привязан к времени записи: при отправке сверяем с записью ещё раз
+BOOKING_TIMED_RULES = ("confirm", "reminder_24h", "reminder_2h")
+
+
+def booking_message_now(db: Session, item, now: datetime):
+    """Перед отправкой сообщения о записи: ('skip', причина) | ('text', свежий текст) | (None, None).
+    Запись перенесли или отменили, пока сообщение ждало окна — не шлём старое время; наступил новый
+    день — «завтра» превращается в «сегодня»."""
+    from backend.models.agent_contact import AgentContact
+    from backend.models.booking import Booking, BookingResource
+    from backend.models.user import User
+    if item.rule not in BOOKING_TIMED_RULES or not item.booking_id:
+        return None, None
+    b = db.query(Booking).filter(Booking.id == item.booking_id).first()
+    if b is None or b.status == "cancelled":
+        return "skip", "Запись отменена"
+    if b.status not in ("booked", "confirmed"):
+        return "skip", "Визит уже прошёл"
+    if b.start_at <= now:
+        return "skip", "Время записи уже наступило"
+    stamp = (item.idem_key or "").rsplit(":", 1)[-1] if item.rule in ("reminder_24h", "reminder_2h") else ""
+    if stamp.isdigit() and int(stamp) != int(b.start_at.timestamp()):
+        return "skip", "Запись перенесли — напоминание уйдёт с новым временем"
+    user = db.query(User).filter(User.id == b.user_id).first()
+    contact = db.query(AgentContact).filter(AgentContact.id == item.contact_id).first() if item.contact_id else None
+    if user is None or contact is None:
+        return None, None
+    lang = item.lang if item.lang in ("ru", "ky") else "ru"
+    stt = states(db, str(b.user_id)).get(item.rule) or {}
+    tpl = stt.get("template_ky") if lang == "ky" else stt.get("template_ru")
+    if not tpl:
+        return None, None
+    ms = {str(m.id): m.name for m in db.query(BookingResource).filter(BookingResource.user_id == b.user_id).all()}
+    return "text", render(tpl, values_for_booking(db, user, b, now, lang, _salon_values(db, user), ms))
+
+
+def _plan_one_booking(db, now, booking_id, rule, users, salons, masters, lims, stcache) -> int:
+    from backend.models.agent_contact import AgentContact
+    from backend.models.booking import Booking
+    n = 0
+    col = _MARKERS.get(rule)
+    if col:
+        got = db.execute(text(f"UPDATE bookings SET {col} = now() WHERE id = :id AND {col} IS NULL RETURNING id"),
+                         {"id": booking_id}).first()
+        db.commit()
+        if got is None:
+            return 0
+    b = db.query(Booking).filter(Booking.id == booking_id).first()
+    if b is None:
+        return 0
+    uid = str(b.user_id)
+    if uid not in users:
+        users.update(_users_with(db, [b.user_id]))
+        from backend.models.booking import BookingResource
+        masters[uid] = {str(m.id): m.name for m in db.query(BookingResource).filter(BookingResource.user_id == b.user_id).all()}
+        lims[uid] = limits_for(db, uid)
+    user = users.get(uid)
+    if user is None or not user.has_agent_chat_access():
+        return 0
+    if uid not in salons:
+        salons[uid] = _salon_values(db, user)
+    contact = db.query(AgentContact).filter(AgentContact.id == b.contact_id).first()
+    if contact is None:
+        return 0
+    lang = client_lang(db, contact.id, lims[uid]["lang"])
+    if uid not in stcache:
+        stcache[uid] = states(db, uid)
+    stt = stcache[uid][rule]
+    tpl = stt["template_ky"] if lang == "ky" else stt["template_ru"]
+    vals = values_for_booking(db, user, b, now, lang, salons[uid], masters[uid])
+    msg = render(tpl, vals)
+    # визит из нескольких услуг — одно сообщение (подтверждение, «спасибо»/оценка, «не пришёл»)
+    key_id = str(b.visit_id) if b.visit_id and rule in ("confirm", "no_show", "thanks", "review") else str(b.id)
+    expires = {"confirm": b.start_at, "reminder_24h": b.start_at - timedelta(hours=1),
+               "reminder_2h": b.start_at, "thanks": b.end_at + timedelta(days=2),
+               "review": b.end_at + timedelta(days=2), "no_show": b.start_at + timedelta(days=2)}[rule]
+    if nq.enqueue(db, user_id=b.user_id, contact_id=contact.id, rule=rule, text_=msg, idem_key=_idem(rule, key_id, b),
+                  kind="service", lang=lang, booking_id=b.id, expires_at=expires, send_after=now):
+        n += 1
+    db.commit()
+    return n
+
+
+def _idem(rule, key_id, b) -> str:
+    # напоминания — с временем записи: после переноса уходит новое напоминание с новым временем
+    if rule in ("reminder_24h", "reminder_2h"):
+        return f"{rule}:{key_id}:{int(b.start_at.timestamp())}"
+    return f"{rule}:{key_id}"
 
 
 def _today_local(now: datetime) -> date:

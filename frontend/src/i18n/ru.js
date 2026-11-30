@@ -213,7 +213,7 @@ export default {
     doc_total: 'Подборка из 6 моделей',
     doc_next: 'Следующий шаг: примерка в субботу',
     cta: 'Подключить агента',
-    cta_note: 'Агент входит в тариф Profi: 12 500 {currency} в месяц, 20 000 кредитов агента.',
+    cta_note: 'Агент входит в тариф Profi: 5 990 {currency} в месяц, 20 000 кредитов агента.',
   },
 
   crm: {
@@ -447,7 +447,7 @@ export default {
       ['Действует', 'После разговора', 'Записывает итог, обновляет карточку, присылает документ и сам ставит следующую задачу.'],
     ],
     cta: 'Подключить агента',
-    cta_note: 'Агент входит в тариф Profi: 12 500 {currency} в месяц, 20 000 кредитов агента.',
+    cta_note: 'Агент входит в тариф Profi: 5 990 {currency} в месяц, 20 000 кредитов агента.',
   },
 
   start: {
@@ -518,8 +518,8 @@ export default {
     plans: {
       trial: { name: 'Trial', badge: 'с него начинают', desc: 'Возможности Start для пробы', price: '0 {currency}', period: '/ 3 дня', cta: 'Начать бесплатно' },
       voice: { name: 'AI Voice', badge: '', desc: 'Голосовой бот для сайта', price: '1 990 {currency}', period: '/ мес', cta: 'Выбрать' },
-      start: { name: 'Start', badge: 'популярный', desc: 'Агент отвечает в чатах и на звонки', price: '7 500 {currency}', period: '/ мес', cta: 'Выбрать' },
-      profi: { name: 'Profi', badge: 'с агентом', desc: 'Автономный агент сам пишет, звонит и ведёт клиентов', price: '12 500 {currency}', period: '/ мес', cta: 'Выбрать' },
+      start: { name: 'Start', badge: 'популярный', desc: 'Агент отвечает в чатах и на звонки', price: '4 000 {currency}', period: '/ мес', cta: 'Выбрать' },
+      profi: { name: 'Profi', badge: 'с агентом', desc: 'Автономный агент сам пишет, звонит и ведёт клиентов', price: '5 990 {currency}', period: '/ мес', cta: 'Выбрать' },
     },
     features: {
       assistants: 'Голосовые ассистенты',

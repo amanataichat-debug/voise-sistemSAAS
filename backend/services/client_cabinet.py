@@ -236,7 +236,9 @@ def _own_filter(cl: Client):
     if cl.contact_id is not None:
         conds.append(Booking.contact_id == cl.contact_id)
     if cl.phones:
-        conds.append(and_(Booking.contact_id.is_(None), Booking.client_phone.in_(cl.phones)))
+        # тот же номер — тот же человек, даже если запись в карточке другого агента владельца (звонок 65a745fc:
+        # client_bookings вернул client: null, запись нашлась только по номеру)
+        conds.append(Booking.client_phone.in_(cl.phones))
     if not conds:
         return None
     return and_(Booking.user_id == cl.owner.id, or_(*conds))

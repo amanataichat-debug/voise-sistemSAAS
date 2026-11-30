@@ -250,7 +250,7 @@ with engine.begin() as conn:
     conn.execute(text("UPDATE subscription_plans SET limits = jsonb_set(limits, '{agent_mode}', '\"full\"') WHERE code='beauty_pro'"))
 check("старт: Beauty Pro с режимом «как Старт» → автономный агент", pro_mode == "full", pro_mode)
 check("старт: режим, поставленный суперадмином после починки, не перезаписывается", pro_mode2 == "reactive", pro_mode2)
-check("старт: прежний тариф остался voksy, цена из конфига", start_row and start_row[1] == "voksy" and float(start_row[0]) == 7500.0, start_row)
+check("старт: прежний тариф остался voksy, цена из конфига", start_row and start_row[1] == "voksy" and float(start_row[0]) == 4000.0, start_row)
 
 cl = TestClient(app_module.app, raise_server_exceptions=False)
 now = datetime.now(timezone.utc)
@@ -354,7 +354,7 @@ j = r.json() if r.status_code == 200 else {}
 check("салон покупает Beauty AI на 6 мес: сумма из базы со скидкой", r.status_code == 200 and j.get("amount") == 19152
       and j.get("plan_info", {}).get("name") == "Beauty AI", r.text[:200])
 r = buy(shop, "start")
-check("магазин покупает Старт как раньше", r.status_code == 200 and r.json().get("amount") == 7500, r.text[:160])
+check("магазин покупает Старт как раньше", r.status_code == 200 and r.json().get("amount") == 4000, r.text[:160])
 r = buy(shop, "start", 3)
 check("Старт на 3 месяца — понятный отказ со сроками", r.status_code == 400 and "Такого срока" in err(r)
       and "6 месяцев" in err(r) and "3 месяца" not in err(r), r.text[:200])

@@ -43,7 +43,7 @@ REJECT_TEXT = {
     "agent_inactive": "агент выключен",
     "assistant_inactive": "голосовой ассистент агента выключен",
     "assistant_missing": "у агента нет голосового ассистента",
-    "wallet_empty": "кошелёк пуст",
+    "wallet_empty": "в кошельке меньше чем на минуту разговора",
     "no_access": "тариф не включает агента",
     "inbound_disabled": "приём звонков WhatsApp выключен",
     "gateway_busy": "все линии шлюза заняты",
@@ -281,8 +281,8 @@ def decide_inbound(db: Session, gateway_id: str, event: Dict[str, Any]) -> Dict[
     if not getattr(assistant, "is_active", True):
         return reply("assistant_inactive", agent)
     if atype == "eleven":
-        from backend.services.wallet_service import WalletService
-        if not WalletService.can_start_call(db, account.user_id):
+        from backend.services.wallet_service import CALL_MIN_SECONDS, WalletService
+        if not WalletService.can_start_call(db, account.user_id, CALL_MIN_SECONDS):
             return reply("wallet_empty", agent)
     return reply(None, agent, atype, aid)
 
@@ -493,8 +493,8 @@ def outbound_refusal(db: Session, account: Optional[AgentWaCallAccount], to_digi
     if require_contact_history and not client_reached_us(db, account, to_digits):
         return ("Через WhatsApp первым звоним только тем, кто сам писал или звонил агенту: "
                 "сначала напишите клиенту и дождитесь ответа.")
-    from backend.services.wallet_service import WalletService
-    if not WalletService.can_start_call(db, account.user_id):
+    from backend.services.wallet_service import CALL_MIN_SECONDS, WalletService
+    if not WalletService.can_start_call(db, account.user_id, CALL_MIN_SECONDS):
         return "Баланс кошелька исчерпан — пополните кошелёк, чтобы звонить."
     return None
 
@@ -632,19 +632,29 @@ def whatsapp_route(db: Session, agent_config_id: Any, phone: str,
     return account, None
 
 
-def choose_outbound_channel(db: Session, agent_config_id: Any, contact) -> Tuple[Optional[str], Optional[AgentWaCallAccount], str]:
+def choose_outbound_channel(db: Session, agent_config_id: Any, contact,
+                            route: Optional[str] = None) -> Tuple[Optional[str], Optional[AgentWaCallAccount], str]:
     """
-    Канал исходящего звонка агента — решает код, не модель:
-      номер O! → "sip" (оператор надёжнее), иначе → "whatsapp", если у агента есть аккаунт звонков
-      WhatsApp с исходящими и клиент сам выходил на связь; иначе (None, None, номер).
+    Канал исходящего звонка агента — решает код, не модель (порядок — 30.11.2026, решение владельца):
+      wa_first (по умолчанию, новые клиенты) — WhatsApp, если у агента есть аккаунт звонков WhatsApp
+        с исходящими и клиент сам выходил на связь; иначе номер О! через оператора;
+      o_first (обзвон базы) — номер О!, иначе WhatsApp;
+      o_fallback / wa_fallback — второй канал после недозвона по первому (services/call_retry.py).
+    Возвращает (канал "sip"|"whatsapp"|None, аккаунт WhatsApp, номер).
     """
     from backend.models.sip_gateway import is_o_number
     from backend.services.agent_contact_phones import dial_number
     sip_digits = normalize_sip_number(dial_number(contact) if contact is not None else "")
-    if is_o_number(sip_digits):
-        return "sip", None, sip_digits
+    o_ok = is_o_number(sip_digits)
     wa_digits = whatsapp_dial_number(contact)
+    route = (route or "wa_first").lower()
+    if route in ("o_first", "o_fallback") and o_ok:
+        return "sip", None, sip_digits
+    if route == "o_fallback":
+        return None, None, sip_digits
     account, _ = whatsapp_route(db, agent_config_id, wa_digits)
     if account is not None:
         return "whatsapp", account, wa_digits
+    if route != "wa_fallback" and o_ok:
+        return "sip", None, sip_digits
     return None, None, sip_digits

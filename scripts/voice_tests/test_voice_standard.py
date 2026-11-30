@@ -137,7 +137,9 @@ check("рецепт OpenAI: No recap, без повторных подтверж
 check("смех и вдох — голосом, без ремарок (OpenAI: perform the sounds, never read stage directions)",
       "Смех и вдох делай голосом" in head and "не читай ремарки" in head.replace('"\n    "', ""))
 check("не делегировать «как работает / подойдёт ли / сколько стоит» и согласие прислать материалы",
-      "отвечай сам из того, что знаешь" in rules and "просит прислать материалы" in rules and "просит менеджера или перезвонить" in rules)
+      "отвечай сам из того, что знаешь" in rules and "просит материалы, менеджера или перезвонить" in rules)
+check("запись делегируется сразу, как выбрано время (звонок cb963c6c: «записываю» без book_appointment)",
+      "запись — как только выбрано время" in rules and "согласился" not in rules.split("Do not delegate")[1].split("Delegate to the backend before")[0])
 
 # ── 9. Механика звука (раздел 7) ─────────────────────────────────────────────────────────────────────
 _app = open(os.path.join(ROOT, "app.py"), encoding="utf-8").read()

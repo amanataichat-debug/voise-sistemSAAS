@@ -70,6 +70,7 @@ COMPANY_BUDGET = 2500
 QA_BUDGET = 6500
 PRICE_BUDGET = 3500
 FILES_BUDGET = 1000
+MASTERS_BUDGET = 1500   # салон: кто из мастеров что делает и когда работает (без похода к функции)
 
 # Сколько знаний звонок получает минимум, даже если промпт карточки и контекст звонка
 # (история знакомого клиента) уже съели лимит голосового слоя. Живой звонок 21.10.2026
@@ -365,6 +366,42 @@ def build_price_block(db, agent_config_id, budget: int = PRICE_BUDGET) -> str:
 # БЛОК 3: МАТЕРИАЛЫ (ФАЙЛЫ АГЕНТА)
 # ============================================================================
 
+def build_masters_block(db, agent, budget: int = MASTERS_BUDGET) -> str:
+    """Мастера салона для звонка: кто, кем работает, график и услуги. Свободное время сюда не кладём —
+    оно меняется каждую минуту, его даёт find_booking_slots. Раньше голосовой агент не знал мастеров
+    вовсе и на «кто делает окрашивание / работает ли Айгуль в субботу» гадал."""
+    try:
+        from backend.models.user import User
+        from backend.services import booking_service as bs
+        from backend.services.booking_tools import booking_enabled
+        user = db.query(User).filter(User.id == agent.user_id).first()
+        if user is None or not booking_enabled(db, user):
+            return ""
+        rows = bs.resources(db, user.id)
+        if not rows:
+            return ""
+        svc = {str(e.id): e.title for e in bs.services(db, user.id) if e.is_active is not False}
+        lines = []
+        for r in rows:
+            does = [t for sid, t in svc.items() if not r.service_ids or sid in {str(x) for x in r.service_ids}]
+            line = f"- {r.name}" + (f" ({r.role})" if r.role else "") + f": {bs.schedule_text(r.schedule)}"
+            if r.service_ids and does:
+                line += "; делает: " + ", ".join(does[:8]) + (" и др." if len(does) > 8 else "")
+            if not bs.bookable_online(r):
+                line += "; записывает только администратор"
+            lines.append(line)
+        body = ("\n\n## Мастера\nСвободное время мастера знаешь только из find_booking_slots — не угадывай.\n"
+                + "\n".join(lines))
+        return _clip_lines(body, budget)
+    except Exception as e:
+        logger.warning(f"[VOICE-KB] мастера не собраны: {e}")
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        return ""
+
+
 def build_files_block(db, agent_config_id, budget: int = FILES_BUDGET) -> str:
     """
     Что лежит в библиотеке агента: прайсы, презентации, договоры.
@@ -479,6 +516,12 @@ def build_voice_knowledge_block(db, agent, budget: int = VOICE_KNOWLEDGE_BUDGET
             parts.append(price)
             bud.spend(price)
             stats["price"] = len(price)
+
+        masters = build_masters_block(db, agent, bud.take(MASTERS_BUDGET))
+        if masters:
+            parts.append(masters)
+            bud.spend(masters)
+            stats["masters"] = len(masters)
 
         files = build_files_block(db, agent_id, bud.take(FILES_BUDGET))
         if files:

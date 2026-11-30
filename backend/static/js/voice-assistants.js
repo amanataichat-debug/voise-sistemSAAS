@@ -223,7 +223,7 @@
         '<div class="a-top">' + engineLogo(a.voice_engine, 20) +
         '<div class="a-main"><div class="a-name"><span class="truncate">' + esc(a.name || '—') + '</span>' +
         (a.is_active === false ? '<span class="dot" data-tip="' + esc(t('inactive_tip')) + '"></span>' : '') + '</div>' +
-        '<div class="faint small truncate">' + esc(a.voice_engine === 'gpt_live' ? 'Voksy Live · ' + (a.live_voice || 'marin') : a.voice_engine === 'gemini_live' ? 'Voksy Live Go · ' + (a.live_voice || 'aoede') : (a.voice_name || 'Voksy Voice')) + '</div></div></div>' +
+        '<div class="faint small truncate">' + esc(a.voice_engine === 'gpt_live' ? 'Voksy Live · ' + (a.live_voice || 'cedar') : a.voice_engine === 'gemini_live' ? 'Voksy Live Go · ' + (a.live_voice || 'aoede') : (a.voice_name || 'Voksy Voice')) + '</div></div></div>' +
         '<div class="a-desc">' + esc(desc) + '</div>' +
         '<div class="a-meta"><span class="chip">' + esc(t('price_chip', { price: fmtPrice(enginePrice(a.voice_engine || 'eleven')) })) + '</span>' +
         (isLiveEngine(a.voice_engine) ? '' : '<span class="chip chip-accent">' + esc(langTitle(a.language)) + '</span>') +
@@ -268,7 +268,7 @@
       voice_name: (a && a.voice_name) || '',
       stability: a && a.stability != null ? a.stability : (o.default_stability != null ? o.default_stability : 0.5),
       voice_engine: (a && a.voice_engine) || o.default_voice_engine || 'eleven',
-      live_voice: (a && a.live_voice) || o.default_live_voice || 'marin'
+      live_voice: (a && a.live_voice) || o.default_live_voice || 'cedar'
     };
   }
   function snapshotOf() {
@@ -434,7 +434,7 @@
         var o = state.options, gem = (o.gemini_voices || ['Aoede']).map(function (x) { return String(x).toLowerCase(); });
         var cur = String(state.form.live_voice || '').toLowerCase();
         if (v === 'gemini_live' && gem.indexOf(cur) === -1) state.form.live_voice = String(o.default_gemini_voice || 'Aoede').toLowerCase();
-        if (v === 'gpt_live' && (o.live_voices || ['marin']).indexOf(cur) === -1) state.form.live_voice = o.default_live_voice || 'marin';
+        if (v === 'gpt_live' && (o.live_voices || ['cedar']).indexOf(cur) === -1) state.form.live_voice = o.default_live_voice || 'cedar';
         renderVoiceSettings(); renderServerNote(); renderDirty();
       });
     });
@@ -445,7 +445,7 @@
     var langs = (o.languages || [{ code: 'ky', title: 'Кыргызский' }, { code: 'ru', title: 'Русский' }]).map(function (x) { return { value: x.code, label: x.title + ' (' + x.code + ')' }; });
     var engineHtml = engineTilesHtml(d.voice_engine);
     if (live) {
-      var lv = (gemini ? (o.gemini_voices || ['Aoede', 'Kore']).map(function (x) { return { value: String(x).toLowerCase(), label: x }; })
+      var lv = (gemini ? (o.gemini_voices || ['Aoede', 'Kore']).map(function (x) { var gl = (o.gemini_voice_labels || {})[x]; return { value: String(x).toLowerCase(), label: gl ? x + ' — ' + gl : x }; })
                        : (o.live_voices || ['marin', 'cedar']).map(function (x) { return { value: x, label: (o.live_voice_labels || {})[x] || x }; }));
       if (lv.every(function (x) { return x.value !== d.live_voice; })) lv.unshift({ value: d.live_voice, label: d.live_voice });
       // Язык карточки движки «речь в речь» не используют: язык ответа модель выбирает по промпту и собеседнику

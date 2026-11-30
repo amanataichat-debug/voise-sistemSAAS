@@ -212,6 +212,20 @@ def claim_agent_job(db: Session, agent_id, job: str, day: date) -> bool:
         return False
 
 
+def release_agent_job(db: Session, agent_id, job: str, day: date) -> None:
+    """Задание упало после отметки — снять отметку, чтобы следующий тик (через 5 мин) повторил его,
+    а не потерял на весь день."""
+    try:
+        db.rollback()
+        db.execute(text("UPDATE agent_configs SET jobs_ran_on = jobs_ran_on - :job "
+                        "WHERE id = :id AND jobs_ran_on ->> :job = :day"),
+                   {"job": job, "day": day.isoformat(), "id": str(agent_id)})
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        logger.warning(f"[OWNER-NOTIFY] release {job} failed for agent {agent_id}: {e}")
+
+
 # ---------------------------------------------------------------- сводка за день
 
 def _day_bounds_utc(day_local: date):

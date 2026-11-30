@@ -310,7 +310,7 @@ def situation_block(rows, now: Optional[datetime] = None, can_call: Optional[boo
 
 # ── проверка перед отправкой ─────────────────────────────────────────────────
 
-def send_refusal(rows, text: str, now: Optional[datetime] = None) -> Optional[str]:
+def send_refusal(rows, text: str, now: Optional[datetime] = None, booking_summary: bool = False) -> Optional[str]:
     """
     Текст отказа модели или None (можно отправлять). Проверяет только то, что
     надёжно видно кодом: повтор вопроса, переспрос после согласия, повторное
@@ -323,7 +323,9 @@ def send_refusal(rows, text: str, now: Optional[datetime] = None) -> Optional[st
     new_questions = _questions(text)
     if not new_questions:
         return None
-    for q in new_questions:
+    # итог записи «…, записываю?» ждёт «да» клиента — его вопрос похож на прошлые («Всё верно?»), но без него
+    # клиент не подтвердит, и запись не выполнится; такой вопрос не считаем повтором
+    for q in ([] if booking_summary else new_questions):
         for old in s.agent_questions:
             if _similar(q, old):
                 return (

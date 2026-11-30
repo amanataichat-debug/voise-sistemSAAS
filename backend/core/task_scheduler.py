@@ -442,7 +442,24 @@ class TaskScheduler:
             # 0411-inbox) — владелец сам решил звонить сейчас: окно звонков агента и
             # анти-долбёж его не переносят (они ограничивают инициативу агента).
             owner_command = getattr(task, "created_by", None) == "owner"
-            if (task.channel or "call") != "telegram" and not owner_command:
+            # Клиент в закрытом этапе (успех, отказ, не звонить) — звонок, поставленный
+            # агентом раньше, не набираем (services/call_stop.py, 30.11.2026). Команда
+            # владельца (инбокс, чат, голосовой помощник) — звоним.
+            if (task.channel or "call") != "telegram" and getattr(task, "created_by", None) not in ("owner", "owner_chat"):
+                from backend.services.call_stop import stage_label_if_closed
+                closed_label = stage_label_if_closed(agent_contact, agent_config)
+                if closed_label:
+                    task.status = TaskStatus.CANCELLED
+                    task.call_result = json.dumps({"error": "closed_stage", "stage": closed_label},
+                                                  ensure_ascii=False)
+                    db.commit()
+                    logger.info(f"[TASK-SCHEDULER] 🛑 Agent task {task.id} cancelled: contact "
+                                f"{agent_contact.id} in closed stage «{closed_label}»")
+                    return
+            # Переход на второй канал после недозвона по первому (WhatsApp → О! или наоборот) —
+            # продолжение той же попытки: окно и анти-долбёж его не переносят (call_retry ставит его сам).
+            channel_switch = getattr(task, "call_route", None) in ("o_fallback", "wa_fallback")
+            if (task.channel or "call") != "telegram" and not owner_command and not channel_switch:
                 postpone_to = self._dial_gate(agent_contact, datetime.utcnow(), agent_config, db)
                 if postpone_to is None:
                     postpone_to = self._missed_today_gate(agent_contact, task, agent_config, db)
@@ -554,7 +571,7 @@ class TaskScheduler:
             )
             # Канал звонка решает код (ТЗ docs/tz_whatsapp_calls.md, 5.3): номер O! → SIP-шлюз оператора,
             # иначе — WhatsApp, если у агента подключён номер звонков WhatsApp с исходящими.
-            wa_account = self._whatsapp_route_for(agent_contact, db)
+            wa_account = self._whatsapp_route_for(agent_contact, db, getattr(task, "call_route", None))
             if wa_account is not None:
                 call_session_id, call_success = await self._agent_call_via_whatsapp(
                     task, agent_contact, wa_account, assistant_id, assistant_name, assistant_type, db
@@ -782,12 +799,12 @@ class TaskScheduler:
             }.items() if v
         }
 
-    def _whatsapp_route_for(self, agent_contact, db):
-        """Аккаунт звонков WhatsApp для этого клиента или None (номер O! / аккаунта нет / клиент не писал)."""
+    def _whatsapp_route_for(self, agent_contact, db, route=None):
+        """Аккаунт звонков WhatsApp для этого звонка или None (порядок каналов задачи — tasks.call_route)."""
         try:
             from backend.services import wa_call_service
             channel, account, _ = wa_call_service.choose_outbound_channel(db, agent_contact.agent_config_id,
-                                                                          agent_contact)
+                                                                          agent_contact, route=route)
             return account if channel == "whatsapp" else None
         except Exception as e:
             logger.warning(f"[TASK-SCHEDULER] WhatsApp call route check failed: {e}")

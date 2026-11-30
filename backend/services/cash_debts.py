@@ -476,6 +476,18 @@ def claim_day_report(db: Session, user_id, day: date) -> bool:
         return False
 
 
+def release_day_report(db: Session, user_id, day: date) -> None:
+    try:
+        db.rollback()
+        db.execute(text("UPDATE booking_pages SET cash_settings = cash_settings - 'day_report_sent' "
+                        "WHERE user_id = :u AND cash_settings ->> 'day_report_sent' = :d"),
+                   {"u": str(user_id), "d": day.isoformat()})
+        db.commit()
+    except Exception as e:
+        db.rollback()
+        logger.warning(f"[CASH] release day report {user_id}: {e}")
+
+
 def _cash_salons(db: Session) -> List[Tuple[Any, Any]]:
     """Салоны, которые работают через кассу (была смена или чек), с настройками отчёта."""
     return db.execute(text(
@@ -532,10 +544,14 @@ async def tick(db: Session, now: Optional[datetime] = None) -> int:
                 continue
             if not claim_day_report(db, uid, loc.date()):
                 continue
-            rep = day_report(db, uid, loc.date().isoformat())
-            if rep["empty"]:
-                continue
-            await DELIVER(db, user, rep)
+            try:
+                rep = day_report(db, uid, loc.date().isoformat())
+                if rep["empty"]:
+                    continue
+                await DELIVER(db, user, rep)
+            except Exception:
+                release_day_report(db, uid, loc.date())    # не теряем отчёт дня — повторим на следующем тике
+                raise
             sent += 1
         except Exception as e:
             db.rollback()
