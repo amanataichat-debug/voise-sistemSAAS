@@ -442,6 +442,20 @@ class TaskScheduler:
             # 0411-inbox) — владелец сам решил звонить сейчас: окно звонков агента и
             # анти-долбёж его не переносят (они ограничивают инициативу агента).
             owner_command = getattr(task, "created_by", None) == "owner"
+            # Клиент в закрытом этапе (успех, отказ, не звонить) — звонок, поставленный
+            # агентом раньше, не набираем (services/call_stop.py, 30.11.2026). Команда
+            # владельца (инбокс, чат, голосовой помощник) — звоним.
+            if (task.channel or "call") != "telegram" and getattr(task, "created_by", None) not in ("owner", "owner_chat"):
+                from backend.services.call_stop import stage_label_if_closed
+                closed_label = stage_label_if_closed(agent_contact, agent_config)
+                if closed_label:
+                    task.status = TaskStatus.CANCELLED
+                    task.call_result = json.dumps({"error": "closed_stage", "stage": closed_label},
+                                                  ensure_ascii=False)
+                    db.commit()
+                    logger.info(f"[TASK-SCHEDULER] 🛑 Agent task {task.id} cancelled: contact "
+                                f"{agent_contact.id} in closed stage «{closed_label}»")
+                    return
             if (task.channel or "call") != "telegram" and not owner_command:
                 postpone_to = self._dial_gate(agent_contact, datetime.utcnow(), agent_config, db)
                 if postpone_to is None:
