@@ -39,6 +39,7 @@ from backend.models.eleven_assistant import (
     ELEVEN_TTS_MODELS,
     GEMINI_LIVE_DEFAULT_VOICE,
     GEMINI_LIVE_VOICES,
+    GEMINI_LIVE_VOICE_LABELS,
     VOICE_ENGINE_IDS,
     VOICE_ENGINES,
     ElevenAssistantConfig,
@@ -284,6 +285,7 @@ def get_eleven_options():
         "live_voice_labels": live_voices.labels(),
         "default_live_voice": LIVE_DEFAULT_VOICE,
         "gemini_voices": GEMINI_LIVE_VOICES,
+        "gemini_voice_labels": GEMINI_LIVE_VOICE_LABELS,
         "default_gemini_voice": GEMINI_LIVE_DEFAULT_VOICE,
         "default_greeting": DEFAULT_ELEVEN_GREETING,
     }

@@ -288,7 +288,9 @@ async function loadVoiceEnginePrices(){
 const LIVE_VOICES = ['marin','cedar','alloy','ash','ballad','coral','echo','sage','shimmer','verse',
   'quartz','ripple','vesper','willow','stone','gleam','meridian','bossa','tempo','beacon','delta','cinder'];
 // Голоса Gemini Live — зеркало GEMINI_LIVE_VOICES (backend/models/eleven_assistant.py); в БД — в нижнем регистре
-const GEMINI_LIVE_VOICE_NAMES = ['Aoede','Kore','Leda','Zephyr','Puck','Charon','Fenrir','Orus','Callirrhoe','Sulafat'];
+const GEMINI_LIVE_VOICE_NAMES = ['Aoede','Kore','Leda','Zephyr','Puck','Charon','Fenrir','Orus','Callirrhoe','Sulafat',
+  'Autonoe','Despina','Erinome','Laomedeia','Achernar','Gacrux','Pulcherrima','Vindemiatrix',
+  'Enceladus','Iapetus','Umbriel','Algieba','Algenib','Rasalgethi','Alnilam','Schedar','Achird','Zubenelgenubi','Sadachbia','Sadaltager'];
 const LIVE_ENGINE_IDS = ['gpt_live','gemini_live'];
 // Свои голоса GPT-Live (prompt-to-voice, backend/services/live_voices.py): дописываются в LIVE_VOICES
 // из /api/eleven-assistants/options (live_voices + live_voice_labels) в loadVoiceEnginePrices.
@@ -296,7 +298,10 @@ const LIVE_VOICE_LABELS = {};
 function liveVoiceOptionsHtml(engine, cur){
   const gem = engine === 'gemini_live';
   const list = gem ? GEMINI_LIVE_VOICE_NAMES.map(v => v.toLowerCase()) : LIVE_VOICES.slice();
-  const names = gem ? GEMINI_LIVE_VOICE_NAMES.slice() : list.map(v => LIVE_VOICE_LABELS[v] || v);
+  const names = gem ? GEMINI_LIVE_VOICE_NAMES.map(v => {
+    const m = (VOICE_META.gemini || {})[v];
+    return m ? `${v} — ${m[0] === 'f' ? 'жен.' : 'муж.'}, ${m[1].toLowerCase()}` : v;
+  }) : list.map(v => LIVE_VOICE_LABELS[v] || v);
   // Сохранённый голос, которого ещё нет в списке (свой голос до загрузки options), — не теряем
   if(!gem && cur && !list.includes(cur)){ list.unshift(cur); names.unshift(LIVE_VOICE_LABELS[cur] || cur); }
   const sel = list.includes(cur) ? cur : list[0];
