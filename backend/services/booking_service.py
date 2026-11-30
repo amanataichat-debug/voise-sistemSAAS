@@ -1440,7 +1440,7 @@ def wish_miss_note(pool: List[Dict[str, Any]], wish) -> Optional[str]:
         return (f"На {want} не успеваем до конца рабочего времени" + (f": процедура идёт {_mins_words(dur)} с "
                 f"подготовкой и перерывами" if dur else "") + f", самое позднее начало — {last_time}{tail}. Скажи это "
                 "клиенту и предложи варианты из slots")
-    return f"На {want} мастера заняты — скажи это клиенту и предложи ближайшие варианты из slots"
+    return f"На {want} свободного нет: мастера заняты — скажи это клиенту и предложи ближайшие варианты из slots"
 
 
 def visit_search(db: Session, user, items: List[Dict[str, Any]], date=None, wish=None, count: int = 3,
