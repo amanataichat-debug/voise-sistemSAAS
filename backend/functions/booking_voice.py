@@ -101,19 +101,8 @@ def _visit_slots_voice(db, user, queries: List[str], arguments: Dict[str, Any], 
     res = _match_resource(db, user.id, arguments.get("master"))
     items = _resolve_items(db, user, {"services": queries}, res)
     names = {str(r.id): r.name for r in bs.resources(db, user.id, active_only=False)}
-    day = bs.parse_day(arguments.get("date")) if arguments.get("date") else bs.to_local(bs.now_utc()).date()
-    every: List[Dict[str, Any]] = []
-    for i in range(14):
-        got = bs.visit_slots(db, user, items, day + timedelta(days=i), source="call")
-        every += got
-        if [s for s in every if bs.fits_wish(s["start"], wish)][:3] and len(every) >= 3:
-            break
+    fit, wish_note = bs.visit_search(db, user, items, arguments.get("date"), wish, count=3, source="call")
     db.commit()
-    fit = [s for s in every if bs.fits_wish(s["start"], wish)][:3]
-    wish_note = None
-    if wish and not fit:
-        fit = bs.near_wish(every, wish, 3)
-        wish_note = f"На {_wish_text(wish)} весь визит не помещается — скажи это и предложи ближайшие варианты"
     services = [bs.find_service(db, user.id, it["service_id"]) for it in items]
     total = sum(float(s.price or 0) for s in services if s is not None)
     out = {"ok": True, "visit": True,
@@ -195,11 +184,10 @@ class FindBookingSlotsFunction(FunctionBase):
                                        and bs.to_local(bs.parse_start(slots[0]["start"])).date()
                                        != bs.parse_day(arguments.get("date")))):
                 # нужного времени нет (звонок e5e932f4: «а в 2:30 есть?» — агент дважды получил те же 9:30–10:30)
-                around = bs.nearest_slots(db, user, service, rid, arguments.get("date"), count=40)
-                wanted = _wish_text(wish)
+                around = bs.nearest_slots(db, user, service, rid, arguments.get("date"), count=80)
                 slots = bs.near_wish(around, wish, 3)
-                wish_note = (f"На {wanted} свободного времени нет — скажи это клиенту и предложи ближайшие варианты "
-                             "из slots" if slots else None)
+                same = [x for x in around if x.get("day") == around[0].get("day")] if around else []
+                wish_note = bs.wish_miss_note(same, wish) if slots else None
             elif wish and wish.get("exact") is not None:
                 wish_note = f"{_wish_text(wish)} свободно — можно сразу записывать"
             db.commit()

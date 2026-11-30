@@ -721,12 +721,23 @@ def parse_time_wish(text_value) -> Optional[Dict[str, Optional[int]]]:
     if not raw:
         return None
     start, end, exact = 0, 24 * 60, None
+    # «12 ночи», «в 2 ночи», «00:00», «01:30» — это ночь, а не день (звонок 91293eef: «двенадцать ночи» → 12:00)
+    night = bool(re.search(r"ноч|тунку|түнкү|полноч", raw))
 
     def _hm(h, m=0):
+        hs = str(h)
         h = int(h)
-        if h < 8:                       # «в 2:30», «в 5» — в салоне это день/вечер
+        if night:
+            if h == 12:
+                h = 0                   # «12 ночи» — полночь
+            elif 8 <= h <= 11:
+                h += 12                 # «11 ночи» — 23:00
+        elif h < 8 and not hs.startswith("0"):   # «в 2:30», «в 5» — в салоне это день/вечер; «02:00» — ночь
             h += 12
         return min(h, 23) * 60 + int(m or 0)
+
+    if re.search(r"полноч", raw) and not re.search(r"\d", raw):
+        return {"exact": 0, "start": 0, "end": 24 * 60}
 
     if re.search(r"утр|эртең менен|эртен менен", raw):
         start, end = 6 * 60, 12 * 60
@@ -734,6 +745,8 @@ def parse_time_wish(text_value) -> Optional[Dict[str, Optional[int]]]:
         start, end = 12 * 60, 17 * 60
     elif re.search(r"вечер|кечинде|кечки|кечке", raw):
         start, end = 17 * 60, 24 * 60
+    elif night and not re.search(r"\d", raw):
+        start, end = 21 * 60, 24 * 60
     m_after = re.search(r"(?<![а-яәөүң])(?:после|позже|кийин|с)\s*(\d{1,2})(?:[:.](\d{2}))?", raw)
     m_before = re.search(r"(?<![а-яәөүң])(?:до|раньше|чейин)\s*(\d{1,2})(?:[:.](\d{2}))?", raw)
     if m_after:
@@ -786,7 +799,7 @@ def nearest_slots(db: Session, user, service=None, resource_id=None, day=None, c
             if not fits_wish(s["start"], wish):
                 continue
             rid = s["resource_ids"][0]
-            item = {"start": s["start"], "label": fmt_local(parse_start(s["start"])),
+            item = {"start": s["start"], "label": fmt_local(parse_start(s["start"])), "day": d["date"],
                     "resource_id": rid, "resource": rows[rid].name if rid in rows else None,
                     # все мастера, свободные в это время: клиент выбирает, к кому (раньше видел только первого)
                     "resources": [rows[x].name for x in s["resource_ids"] if x in rows]}
@@ -1347,18 +1360,49 @@ def plan_visit(db: Session, user, items: List[Dict[str, Any]], start, *, source:
 
 def visit_slots(db: Session, user, items: List[Dict[str, Any]], day=None, *, source: str = "owner",
                 limit: int = 60) -> List[Dict[str, Any]]:
-    """Начала визита в этот день, при которых вся цепочка услуг помещается."""
+    """Начала визита в этот день, при которых вся цепочка услуг помещается.
+
+    Считается в памяти: занятость мастеров и кабинетов, графики и блоки берутся ОДНИМ набором запросов на день
+    (раньше plan_visit на каждое окно — десяток запросов, звонок 91293eef 30.11.2026: поиск 11–25 с).
+    Правила те же, что у plan_visit; при самой записи create_visit проверяет всё ещё раз под блокировкой."""
     if not items:
         return []
-    first = items[0]
-    service = find_service(db, user.id, first.get("service_id")) if first.get("service_id") else None
-    days = free_slots(db, user, service, first.get("resource_id"), day, 1, ignore_lead=(source not in ("bot", "online", "call")),
-                      online_only=source in ("bot", "online", "call"))
+    strict = source in ("bot", "online", "call")
+    cfg = settings_of(get_page(db, user))
+    masters = ensure_resources(db, user)
+    services = []
+    for it in items:
+        svc = it.get("service") or (find_service(db, user.id, it.get("service_id")) if it.get("service_id") else None)
+        if it.get("service_id") and svc is None:
+            return []
+        if strict and not service_online(svc):
+            return []
+        services.append(svc)
+    days = free_slots(db, user, services[0], items[0].get("resource_id"), day, 1,
+                      ignore_lead=not strict, online_only=strict)
+    cand_starts = days[0]["slots"] if days else []
+    if not cand_starts:
+        return []
+    d0 = parse_day(days[0]["date"])
+    w0 = datetime.combine(d0, time(0), BISHKEK).astimezone(timezone.utc) - timedelta(hours=6)
+    w1 = w0 + timedelta(days=2, hours=6)
+    busy = _busy(db, [m.id for m in masters], w0, w1, cfg["buffer_min"], user_id=user.id)
+    work = {str(m.id): _work_intervals(m, d0) + _work_intervals(m, d0 - timedelta(days=1)) for m in masters}
+    rooms_of: Dict[int, List[BookingRoom]] = {}
+    room_ids = set()
+    for i, svc in enumerate(services):
+        need = service_rooms(db, user.id, svc)
+        if svc is not None and getattr(svc, "room_ids", None) and not need:
+            return []                       # нужные кабинеты выключены — визит не поместить
+        rooms_of[i] = need
+        room_ids |= {r.id for r in need}
+    rbusy = _room_busy(db, list(room_ids), w0, w1) if room_ids else {}
+    earliest = now_utc() + timedelta(minutes=min(cfg["lead_min"], 30)) if strict else None
     out = []
-    for s in (days[0]["slots"] if days else [])[:limit * 2]:
-        try:
-            plan = plan_visit(db, user, items, s["start"], source=source)
-        except BookingError:
+    for s in cand_starts[:limit * 2]:
+        plan = _fast_plan(items, services, masters, rooms_of, busy, rbusy, work, cfg, parse_start(s["start"]),
+                          strict, earliest)
+        if plan is None:
             continue
         out.append({"time": s["time"], "start": s["start"], "end": plan[-1]["end"].isoformat(),
                     "end_time": to_local(plan[-1]["end"]).strftime("%H:%M"),
@@ -1366,6 +1410,114 @@ def visit_slots(db: Session, user, items: List[Dict[str, Any]], day=None, *, sou
         if len(out) >= limit:
             break
     return out
+
+
+def _mins_words(m: int) -> str:
+    h, mm = divmod(int(m), 60)
+    return (f"{h} ч {mm} мин" if mm else f"{h} ч") if h else f"{mm} мин"
+
+
+def wish_miss_note(pool: List[Dict[str, Any]], wish) -> Optional[str]:
+    """Почему названного клиентом времени нет: позже последнего возможного начала (визит не успевает до конца
+    смены) или просто занято. pool — окна ОДНОГО дня смены по порядку ({start, end?/end_time?/duration_min?})."""
+    if not pool or not wish:
+        return None
+    if wish.get("exact") is None:
+        return "В это время свободного нет — скажи клиенту и предложи ближайшие варианты из slots"
+    last = pool[-1]
+    base = to_local(parse_start(pool[0]["start"])).date()
+    # минуты от начала дня смены: окна после полуночи (ночная смена) идут после 23:59
+    last_start = _local_minutes(last["start"]) + 1440 * (to_local(parse_start(last["start"])).date() - base).days
+    want_rel = wish["exact"] + (1440 if wish["exact"] < 6 * 60 else 0)
+    want = f"{wish['exact'] // 60:02d}:{wish['exact'] % 60:02d}"
+    last_time = to_local(parse_start(last["start"])).strftime("%H:%M")
+    if want_rel > last_start:
+        if last.get("end"):
+            dur = int((parse_start(last["end"]) - parse_start(last["start"])).total_seconds() // 60)
+        else:
+            dur = int(last.get("duration_min") or 0)
+        tail = f" (до {last['end_time']})" if last.get("end_time") else ""
+        return (f"На {want} не успеваем до конца рабочего времени" + (f": процедура идёт {_mins_words(dur)} с "
+                f"подготовкой и перерывами" if dur else "") + f", самое позднее начало — {last_time}{tail}. Скажи это "
+                "клиенту и предложи варианты из slots")
+    return f"На {want} мастера заняты — скажи это клиенту и предложи ближайшие варианты из slots"
+
+
+def visit_search(db: Session, user, items: List[Dict[str, Any]], date=None, wish=None, count: int = 3,
+                 source: str = "bot", max_days: int = 7) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    """Окна для визита из нескольких услуг под пожелание клиента: (slots, note).
+    День назван — ищем в нём (нет ничего — следующие дни); время названо — оно или ближайшие до и после.
+    Не нашлось точного времени — note объясняет почему: позже последнего возможного начала или занято."""
+    day = parse_day(date) if date else to_local(now_utc()).date()
+    first_day: List[Dict[str, Any]] = []
+    every: List[Dict[str, Any]] = []
+    for i in range(max_days):
+        got = visit_slots(db, user, items, day + timedelta(days=i), source=source)
+        if i == 0:
+            first_day = got
+        every += got
+        if date and got:
+            break                                   # день назван и в нём есть окна — дальше не ищем
+        if not date and len([x for x in every if fits_wish(x["start"], wish)]) >= count:
+            break
+    fit = [x for x in (first_day if date and first_day else every) if fits_wish(x["start"], wish)][:count]
+    if fit or not wish:
+        return (fit or every[:count]), None
+    pool = first_day if first_day else every
+    near = near_wish(pool, wish, count)
+    note = wish_miss_note(pool, wish) if near else None
+    return near, note
+
+
+def _fast_plan(items, services, masters, rooms_of, busy, rbusy, work, cfg, start: datetime, strict: bool,
+               earliest) -> Optional[List[Dict[str, Any]]]:
+    """plan_visit без базы: то же размещение услуг подряд по предзагруженной занятости. None — не помещается."""
+    if earliest is not None and start < earliest:
+        return None
+    t = start
+    plan: List[Dict[str, Any]] = []
+    extra: Dict[str, List[Tuple[datetime, datetime]]] = {}
+    extra_rooms: Dict[str, List[Tuple[datetime, datetime]]] = {}
+    buf = cfg["buffer_min"]
+    for i, (it, svc) in enumerate(zip(items, services)):
+        prep, after = service_pads(svc)
+        cands = [r for r in masters if _resource_does(r, svc)]
+        if strict:
+            cands = [r for r in cands if bookable_online(r)]
+        if it.get("resource_id"):
+            cands = [r for r in cands if str(r.id) == str(it["resource_id"])]
+        placed = None
+        for r in cands:
+            rid = str(r.id)
+            st = t
+            if plan and str(plan[-1]["resource"].id) == rid:
+                st = t + timedelta(minutes=plan[-1]["after"] + buf)
+            dur, price = service_terms(r, svc)
+            en = st + timedelta(minutes=dur)
+            if strict and not any(a <= st - timedelta(minutes=prep) and en <= b for a, b in work.get(rid, [])):
+                continue
+            ba, bb = _block(st, en, prep, after, buf)
+            if any(ba < tb and bb > ta for ta, tb in busy.get(rid, []) + extra.get(rid, [])):
+                continue
+            room = None
+            if rooms_of.get(i):
+                merged = {str(rm.id): list(rbusy.get(str(rm.id), [])) + extra_rooms.get(str(rm.id), [])
+                          for rm in rooms_of[i]}
+                room = _free_room(rooms_of[i], merged, st, en, prep, after)
+                if room is None:
+                    continue
+            placed = {"resource": r, "service": svc, "start": st, "end": en, "prep": prep, "after": after,
+                      "room": room, "price": price, "duration_min": dur}
+            break
+        if placed is None:
+            return None
+        plan.append(placed)
+        extra.setdefault(str(placed["resource"].id), []).append(_block(placed["start"], placed["end"], prep, after, buf))
+        if placed["room"] is not None:
+            extra_rooms.setdefault(str(placed["room"].id), []).append(
+                (placed["start"] - timedelta(minutes=prep), placed["end"] + timedelta(minutes=after)))
+        t = placed["end"]
+    return plan
 
 
 def create_visit(db: Session, user, items: List[Dict[str, Any]], start, *, client_name: Optional[str] = None,
