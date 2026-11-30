@@ -301,7 +301,8 @@ YOUNG_PRESETS = ("aizhan_young", "aizhan_young_ky")
 # лучше, но «как уставшим голосом, не хватает энергии, энтузиазма, позитива». Причина — в самом описании Айжан:
 # «calm, medium-slow, never rushed», «gentle… calm and close», «relaxed» в подаче. Берём aizhan_young_ky (тот же
 # кыргызский образец первым), меняем ТОЛЬКО энергию: громкость/усилие, темп, подача, «улыбка», тембр остаётся
-# бархатным. Два уровня — выбрать на слух. Образец речи — радостный, со смехом (OpenAI строит голос по нему).
+# бархатным. Два уровня — выбрать на слух. + Интонация: у KY разброс высоты 2,25 пт против 2,9–3,0 у Айжан 1 и молодой
+# (voice_listen), а доверие и теплоту женского голоса задаёт именно мелодия, не средняя высота (docs/voice_style_research.md). Образец речи — радостный, со смехом (OpenAI строит голос по нему).
 def _energize(prompt: str, rate: str, extra: str) -> str:
     out = prompt
     for old, new in (
@@ -311,7 +312,8 @@ def _energize(prompt: str, rate: str, extra: str) -> str:
         ("Loudness: gentle, moderate vocal effort, calm and close.",
          "Loudness: moderate, lively vocal effort — present and energetic, never shouting."),
         ("Speech rate: calm, medium-slow, never rushed.", rate),
-        ("sweet without being sugary.", extra),
+        ("sweet without being sugary.", extra + " Intonation: melodic and expressive — wide, natural pitch glides on "
+         "key words, questions clearly rise, a bright lift when pleased; never flat or monotone."),
         ("relaxed, confident and caring", "enthusiastic, confident and caring"),
     ):
         assert old in out, old
@@ -330,7 +332,7 @@ _SCRIPT_JOY = (
 )
 PRESETS.update({
     "aizhan_joy": {
-        "voice_id": "voice_6b0d050b92e481918f4e7d379f49f754",  # создан 30.11.2026
+        "voice_id": "voice_6b0d057b3ec88191a531afb9f948e69d",  # создан 30.11.2026 (с интонацией)
         "title": "Айжан энергия — бархатный живой женский (кырг + рус)",
         "gender": "f",
         "prompt": _energize(_AIZHAN_YOUNG,
@@ -340,7 +342,7 @@ PRESETS.update({
         "script": _SCRIPT_JOY,
     },
     "aizhan_joy2": {
-        "voice_id": "voice_6b0d0514b1bc8191aed6d7610e40570e",  # создан 30.11.2026
+        "voice_id": "voice_6b0d05a71d1481918c678eb184fe473e",  # создан 30.11.2026 (с интонацией)
         "title": "Айжан энергия+ — звонкий весёлый женский (кырг + рус)",
         "gender": "f",
         "prompt": _energize(_AIZHAN_YOUNG,
