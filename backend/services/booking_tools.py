@@ -34,9 +34,11 @@ TOOLS = [
         "type": "function",
         "name": "find_booking_slots",
         "description": (
-            "Онлайн-запись: найти ближайшее свободное время. Вызывай, когда клиент хочет записаться или спрашивает, "
-            "есть ли время. Верни клиенту 2–3 варианта словами («завтра в 11:00 или в 15:30»), не всю сетку. "
-            "Услугу и мастера можно назвать словами — система найдёт сама."
+            "Онлайн-запись: найти свободное время. Вызывай, когда клиент хочет записаться или спрашивает, есть ли "
+            "время. Клиент назвал примерное время («в 3», «после 18», «вечером») — передай его в time: вернутся окна "
+            "в это время или ближайшие до и после него. Клиент просит показать, что свободно на день, — all_day=true: "
+            "вернётся day_list, все свободные часы дня столбиком, отправь их клиенту как есть. Иначе предложи 2–3 "
+            "варианта словами, не всю сетку. Услугу и мастера можно назвать словами — система найдёт сама."
         ),
         "parameters": {
             "type": "object",
@@ -45,7 +47,9 @@ TOOLS = [
                 "services": {"type": "array", "items": {"type": "string"},
                              "description": "Несколько услуг в один визит подряд (маникюр + педикюр) — вместо service"},
                 "master": {"type": "string", "description": "Имя мастера, если клиент просит конкретного. Пусто — любой свободный"},
-                "date": {"type": "string", "description": "С какого дня искать: YYYY-MM-DD, «сегодня» или «завтра». Пусто — с сегодня"},
+                "date": {"type": "string", "description": "С какого дня искать: YYYY-MM-DD, «сегодня», «завтра», «в субботу». Пусто — с сегодня"},
+                "time": {"type": "string", "description": "Примерное время словами клиента: «15:00», «в 3», «после 18», «вечером»"},
+                "all_day": {"type": "boolean", "description": "Показать все свободные часы дня из date (список столбиком)"},
                 "count": {"type": "integer", "description": "Сколько вариантов вернуть (по умолчанию 3)"},
             },
         },
@@ -55,8 +59,9 @@ TOOLS = [
         "name": "create_booking",
         "description": (
             "Онлайн-запись: записать клиента на время из find_booking_slots. В переписке с клиентом — В ДВА ШАГА: "
-            "первый вызов (без confirmation_id) ничего не записывает, а проверяет время и возвращает summary и "
-            "confirmation_id — отправь клиенту этот итог и спроси, записывать ли. Когда клиент ответит согласием, "
+            "первый вызов (без confirmation_id) ничего не записывает, а проверяет время и возвращает card (итог записи "
+            "целиком: услуга, день, время, длительность, цена, предоплата, адрес) и confirmation_id — отправь клиенту "
+            "card одним сообщением и спроси, записывать ли. Когда клиент ответит согласием, "
             "вызови create_booking с confirmation_id: запись выполнится (код сам проверит, что клиент сказал «да»). "
             "В чате владельца запись выполняется сразу."
         ),
@@ -194,9 +199,12 @@ def augment(tools: list, agent_config, db: Session) -> list:
 PROMPT_BLOCK = (
     "\n\n## Онлайн-запись\n"
     "Клиент хочет записаться или спрашивает про время: find_booking_slots → предложи 2–3 ближайших варианта "
-    "словами → клиент выбрал → create_booking. В переписке с клиентом запись, перенос и отмена идут в ДВА шага: "
-    "первый вызов возвращает summary и confirmation_id — отправь итог клиенту одним сообщением и спроси, всё ли "
-    "верно; после его согласия вызови тот же инструмент с confirmation_id — только тогда запись выполнится. "
+    "словами → клиент выбрал → create_booking. Клиент назвал примерное время — передай его в time (найдутся окна "
+    "в это время или ближайшие до и после). Просит показать, что свободно на день, — all_day=true и отправь "
+    "day_list столбиком. В переписке с клиентом запись, перенос и отмена идут в ДВА шага: первый вызов "
+    "возвращает card (итог записи целиком) и confirmation_id — отправь card клиенту одним сообщением как есть "
+    "и спроси «Записываю?»; после его согласия вызови тот же инструмент с confirmation_id — только тогда запись "
+    "выполнится. "
     "Не выдумывай свободные окна и цены — только из ответов инструментов. Несколько услуг за один визит — "
     "services списком. Перенос — найди новое время и reschedule_booking; отмена по просьбе клиента — "
     "cancel_booking. Напоминание клиенту придёт само. "
@@ -293,11 +301,29 @@ async def _execute(tool_name: str, args: Dict[str, Any], context: Dict[str, Any]
             if len(_service_queries(args)) > 1:
                 return _visit_slots(db, user, args, res, count, names)
             service = bs.find_service(db, user.id, None, args.get("service")) if args.get("service") else None
-            slots = bs.nearest_slots(db, user, service, res.id if res else None, args.get("date"), count=count)
+            rid = res.id if res else None
+            wish = bs.parse_time_wish(args.get("time"))
+            note = None
+            if args.get("all_day"):
+                slots, note = _day_list(db, user, service, rid, args.get("date"))
+            else:
+                slots = bs.nearest_slots(db, user, service, rid, args.get("date"), count=count, wish=wish)
+                same_day = (not slots or not args.get("date")
+                            or bs.to_local(bs.parse_start(slots[0]["start"])).date() == bs.parse_day(args.get("date")))
+                if wish and (not slots or not same_day):
+                    around = bs.nearest_slots(db, user, service, rid, args.get("date"), count=60)
+                    slots = bs.near_wish(around, wish, count)
+                    if slots:
+                        note = ("На это время свободного нет — скажи клиенту и предложи ближайшие до и после "
+                                "из slots")
             db.commit()
             out = {"ok": True, "slots": slots,
                    "service": bs.service_to_dict(service) if service else None,
                    "masters": [r.name for r in bs.resources(db, user.id) if bs.bookable_online(r)]}
+            if note:
+                out["note"] = note
+            if args.get("all_day") and slots:
+                out["day_list"] = "\n".join(x["time"] for x in slots)
             if args.get("service") and service is None:
                 out["note"] = "Такую услугу в каталоге не нашёл — уточни у клиента название (get_services — весь прайс)"
             if service is not None and not bs.service_online(service):
@@ -441,6 +467,74 @@ def _visit_slots(db: Session, user, args, res, count: int, names: Dict[str, str]
     return json.dumps(out, ensure_ascii=False)
 
 
+def _day_list(db: Session, user, service, rid, date) -> tuple:
+    """Все свободные часы одного дня: [{start, time, label, masters}] и подсказка."""
+    rows = {str(r.id): r.name for r in bs.resources(db, user.id)}
+    day = bs.parse_day(date) if date else bs.to_local(bs.now_utc()).date()
+    days = bs.free_slots(db, user, service, rid, day, days=1, online_only=True)
+    items = []
+    for d in days:
+        for x in d["slots"]:
+            items.append({"start": x["start"], "time": x["time"], "label": bs.fmt_local(bs.parse_start(x["start"])),
+                          "masters": [rows[m] for m in x["resource_ids"] if m in rows]})
+    if not items:
+        return [], "На этот день свободного времени нет — предложи ближайший другой день (вызови без all_day)"
+    return items, f"{_day_words(bs.parse_start(items[0]['start']))}: свободно {len(items)} — отправь day_list столбиком"
+
+
+_MONTHS = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября",
+           "ноября", "декабря"]
+_WEEKDAYS = ["понедельник", "вторник", "среда", "четверг", "пятница", "суббота", "воскресенье"]
+
+
+def _day_words(dt) -> str:
+    loc = bs.to_local(dt)
+    today = bs.to_local(bs.now_utc()).date()
+    extra = " (сегодня)" if loc.date() == today else " (завтра)" if loc.date() == today + timedelta(days=1) else ""
+    return f"{_WEEKDAYS[loc.weekday()].capitalize()}, {loc.day} {_MONTHS[loc.month - 1]}{extra}"
+
+
+def _card(db: Session, user, rows: List[Any], names: Dict[str, str]) -> str:
+    """Итог записи целиком — клиенту одним сообщением, строка на пункт."""
+    rows = sorted(rows, key=lambda b: b.start_at)
+    first, last = rows[0], rows[-1]
+    lines = []
+    for b in rows:
+        svc = bs.find_service(db, user.id, b.service_entry_id) if b.service_entry_id else None
+        mins = int((bs._aw(b.end_at) - bs._aw(b.start_at)).total_seconds() // 60)
+        dur = f"{mins // 60} ч {mins % 60} мин" if mins >= 60 and mins % 60 else (f"{mins // 60} ч" if mins >= 60 else f"{mins} мин")
+        lines.append(f"Услуга: {b.service_title or 'визит'} ({dur})")
+        master = names.get(str(b.resource_id)) if b.resource_id else None
+        if master and len(rows) > 1:
+            lines.append(f"Мастер: {master}")
+        same = svc is not None and b.price is not None and svc.price is not None and float(b.price) == float(svc.price)
+        price = bs.price_text(b.price, getattr(svc, "price_to", None) if same else None,
+                              getattr(svc, "currency", None) or "KGS")
+        if price and len(rows) > 1:
+            lines.append(f"Стоимость: {price}")
+    lines.append(f"Когда: {_day_words(first.start_at)}, {bs.to_local(first.start_at).strftime('%H:%M')}–"
+                 f"{bs.to_local(last.end_at).strftime('%H:%M')}")
+    if len(rows) == 1:
+        master = names.get(str(first.resource_id)) if first.resource_id else None
+        if master:
+            lines.append(f"Мастер: {master}")
+        svc = bs.find_service(db, user.id, first.service_entry_id) if first.service_entry_id else None
+        same = svc is not None and first.price is not None and svc.price is not None and float(first.price) == float(svc.price)
+        price = bs.price_text(first.price, getattr(svc, "price_to", None) if same else None,
+                              getattr(svc, "currency", None) or "KGS")
+        if price:
+            lines.append(f"Стоимость: {price}")
+    elif any(b.price for b in rows):
+        lines.append(f"Итого: {bs._num(sum(float(b.price or 0) for b in rows))} сом")
+    prepay = sum(float(b.prepay_amount or 0) for b in rows)
+    if prepay:
+        lines.append(f"Предоплата: {bs._num(prepay)} сом")
+    address = bs.settings_of(bs.get_page(db, user, create=False)).get("address") or ""
+    if address:
+        lines.append(f"Адрес: {address}")
+    return "\n".join(lines)
+
+
 def _channel(context: Dict[str, Any]) -> Optional[str]:
     return (context.get("call_direction") or "").replace("_inbound", "").replace("_outbound", "") or None
 
@@ -473,7 +567,12 @@ def _summary(db: Session, user, rows: List[Any], names: Dict[str, str]) -> Dict[
     text_ = "; ".join(lines)
     if prepay:
         text_ += f". Предоплата {bs._num(prepay)} сом"
-    return {"text": text_, "prepay": prepay or None,
+    try:
+        card = _card(db, user, rows, names)
+    except Exception as e:
+        logger.warning(f"[BOOKING-TOOLS] card failed: {e}")
+        card = text_
+    return {"text": text_, "card": card, "prepay": prepay or None,
             "bookings": [bs.booking_to_dict(b, names) for b in rows]}
 
 
@@ -494,16 +593,21 @@ def _notify_new(user, rows) -> None:
 def _done(db: Session, user, rows, names) -> str:
     summ = _summary(db, user, rows, names)
     out = {"ok": True, "booking": summ["bookings"][0], "bookings": summ["bookings"],
-           "say": "Записал: " + summ["text"]}
+           "say": "Записал: " + summ["text"], "card": summ["card"],
+           "next": "Запись создана. Подтверди клиенту одной строкой и отправь card целиком (что, когда, где)."}
     if summ["prepay"]:
         out["prepay"] = {"amount": summ["prepay"], "how": _prepay_how(db, user)}
     return json.dumps(out, ensure_ascii=False)
 
 
-def _ask(row, summary_text: str, extra: Optional[Dict[str, Any]] = None) -> str:
+def _ask(row, summary_text: str, extra: Optional[Dict[str, Any]] = None, card: Optional[str] = None) -> str:
     out = {"ok": True, "needs_confirmation": True, "confirmation_id": str(row.id), "summary": summary_text,
-           "next": ("Ещё НЕ выполнено. Отправь клиенту этот итог одним сообщением своими словами и спроси, всё ли "
-                    "верно. Когда клиент ответит согласием — вызови этот же инструмент с confirmation_id.")}
+           "next": ("Ещё НЕ выполнено. Отправь клиенту итог одним сообщением"
+                    + (" — card целиком, строка в строку, ничего не пропуская," if card else " своими словами")
+                    + " и коротко спроси «Записываю?». Когда клиент ответит согласием — вызови этот же инструмент "
+                    "с confirmation_id.")}
+    if card:
+        out["card"] = card
     out.update(extra or {})
     return json.dumps(out, ensure_ascii=False)
 
@@ -559,7 +663,7 @@ def _create(db: Session, user, args, context, names) -> str:
     row = bc.create_pending(db, user.id, contact_id, "create", payload, summ["text"])
     db.commit()
     extra = {"prepay": {"amount": summ["prepay"], "how": _prepay_how(db, user)}} if summ["prepay"] else None
-    return _ask(row, summ["text"], extra)
+    return _ask(row, summ["text"], extra, card=summ.get("card"))
 
 
 def _guard_late(db: Session, user, b, context) -> None:

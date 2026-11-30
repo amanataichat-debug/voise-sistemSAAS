@@ -110,6 +110,8 @@ class AgentConfig(Base):
     # оплата»). Пусто — цель ниши владельца (niche_presets). Идёт в промпт звонка разделом «ЦЕЛЬ ЗВОНКА»
     # (agent_voice_context.call_goal_block). Колонку добавляет app.ensure_branding_columns().
     voice_goal = Column(Text, nullable=True)
+    # Клиент молчит в переписке N минут → агент звонит (services/silence_call.py); 0/NULL — выключено
+    silence_call_minutes = Column(Integer, nullable=True)
 
     # Первая фраза голосового агента при ВХОДЯЩЕМ звонке.
     # Поддерживает переменную {name} — сервер подставит имя из карточки

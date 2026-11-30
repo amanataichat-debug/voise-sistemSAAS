@@ -454,6 +454,8 @@ function openInstructionsModal(section){
   const goalEl = document.getElementById('i-voice_goal');
   if(goalEl){
     goalEl.value = agentData.voice_goal || '';
+    const silEl = document.getElementById('i-silence_call_minutes');
+    if(silEl) silEl.value = String(agentData.silence_call_minutes || 0);
     if(agentData.voice_goal_default) goalEl.placeholder = 'По нише: ' + agentData.voice_goal_default;
   }
   document.getElementById('i-inbound_first_phrase').value = agentData.inbound_first_phrase || '';
@@ -563,6 +565,7 @@ async function saveInstructions(){
     webhook_url: document.getElementById('i-webhook_url').value.trim() || null,
     voice_additional_instructions: document.getElementById('i-voice_additional_instructions').value,
     ...(document.getElementById('i-voice_goal') ? {voice_goal: document.getElementById('i-voice_goal').value.trim()} : {}),
+    ...(document.getElementById('i-silence_call_minutes') ? {silence_call_minutes: +document.getElementById('i-silence_call_minutes').value || 0} : {}),
     inbound_first_phrase: document.getElementById('i-inbound_first_phrase').value.trim() || null,
     orchestrator_model: document.getElementById('i-orchestrator_model').value,
     ...readVoiceBody(agentData.assistant_type || 'eleven', I_VOICE_IDS),

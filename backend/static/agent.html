@@ -444,6 +444,11 @@
             <div class="form-hint">К какому результату агент ведёт каждый звонок: заказ, запись, встреча, заявка. Агент отвечает коротко, каждым ответом двигает разговор к цели и, всё собрав, подтверждает итог одной фразой. Пусто — цель по нише бизнеса.</div>
           </div>
           <div class="form-group">
+            <label class="form-label">Клиент замолчал в переписке</label>
+            <select class="form-select" id="i-silence_call_minutes"><option value="0">Не звонить</option><option value="30">Через 30 минут</option><option value="60">Через 1 час</option><option value="120">Через 2 часа</option><option value="180">Через 3 часа</option></select>
+            <div class="form-hint">Клиент писал, агент ответил, а клиент молчит — агент сам звонит: сначала в WhatsApp, не взял — на номер О!. Ответил — записывает на звонке. Не взял — вам сообщение в Telegram и в приложение. Только в часы звонков, один раз на каждое молчание.</div>
+          </div>
+          <div class="form-group">
             <label class="form-label">Инструкции для голосового агента</label>
             <textarea class="form-textarea" id="i-voice_additional_instructions" rows="5" placeholder="Например: «говори коротко, не дави», «если спросят про цену — назови диапазон», «не упоминай конкурентов»."></textarea>
             <div class="form-hint">Сценарий живого разговора: с чего начать, какой вопрос задать, что значит «оформить». Цены и факты агент берёт из базы знаний. </div>

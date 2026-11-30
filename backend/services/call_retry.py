@@ -148,6 +148,12 @@ async def ensure_retry_after_no_answer(db, agent_config, agent_contact, user, tr
         switched = _switch_channel(db, agent_config, agent_contact, user)
         if switched is not None:
             return switched  # недозвон по первому каналу — сразу второй (WhatsApp ↔ О!)
+        from backend.services import silence_call
+        _, last_task = _last_outbound(db, agent_contact.id)
+        if silence_call.is_silence_task(last_task):
+            # «клиент замолчал в переписке»: не взял ни по одному каналу — владельцу, без автоповторов
+            await silence_call.after_missed(db, agent_config, agent_contact, last_task)
+            return {"ok": False, "reason": "silence_owner_notified"}
         streak = no_answer_streak(db, agent_contact.id)
         if streak >= MAX_NO_ANSWER_STREAK:
             agent_contact.next_step_text = (f"Не дозвонились {streak} раза подряд — ждём, когда клиент "
