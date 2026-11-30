@@ -294,6 +294,13 @@ async def _tick() -> None:
             await sales_funnel.run_nurture(db)
         except Exception as e:
             logger.warning(f"[FUNNEL] run_nurture failed: {e}")
+        # Клиент замолчал в переписке → звонок в WhatsApp → не взял → владельцу (30.11.2026)
+        try:
+            from backend.services import silence_call
+            await silence_call.run(db)
+        except Exception as e:
+            logger.warning(f"[SILENCE-CALL] run failed: {e}")
+            db.rollback()
         # ИИ-управляющий салона (Voksy Beauty 1.6б): утренний/недельный отчёт, сценарии, исполнение одобренного
         try:
             from backend.services import salon_manager

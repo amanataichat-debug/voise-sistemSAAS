@@ -317,6 +317,8 @@ class AgentUpdateRequest(BaseModel):
     voice_additional_instructions: Optional[str] = None
     # Цель звонка: к какому результату голосовой агент ведёт клиента (пусто — цель ниши)
     voice_goal: Optional[str] = Field(None, max_length=600)
+    # Клиент молчит в переписке N минут → агент звонит (0 — выключено)
+    silence_call_minutes: Optional[int] = Field(None, ge=0, le=1440)
     inbound_first_phrase: Optional[str] = Field(None, max_length=500)
     working_hours_start: Optional[int] = Field(None, ge=0, le=23)
     working_hours_end: Optional[int] = Field(None, ge=1, le=24)
@@ -954,6 +956,7 @@ def _agent_to_dict(agent: AgentConfig) -> dict:
         "voice_additional_instructions": agent.voice_additional_instructions,
         "voice_goal": getattr(agent, "voice_goal", None),
         "voice_goal_default": _voice_goal_default(agent),
+        "silence_call_minutes": getattr(agent, "silence_call_minutes", None) or 0,
         "inbound_first_phrase": agent.inbound_first_phrase,
         "working_hours_start": agent.working_hours_start,
         "working_hours_end": agent.working_hours_end,
@@ -1281,7 +1284,7 @@ async def update_agent(
             docs_changed = True
 
     for field in ['name', 'additional_instructions', 'voice_additional_instructions',
-                  'inbound_first_phrase', 'voice_goal',
+                  'inbound_first_phrase', 'voice_goal', 'silence_call_minutes',
                   'working_hours_start', 'working_hours_end', 'call_window_enabled',
                   'is_active', 'default_caller_id',
                   'webhook_url',

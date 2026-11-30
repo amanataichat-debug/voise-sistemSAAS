@@ -290,7 +290,9 @@ const LIVE_VOICES = ['marin','cedar','alloy','ash','ballad','coral','echo','sage
   'pearl','halo','nuri','juni','flitz','brise','sillage','nira','harema','shida','noeul',
   'calandria','compas','hornero','luciernaga','destello'];
 // Голоса Gemini Live — зеркало GEMINI_LIVE_VOICES (backend/models/eleven_assistant.py); в БД — в нижнем регистре
-const GEMINI_LIVE_VOICE_NAMES = ['Aoede','Kore','Leda','Zephyr','Puck','Charon','Fenrir','Orus','Callirrhoe','Sulafat'];
+const GEMINI_LIVE_VOICE_NAMES = ['Aoede','Kore','Leda','Zephyr','Puck','Charon','Fenrir','Orus','Callirrhoe','Sulafat',
+  'Autonoe','Despina','Erinome','Laomedeia','Achernar','Gacrux','Pulcherrima','Vindemiatrix',
+  'Enceladus','Iapetus','Umbriel','Algieba','Algenib','Rasalgethi','Alnilam','Schedar','Achird','Zubenelgenubi','Sadachbia','Sadaltager'];
 const LIVE_ENGINE_IDS = ['gpt_live','gemini_live'];
 // Свои голоса GPT-Live (prompt-to-voice, backend/services/live_voices.py): дописываются в LIVE_VOICES
 // из /api/eleven-assistants/options (live_voices + live_voice_labels) в loadVoiceEnginePrices.
@@ -298,7 +300,10 @@ const LIVE_VOICE_LABELS = {};
 function liveVoiceOptionsHtml(engine, cur){
   const gem = engine === 'gemini_live';
   const list = gem ? GEMINI_LIVE_VOICE_NAMES.map(v => v.toLowerCase()) : LIVE_VOICES.slice();
-  const names = gem ? GEMINI_LIVE_VOICE_NAMES.slice() : list.map(v => LIVE_VOICE_LABELS[v] || v);
+  const names = gem ? GEMINI_LIVE_VOICE_NAMES.map(v => {
+    const m = (VOICE_META.gemini || {})[v];
+    return m ? `${v} — ${m[0] === 'f' ? 'жен.' : 'муж.'}, ${m[1].toLowerCase()}` : v;
+  }) : list.map(v => LIVE_VOICE_LABELS[v] || v);
   // Сохранённый голос, которого ещё нет в списке (свой голос до загрузки options), — не теряем
   if(!gem && cur && !list.includes(cur)){ list.unshift(cur); names.unshift(LIVE_VOICE_LABELS[cur] || cur); }
   const sel = list.includes(cur) ? cur : list[0];
@@ -451,6 +456,8 @@ function openInstructionsModal(section){
   const goalEl = document.getElementById('i-voice_goal');
   if(goalEl){
     goalEl.value = agentData.voice_goal || '';
+    const silEl = document.getElementById('i-silence_call_minutes');
+    if(silEl) silEl.value = String(agentData.silence_call_minutes || 0);
     if(agentData.voice_goal_default) goalEl.placeholder = 'По нише: ' + agentData.voice_goal_default;
   }
   document.getElementById('i-inbound_first_phrase').value = agentData.inbound_first_phrase || '';
@@ -560,6 +567,7 @@ async function saveInstructions(){
     webhook_url: document.getElementById('i-webhook_url').value.trim() || null,
     voice_additional_instructions: document.getElementById('i-voice_additional_instructions').value,
     ...(document.getElementById('i-voice_goal') ? {voice_goal: document.getElementById('i-voice_goal').value.trim()} : {}),
+    ...(document.getElementById('i-silence_call_minutes') ? {silence_call_minutes: +document.getElementById('i-silence_call_minutes').value || 0} : {}),
     inbound_first_phrase: document.getElementById('i-inbound_first_phrase').value.trim() || null,
     orchestrator_model: document.getElementById('i-orchestrator_model').value,
     ...readVoiceBody(agentData.assistant_type || 'eleven', I_VOICE_IDS),

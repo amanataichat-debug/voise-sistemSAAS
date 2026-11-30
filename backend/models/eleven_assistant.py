@@ -80,7 +80,26 @@ VOICE_ENGINE_ELEVEN = "eleven"
 VOICE_ENGINE_GPT_LIVE = "gpt_live"
 VOICE_ENGINE_GEMINI_LIVE = "gemini_live"
 # Голоса Gemini Live (prebuilt voices); для движка gemini_live имя голоса лежит в колонке live_voice.
-GEMINI_LIVE_VOICES = ["Aoede", "Kore", "Leda", "Zephyr", "Puck", "Charon", "Fenrir", "Orus", "Callirrhoe", "Sulafat"]
+# Все 30 готовых голосов Google: Live-модели с нативным звуком принимают любой голос TTS (документация Live API,
+# «Change voice and language»). До 30.11.2026 были открыты только первые 10. Порядок: прежние — первыми.
+GEMINI_LIVE_VOICES = ["Aoede", "Kore", "Leda", "Zephyr", "Puck", "Charon", "Fenrir", "Orus", "Callirrhoe", "Sulafat",
+                      "Autonoe", "Despina", "Erinome", "Laomedeia", "Achernar", "Gacrux", "Pulcherrima", "Vindemiatrix",
+                      "Enceladus", "Iapetus", "Umbriel", "Algieba", "Algenib", "Rasalgethi", "Alnilam", "Schedar",
+                      "Achird", "Zubenelgenubi", "Sadachbia", "Sadaltager"]
+# Пол и подача по коротким описаниям Google — подпись в выборе голоса (кабинет, Старт, голосовой помощник)
+GEMINI_LIVE_VOICE_LABELS = {
+    "Aoede": "жен., лёгкий, мягкий", "Kore": "жен., уверенный, ровный", "Leda": "жен., молодой, лёгкий",
+    "Zephyr": "жен., яркий, живой", "Callirrhoe": "жен., спокойный", "Sulafat": "жен., тёплый, приятный",
+    "Autonoe": "жен., светлый, приветливый", "Despina": "жен., плавный", "Erinome": "жен., ясный, чистый",
+    "Laomedeia": "жен., позитивный, бодрый", "Achernar": "жен., нежный, мягкий", "Gacrux": "жен., зрелый, насыщенный",
+    "Pulcherrima": "жен., выразительный", "Vindemiatrix": "жен., мягкий, деликатный",
+    "Puck": "муж., бодрый", "Charon": "муж., информативный, чёткий", "Fenrir": "муж., энергичный",
+    "Orus": "муж., деловой", "Enceladus": "муж., мягкий, с придыханием", "Iapetus": "муж., чёткий, ясный",
+    "Umbriel": "муж., спокойный", "Algieba": "муж., ровный", "Algenib": "муж., низкий, с хрипотцой",
+    "Rasalgethi": "муж., внятный", "Alnilam": "муж., твёрдый, уверенный", "Schedar": "муж., ровный, спокойный",
+    "Achird": "муж., дружелюбный, тёплый", "Zubenelgenubi": "муж., непринуждённый", "Sadachbia": "муж., живой",
+    "Sadaltager": "муж., уверенный, знающий",
+}
 GEMINI_LIVE_DEFAULT_VOICE = "Aoede"
 # Движки «речь в речь»: слушают и говорят сами, без каскада ASR → текст → TTS.
 LIVE_VOICE_ENGINES = ("gpt_live", "gemini_live")

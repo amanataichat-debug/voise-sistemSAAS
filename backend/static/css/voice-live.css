@@ -76,7 +76,7 @@ body.vv-open { overflow: hidden; }
 .vv-menu[hidden] { display: none; }
 .vv-menu h4 { margin: 4px 4px 8px; font-size: 11.5px; font-weight: 650; color: var(--vv-text-3); text-transform: uppercase; letter-spacing: .07em; }
 .vv-menu h4 + .vv-seg, .vv-menu h4 + .vv-voices { margin-bottom: 12px; }
-.vv-voices { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.vv-voices { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; max-height: 300px; overflow-y: auto; overscroll-behavior: contain; }
 .vv-voice, .vv-seg button { padding: 8px 10px; border-radius: 11px; border: 1px solid transparent; background: var(--vv-glass);
   color: var(--vv-text); text-align: left; cursor: pointer; font: inherit; font-size: 13px; -webkit-tap-highlight-color: transparent; }
 .vv-voice small { display: block; color: var(--vv-text-3); font-size: 11px; margin-top: 1px; }

@@ -2967,6 +2967,14 @@ AGENT_CHAT_TOOLS = [
             "type": "object",
             "properties": {
                 "agent_contact_id": {"type": "string", "description": "UUID контакта агента"},
+                "channel_order": {
+                    "type": "string", "enum": ["whatsapp_first", "o_first"],
+                    "description": (
+                        "Порядок каналов звонка. whatsapp_first (по умолчанию) — сначала звонок в WhatsApp, "
+                        "не взял — сразу обычный звонок на номер О!. o_first — сначала номер О!, потом WhatsApp "
+                        "(обзвон своей базы). Используй, только если инструкция владельца или он сам просит иначе."
+                    ),
+                },
                 "scheduled_at": {
                     "type": "string",
                     "description": (
@@ -3235,6 +3243,14 @@ AGENT_CHAT_TOOLS = [
         "parameters": {
             "type": "object",
             "properties": {
+                "channel_order": {
+                    "type": "string", "enum": ["whatsapp_first", "o_first"],
+                    "description": (
+                        "Порядок каналов звонка. whatsapp_first — сначала звонок в WhatsApp, "
+                        "не взял — сразу обычный звонок на номер О!. o_first (по умолчанию для обзвона) — сначала номер О!, потом WhatsApp "
+                        "(обзвон своей базы). Используй, только если инструкция владельца или он сам просит иначе."
+                    ),
+                },
                 "agent_contact_ids": {
                     "type": "array",
                     "items": {"type": "string"},
@@ -3262,6 +3278,14 @@ AGENT_CHAT_TOOLS = [
             "properties": {
                 "agent_contact_id": {"type": "string", "description": "UUID контакта агента"},
                 "title": {"type": "string", "description": "Название задачи (опционально)"},
+                "channel_order": {
+                    "type": "string", "enum": ["whatsapp_first", "o_first"],
+                    "description": (
+                        "Порядок каналов звонка. whatsapp_first (по умолчанию) — сначала звонок в WhatsApp, "
+                        "не взял — сразу обычный звонок на номер О!. o_first — сначала номер О!, потом WhatsApp "
+                        "(обзвон своей базы). Используй, только если инструкция владельца или он сам просит иначе."
+                    ),
+                },
             },
             "required": ["agent_contact_id"],
         },
@@ -3439,6 +3463,14 @@ AGENT_POSTCALL_TOOLS = [
             "type": "object",
             "properties": {
                 "agent_contact_id": {"type": "string", "description": "UUID контакта агента"},
+                "channel_order": {
+                    "type": "string", "enum": ["whatsapp_first", "o_first"],
+                    "description": (
+                        "Порядок каналов звонка. whatsapp_first (по умолчанию) — сначала звонок в WhatsApp, "
+                        "не взял — сразу обычный звонок на номер О!. o_first — сначала номер О!, потом WhatsApp "
+                        "(обзвон своей базы). Используй, только если инструкция владельца или он сам просит иначе."
+                    ),
+                },
                 "scheduled_at": {
                     "type": "string",
                     "description": (
@@ -3646,6 +3678,7 @@ async def fn_create_agent_task(args: dict, user_id: str, agent_config_id: str, d
         scheduled_time=scheduled_at,
         title=args.get("title") or ("Сообщение в Telegram" if is_telegram else "Звонок агента"),
         description=args.get("notes", ""),
+        call_route=call_route_from_args(args, default="wa_first") if not is_telegram else None,
         **assistant_task_kwargs(agent_config),
     )
     db.add(task)
@@ -4661,6 +4694,19 @@ async def fn_bulk_schedule_calls(args: dict, user_id: str, agent_config_id: str,
     agent_config = db.query(AgentConfig).filter(AgentConfig.id == agent_config_id).first()
     task_kwargs = assistant_task_kwargs(agent_config)
 
+    # Клиенты в «Успехе», «Отказе», «Не звонить» (и своих закрытых этапах) в общий обзвон
+    # не попадают (call_stop, 30.11.2026). Звонок им — только по этапу, названному прямо.
+    skipped_closed = []
+    if ids:
+        from backend.services.call_stop import closed_stages
+        closed = closed_stages(agent_config)
+        skipped_closed = [{"agent_contact_id": str(c.id), "contact_name": c.name or c.phone,
+                           "stage": closed[c.status]} for c in contacts if c.status in closed]
+        contacts = [c for c in contacts if c.status not in closed]
+        if not contacts:
+            return {"ok": False, "error": "all_contacts_in_closed_stages", "skipped_closed": skipped_closed,
+                    "hint": "Все эти клиенты в закрытых этапах (успех, отказ, не звонить) — им не звоним."}
+
     scheduled = []
     for i, contact in enumerate(contacts):
         slot = start_dt + timedelta(minutes=interval * i)
@@ -4688,6 +4734,7 @@ async def fn_bulk_schedule_calls(args: dict, user_id: str, agent_config_id: str,
             scheduled_time=slot,
             title=title,
             description=args.get("notes", ""),
+            call_route=call_route_from_args(args, default="o_first"),
             **task_kwargs,
         )
         db.add(task)
@@ -4701,7 +4748,11 @@ async def fn_bulk_schedule_calls(args: dict, user_id: str, agent_config_id: str,
 
     db.commit()
     logger.info(f"[AGENT-TOOLS] Bulk scheduled {len(scheduled)} calls for user {user_id}")
-    return {"ok": True, "scheduled_count": len(scheduled), "tasks": scheduled}
+    out = {"ok": True, "scheduled_count": len(scheduled), "tasks": scheduled}
+    if skipped_closed:
+        out["skipped_closed"] = skipped_closed
+        out["note"] = f"Не звоним {len(skipped_closed)} клиентам в закрытых этапах (успех, отказ, не звонить)."
+    return out
 
 
 # Защиты звонков (ветка 1810-anri-sales-logic): O! + окно 09–20 Бишкек + лимит
@@ -4750,6 +4801,12 @@ def call_window_text(window: Optional[tuple]) -> str:
 def _bishkek_now() -> datetime:
     from backend.core.timezone_utils import now_bishkek
     return now_bishkek()
+
+
+def call_route_from_args(args: dict, default: str = "wa_first") -> str:
+    """Порядок каналов звонка задачи (tasks.call_route): wa_first — WhatsApp, потом О!; o_first — наоборот."""
+    order = str((args or {}).get("channel_order") or "").strip().lower()
+    return {"whatsapp_first": "wa_first", "o_first": "o_first"}.get(order, default)
 
 
 def _check_call_guards(contact: AgentContact, scheduled_utc: datetime, *, allow_shift: bool = True,
@@ -5136,6 +5193,7 @@ async def fn_trigger_immediate_call(args: dict, user_id: str, agent_config_id: s
         scheduled_time=datetime.now(timezone.utc),
         title=args.get("title") or "Немедленный звонок",
         description="",
+        call_route=call_route_from_args(args, default="wa_first"),
         **assistant_task_kwargs(agent_config),
     )
     db.add(task)
@@ -5779,6 +5837,14 @@ async def execute_tool(tool_name: str, tool_args: dict, context: dict, db: Sessi
             logger.info(f"[AGENT-TOOLS] {tool_name} blocked by chat conscience: {chat_refusal[:120]}")
             return json.dumps({"ok": False, "error": chat_refusal}, ensure_ascii=False)
 
+    # Звонков нет клиентам в закрытых этапах (успех, отказ, не звонить), кроме команды
+    # владельца (services/call_stop.py, 30.11.2026)
+    from backend.services import call_stop
+    stop_refusal = call_stop.tool_refusal(tool_name, tool_args, context, db)
+    if stop_refusal:
+        logger.info(f"[AGENT-TOOLS] {tool_name} blocked: contact in a closed stage")
+        return json.dumps({"ok": False, "error": stop_refusal}, ensure_ascii=False)
+
     # Созвон менеджеру вместо своего звонка (ветка 1111-chat-live): клиент в переписке
     # «давайте созвонимся», агент может позвонить сам — передача владельцу не нужна.
     if context.get("surface") == "postcall" and tool_name == "notify_owner_handoff":
@@ -5990,6 +6056,14 @@ async def execute_tool(tool_name: str, tool_args: dict, context: dict, db: Sessi
             result = await fn_execute_connector(tool_name, tool_args, agent_config_id, db)
         else:
             result = {"ok": False, "error": f"Unknown tool: {tool_name}"}
+
+        # Звонок по команде владельца (чат, голосовой помощник) — помечаем задачу, чтобы
+        # планировщик не отменил её у клиента в закрытом этапе (call_stop).
+        if (tool_name in call_stop.CALL_TOOLS and isinstance(result, dict) and result.get("ok")
+                and context.get("surface") not in call_stop.AGENT_SURFACES):
+            call_stop.mark_owner_task(db, result)
+            for t in result.get("tasks") or []:
+                call_stop.mark_owner_task(db, t)
 
         return json.dumps(result, ensure_ascii=False, default=str)
 

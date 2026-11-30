@@ -2314,6 +2314,11 @@ def ensure_inbox_schema():
                     conn.execute(text("SET LOCAL lock_timeout = '15s'"))
                     conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS created_by VARCHAR(16)"))
                 logger.info("✅ ensure_inbox_schema: tasks.created_by added")
+            if "call_route" not in cols:
+                with engine.begin() as conn:
+                    conn.execute(text("SET LOCAL lock_timeout = '15s'"))
+                    conn.execute(text("ALTER TABLE tasks ADD COLUMN IF NOT EXISTS call_route VARCHAR(16)"))
+                logger.info("✅ ensure_inbox_schema: tasks.call_route added")
         if not {"users", "agent_contacts"} <= existing:
             return  # пустая база: таблицы создаст общий create_all
         ModelsBase.metadata.create_all(
@@ -2537,6 +2542,8 @@ def ensure_branding_columns():
         # Цель звонка (27.11.2026, звонок f9b4a269): к какому результату голосовой агент ведёт клиента;
         # пусто — цель ниши владельца (agent_voice_context.call_goal_block)
         "ADD COLUMN IF NOT EXISTS voice_goal TEXT",
+        # Клиент замолчал в переписке N минут → звонок (services/silence_call.py, 30.11.2026); 0/NULL — выкл.
+        "ADD COLUMN IF NOT EXISTS silence_call_minutes INTEGER",
     ]
     try:
         inspector = inspect(engine)

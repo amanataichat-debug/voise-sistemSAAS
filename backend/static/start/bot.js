@@ -270,7 +270,7 @@
       var values = list.map(function (v) { return gem ? String(v).toLowerCase() : v; });
       var cur = values.indexOf(prev) !== -1 ? prev : def;
       S.$('#v-live').innerHTML = list.map(function (v, i) {
-        var label = gem ? v : ((voiceOpts.live_voice_labels || {})[v] || v);
+        var label = gem ? (((voiceOpts.gemini_voice_labels || {})[v]) ? v + ' — ' + voiceOpts.gemini_voice_labels[v] : v) : ((voiceOpts.live_voice_labels || {})[v] || v);
         return '<option value="' + esc(values[i]) + '"' + (values[i] === cur ? ' selected' : '') + '>' + esc(label) + '</option>';
       }).join('');
       S.$('#v-live-label').textContent = gem ? 'Голос Voksy Live Go' : 'Голос Voksy Live';
@@ -371,6 +371,11 @@
       '<div class="hint">К какому результату бот ведёт каждый звонок: заказ, запись, встреча, заявка. Бот отвечает коротко и каждым ответом двигает разговор к этой цели, а всё собрав — подтверждает итог одной фразой. Пусто — цель по вашей нише' + (A.voice_goal_default ? '' : ' (выберите нишу в «Настройки → Мой бизнес»)') + '.</div></div>' +
       '<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px"><button class="btn btn-primary" id="i-save-goal" type="button">Сохранить цель</button></div>' +
 
+      '<div class="st-sub-h" style="margin-top:26px">Клиент замолчал в переписке</div>' +
+      '<div class="field"><select class="select-native" id="i-silence">' + '<option value="0"' + (+(A.silence_call_minutes || 0) === 0 ? ' selected' : '') + '>Не звонить</option>' +'<option value="30"' + (+(A.silence_call_minutes || 0) === 30 ? ' selected' : '') + '>Через 30 минут</option>' +'<option value="60"' + (+(A.silence_call_minutes || 0) === 60 ? ' selected' : '') + '>Через 1 час</option>' +'<option value="120"' + (+(A.silence_call_minutes || 0) === 120 ? ' selected' : '') + '>Через 2 часа</option>' +'<option value="180"' + (+(A.silence_call_minutes || 0) === 180 ? ' selected' : '') + '>Через 3 часа</option>' + '</select>' +
+      '<div class="hint">Клиент писал, бот ответил, а клиент молчит — бот сам звонит ему: сначала в WhatsApp, не взял — на номер О!. Ответил — бот записывает на этом же звонке. Не взял — вам приходит сообщение в Telegram и в приложение. Звонки — только в часы звонков, один раз на каждое молчание.</div></div>' +
+      '<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px"><button class="btn btn-primary" id="i-save-silence" type="button">Сохранить</button></div>' +
+
       '<div class="st-sub-h" style="margin-top:26px">Инструкция для звонков</div>' +
       '<div class="field"><textarea class="textarea" id="i-vadd" rows="6" placeholder="Стиль общения по телефону, манера, что говорить и чего не говорить">' + esc(A.voice_additional_instructions || '') + '</textarea>' +
       '<div class="hint">Как бот звучит и ведёт себя в телефонном разговоре: темп, тон, что уточнять, как заканчивать звонок. Знания из базы бот берёт сам.</div></div>' +
@@ -429,6 +434,9 @@
     S.$('#i-save-chat').addEventListener('click', function () {
       if (!filled(S.$('#i-add').value)) return;
       saveBody({ additional_instructions: S.$('#i-add').value }, this, 'Инструкция для переписки сохранена');
+    });
+    S.$('#i-save-silence').addEventListener('click', function () {
+      saveBody({ silence_call_minutes: +S.$('#i-silence').value || 0 }, this, 'Сохранено');
     });
     S.$('#i-save-goal').addEventListener('click', function () {
       saveBody({ voice_goal: S.$('#i-goal').value.trim() }, this, 'Цель звонка сохранена');

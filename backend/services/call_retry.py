@@ -65,6 +65,72 @@ def _retry_time(agent_config, streak: int, now_utc: datetime) -> datetime:
     return local.astimezone(timezone.utc)
 
 
+CHANNEL_SWITCH_DELAY = timedelta(minutes=2)
+CHANNEL_SWITCH_FRESH = timedelta(minutes=40)
+
+
+def _last_outbound(db, contact_id):
+    """Последний исходящий звонок клиента: (SipCall, Task) или (None, None)."""
+    from backend.models.sip_gateway import SipCall
+    from backend.models.task import Task
+    row = (db.query(SipCall, Task).join(Task, Task.id == SipCall.task_id)
+           .filter(Task.agent_contact_id == contact_id, SipCall.direction == "outbound")
+           .order_by(SipCall.created_at.desc()).first())
+    return row if row else (None, None)
+
+
+def _switch_channel(db, agent_config, agent_contact, user) -> Optional[dict]:
+    """
+    Недозвон по первому каналу → сразу звонок по второму (решение владельца 30.11.2026):
+      новые клиенты (wa_first): WhatsApp не взял → обычный звонок на номер О!, если он О!;
+      обзвон базы (o_first): О! не взял → звонок в WhatsApp, если клиент писал или звонил агенту.
+    Тот же заход: окно и анти-долбёж не переносят (планировщик пропускает *_fallback). Задача ставится
+    напрямую, без проверки «недозвон сегодня» — это продолжение той же попытки, а не новый звонок.
+    """
+    from backend.models.sip_gateway import is_o_number, normalize_sip_number
+    from backend.models.task import Task, TaskStatus
+    from backend.services import wa_call_service
+    from backend.services.agent_contact_phones import dial_number
+    from backend.services.agent_tools import assistant_task_kwargs
+    call, task = _last_outbound(db, agent_contact.id)
+    if call is None or call.answered_at is not None:
+        return None
+    created = call.created_at
+    if created is not None and created.tzinfo is None:
+        created = created.replace(tzinfo=timezone.utc)
+    if created is None or datetime.now(timezone.utc) - created > CHANNEL_SWITCH_FRESH:
+        return None
+    route = (getattr(task, "call_route", None) or "wa_first").lower()
+    was_whatsapp = (call.call_metadata or {}).get("channel") == "whatsapp"
+    new_route = None
+    if route == "wa_first" and was_whatsapp:
+        if is_o_number(normalize_sip_number(dial_number(agent_contact) or "")):
+            from backend.services.sip_gateway_service import SipGatewayService
+            if SipGatewayService.outbound_number_for_user(db, user.id, None):
+                new_route, label = "o_fallback", "номер О!"
+    elif route == "o_first" and not was_whatsapp:
+        channel, _, _ = wa_call_service.choose_outbound_channel(db, agent_contact.agent_config_id,
+                                                               agent_contact, route="wa_fallback")
+        if channel == "whatsapp":
+            new_route, label = "wa_fallback", "WhatsApp"
+    if new_route is None:
+        return None
+    when = datetime.now(timezone.utc) + CHANNEL_SWITCH_DELAY
+    fallback = Task(
+        is_agent_task=True, agent_contact_id=agent_contact.id, user_id=user.id, contact_id=None,
+        status=TaskStatus.SCHEDULED, scheduled_time=when,
+        title=f"Звонок на {label}: по первому каналу не взяли",
+        description=(task.description if task is not None else "") or "",
+        call_route=new_route, created_by=getattr(task, "created_by", None),
+        **assistant_task_kwargs(agent_config),
+    )
+    db.add(fallback)
+    db.commit()
+    logger.info(f"[CALL-RETRY] contact {agent_contact.id}: не взяли ({'WhatsApp' if was_whatsapp else 'О!'}) — "
+                f"сразу звонок через {label}, задача {fallback.id}")
+    return {"ok": True, "task_id": str(fallback.id), "channel_switch": new_route}
+
+
 async def ensure_retry_after_no_answer(db, agent_config, agent_contact, user, transcript: str = "",
                                        now_utc: Optional[datetime] = None) -> Optional[dict]:
     """Вызывается после разбора исходящего звонка без ответа. Возвращает результат постановки или None."""
@@ -79,6 +145,15 @@ async def ensure_retry_after_no_answer(db, agent_config, agent_contact, user, tr
             return None
         if _has_scheduled_call(db, agent_contact.id):
             return None  # модель уже поставила звонок (или клиент назвал время)
+        switched = _switch_channel(db, agent_config, agent_contact, user)
+        if switched is not None:
+            return switched  # недозвон по первому каналу — сразу второй (WhatsApp ↔ О!)
+        from backend.services import silence_call
+        _, last_task = _last_outbound(db, agent_contact.id)
+        if silence_call.is_silence_task(last_task):
+            # «клиент замолчал в переписке»: не взял ни по одному каналу — владельцу, без автоповторов
+            await silence_call.after_missed(db, agent_config, agent_contact, last_task)
+            return {"ok": False, "reason": "silence_owner_notified"}
         streak = no_answer_streak(db, agent_contact.id)
         if streak >= MAX_NO_ANSWER_STREAK:
             agent_contact.next_step_text = (f"Не дозвонились {streak} раза подряд — ждём, когда клиент "

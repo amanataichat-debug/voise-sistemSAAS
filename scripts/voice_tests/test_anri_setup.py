@@ -57,11 +57,12 @@ check("на сайте: «платите только за подписку и �
 allowed = sas.allowed_amounts(kn)
 check("в самих фактах нет устаревших цен", all(not sas.stale_amounts(f"{e['title']} {e['body']}", allowed) for e in entries),
       [e["title"] for e in entries if sas.stale_amounts(e["body"], allowed)])
-check("звонок af6e4d6a: «Тариф Profi — 5 990 сом» находится как устаревшая цена",
-      sas.stale_amounts("Тариф Profi\nПрофи\nЦена -5 990 сом в месяц", allowed) == [5990])
+check("прежняя цена Profi 12 500 (до 30.11.2026) находится как устаревшая",
+      sas.stale_amounts("Тариф Profi\nПрофи\nЦена -12 500 сом в месяц", allowed) == [12500])
+check("прежняя цена Старта 7 500 — устаревшая", sas.stale_amounts("Старт — 7 500 сом в месяц", allowed) == [7500])
 check("Profi 15 000 (до 07.11.2026) — устаревшая", sas.stale_amounts("Profi — 15 000 сом в месяц", allowed) == [15000])
 check("кредиты, годы, текущие цены и текст без тарифа — не устаревшие цены",
-      sas.stale_amounts("Старт 7 500 сом, 10 000 кредитов, с 2026 года", allowed) == []
+      sas.stale_amounts("Старт 4 000 сом, 10 000 кредитов, с 2026 года", allowed) == []
       and sas.stale_amounts("Доставка 5000 сом по Бишкеку", allowed) == [])
 _voice_doc = open(sas.VOICE_DOC, encoding="utf-8").read()
 _b1 = sas.extract_block1(_voice_doc)
@@ -113,9 +114,9 @@ else:
                      doc_what_we_offer="Тариф Profi — 15 000 сом в месяц")
     db.add(ag); db.flush()
     stale = E(user_id=owner.id, agent_config_id=ag.id, kind="section", title="Тариф Profi",
-              body="Profi\nДля активных продаж\n\n Цена -5 990 сом в месяц", in_prompt=True, is_active=True)
+              body="Profi\nДля активных продаж\n\n Цена -12 500 сом в месяц", in_prompt=True, is_active=True)
     same_q = E(user_id=owner.id, agent_config_id=ag.id, kind="qa", title="Сколько стоит? Какие у вас тарифы?",
-               body="Старт 7 500, Profi 5 990", in_prompt=True, is_active=True)
+               body="Старт 7 500, Profi 12 500", in_prompt=True, is_active=True)
     keep = E(user_id=owner.id, agent_config_id=ag.id, kind="qa", title="Где вы находитесь?", body="Бишкек, офис в центре.",
              in_prompt=True, is_active=True)
     db.add_all([stale, same_q, keep]); db.commit()
@@ -132,7 +133,7 @@ else:
     db = SessionLocal()
     n_qa = db.query(E).filter(E.agent_config_id == ag_id, E.kind == "qa").count()
     check("просмотр: ничего не записал, показал устаревшие цены в базе и в поле агента",
-          code == 0 and n_qa == 2 and "5990" in out and "doc_what_we_offer" in out and "добавить" in out, out[-600:])
+          code == 0 and n_qa == 2 and "12500" in out and "doc_what_we_offer" in out and "добавить" in out, out[-600:])
     db.close()
 
     code, out = run("--apply", "--disable-stale", "--prompts")
@@ -142,7 +143,7 @@ else:
     check("--apply: все факты загружены, запись владельца с тем же вопросом обновлена без дубля",
           code == 0 and len(tagged) == len(entries) and len(rows) == len(entries) + 1
           and db.get(E, same_id).body == entries[0]["body"], (len(rows), len(tagged)))
-    check("--disable-stale: «Profi 5 990» выключена, чужая запись без цен — нет, исправленная фактом — включена",
+    check("--disable-stale: «Profi 12 500» выключена, чужая запись без цен — нет, исправленная фактом — включена",
           db.get(E, stale_id).is_active is False and db.get(E, keep_id).is_active is True
           and db.get(E, same_id).is_active is True)
     check("факты помечены на векторизацию и стоят первыми в промпте",
@@ -157,9 +158,9 @@ else:
     check("--prompts: прежние тексты сохранены в копию", _bk_data.get("additional_instructions") == "Старый промпт оркестратора",
           _bk)
     prompt, stats = avc.build_call_system_prompt(db, c2, a2, call_context="Исходящий звонок Марату", max_chars=24000)
-    check("промпт звонка: начинается с фактов «наизусть», в нём минуты и «разовой платы нет», без 5 990",
+    check("промпт звонка: начинается с фактов «наизусть», в нём минуты и «разовой платы нет», без 12 500",
           prompt.startswith(f"# {avc.KNOWLEDGE_HEADING}") and "5,47" in prompt and "Разовой платы за подключение нет" in prompt
-          and "5 990" not in prompt and prompt.index(avc.KNOWLEDGE_HEADING) < prompt.index("Ты — Анри"), stats)
+          and "12 500" not in prompt and prompt.index(avc.KNOWLEDGE_HEADING) < prompt.index("Ты — Анри"), stats)
     _missing = [e["title"] for e in entries if e["title"] not in prompt]
     check("промпт звонка: ВСЕ факты пакета в разделе «наизусть», ни один не ушёл в поиск (пауза)",
           not _missing, _missing[:3])

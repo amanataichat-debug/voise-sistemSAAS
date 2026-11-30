@@ -16,7 +16,7 @@ Payment API endpoints for WellcomeAI application.
   Источник истины — SUBSCRIPTION_PLANS_CONFIG ниже (цены в сомах). При старте
   приложения app.ensure_plan_prices() записывает эти цены в subscription_plans,
   поэтому смена цены = правка base_price здесь и деплой.
-  Цены с 27.10.2026: AI Voice 1 990, Старт 7 500 (агент отвечает на обращения), Profi 12 500 (автономный агент, с 07.11.2026; было 15 000).
+  Цены с 30.11.2026: AI Voice 1 990, Старт 4 000 (агент отвечает на обращения; было 7 500), Profi 5 990 (автономный агент; было 12 500, до 07.11.2026 — 15 000).
   Пакеты кредитов: UPDATE credit_packages SET price_rub = <сом> WHERE code = '<код>';
 
 СРОКИ ОПЛАТЫ:
@@ -85,7 +85,7 @@ SUBSCRIPTION_PLANS_CONFIG = {
     },
     "start": {
         "name": "Тариф Старт",
-        "base_price": 7500.0,   # сом/мес
+        "base_price": 4000.0,   # сом/мес (с 30.11.2026; было 7 500)
         "max_assistants": 5,
         "description": "Агент отвечает клиентам в мессенджерах и на звонки, CRM и аналитика",
         "features": [
@@ -103,7 +103,7 @@ SUBSCRIPTION_PLANS_CONFIG = {
     },
     "profi": {
         "name": "Profi",
-        "base_price": 12500.0,   # сом/мес
+        "base_price": 5990.0,   # сом/мес (с 30.11.2026; было 12 500)
         "max_assistants": 10,
         "description": "Автономный агент: переписка, звонки, CRM и воронка",
         "features": [

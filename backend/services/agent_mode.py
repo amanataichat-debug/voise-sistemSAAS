@@ -189,7 +189,7 @@ def check_tool(user, tool_name: str, tool_args: dict, context: dict, db: Session
     if tool_name in INITIATIVE_TOOLS:
         return REFUSAL_INITIATIVE
     surface = context.get("surface") or "owner_chat"
-    if surface == "owner_chat" and not _owner_chat_allowed(tool_name):
+    if surface in ("owner_chat", "public") and not _owner_chat_allowed(tool_name):
         return REFUSAL_OWNER_CHAT
     if tool_name in SEND_TOOLS:
         args = tool_args or {}

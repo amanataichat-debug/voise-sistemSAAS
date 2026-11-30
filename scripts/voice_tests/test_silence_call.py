@@ -1,0 +1,193 @@
+"""Клиент замолчал в переписке → звонок → владельцу; итог записи целиком; время «рядом» и весь день (30.11.2026).
+
+Нужен PostgreSQL: SILENCE_TEST_DATABASE_URL. Без него — SKIP.
+"""
+import asyncio
+import json
+import os
+import sys
+from datetime import date, datetime, time, timedelta, timezone
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, ROOT)
+PG = os.environ.get("SILENCE_TEST_DATABASE_URL")
+if not PG:
+    print("SKIP: SILENCE_TEST_DATABASE_URL не задан")
+    print("ПРОВАЛОВ: 0")
+    sys.exit(0)
+os.environ.update(HOST_URL="https://t.voksyai.online", DATABASE_URL=PG, PRODUCTION="true", OPENAI_API_KEY="k",
+                  JWT_SECRET_KEY="silence-test-secret-0123456789abcdef")
+import logging  # noqa: E402
+logging.disable(logging.CRITICAL)
+import warnings  # noqa: E402
+warnings.filterwarnings("ignore")
+
+import backend.core.config  # noqa: E402,F401
+from sqlalchemy import text  # noqa: E402
+from backend.db.session import engine, SessionLocal  # noqa: E402
+from backend.models.base import Base  # noqa: E402
+import backend.models  # noqa: E402,F401
+from backend.models.user import User  # noqa: E402
+from backend.models.subscription import SubscriptionPlan  # noqa: E402
+from backend.models.agent_config import AgentConfig  # noqa: E402
+from backend.models.agent_contact import AgentContact  # noqa: E402
+from backend.models.agent_knowledge import AgentKnowledgeEntry  # noqa: E402
+from backend.models.agent_whatsapp import AgentWhatsAppMessage  # noqa: E402
+from backend.models.task import Task, TaskStatus  # noqa: E402
+from backend.services import booking_service as bs  # noqa: E402
+
+failures = 0
+
+
+def check(name, cond, extra=""):
+    global failures
+    print(("PASS " if cond else "FAIL ") + name + (f"  [{extra}]" if extra else ""))
+    failures += 0 if cond else 1
+
+
+with engine.begin() as conn:
+    conn.execute(text("DROP SCHEMA public CASCADE; CREATE SCHEMA public;"))
+Base.metadata.create_all(engine)
+import app as app_module  # noqa: E402
+app_module.ensure_booking_tables()
+app_module.ensure_branding_columns()
+db = SessionLocal()
+B = bs.BISHKEK
+
+plan = SubscriptionPlan(code="profi", name="Profi", price=5990, max_assistants=3, description="p", is_active=True)
+db.add(plan)
+db.flush()
+u = User(email="spa@kg.kg", password_hash="x", email_verified=True, first_name="Тай", company_name="Тай Сабай",
+         subscription_plan_id=plan.id, subscription_end_date=datetime.now(timezone.utc) + timedelta(days=20),
+         business_niche="massage_spa", business_profile={"modules": {"booking": True}})
+db.add(u)
+db.flush()
+agent = AgentConfig(user_id=u.id, name="Дария", silence_call_minutes=60, call_window_enabled=False)
+db.add(agent)
+db.flush()
+svc = AgentKnowledgeEntry(user_id=u.id, agent_config_id=agent.id, kind="product", title="Тайский массаж", body="",
+                          price=2500, duration_min=60)
+db.add(svc)
+db.commit()
+
+# ── запись: время рядом с желаемым, весь день, итог целиком ──
+from backend.services import booking_tools  # noqa: E402
+page = bs.get_page(db, u)
+page.settings = dict(page.settings or {}, address="Чуйкова 132в")
+master = bs.ensure_resources(db, u)[0]
+master.schedule = {d: [["10:00", "22:00"]] for d in bs.DAYS}
+db.commit()
+day = (datetime.now(B) + timedelta(days=2)).date()
+for hm in ("14:00", "15:00", "16:00"):      # 14–17 занято
+    bs.create_booking(db, u, start=datetime.combine(day, time.fromisoformat(hm), B).isoformat(),
+                      resource_id=master.id, client_name="Занято", source="owner")
+db.commit()
+client = AgentContact(user_id=u.id, agent_config_id=agent.id, name="Айгерим", phone="+996558105606", status="new")
+db.add(client)
+db.commit()
+ctx = {"surface": "postcall", "current_contact_id": str(client.id), "user": u, "user_id": str(u.id),
+       "agent_config_id": str(agent.id), "call_direction": "whatsapp_inbound"}
+
+
+def tool(name, args):
+    return json.loads(asyncio.run(booking_tools.execute(name, args, ctx, db)))
+
+
+out = tool("find_booking_slots", {"service": "тайский", "date": day.isoformat(), "time": "в 3"})
+times = [bs.to_local(bs.parse_start(s["start"])).strftime("%H:%M") for s in out.get("slots", [])]
+check("время «в 3» занято → ближайшие до и после", "13:00" in times and "17:00" in times and "15:00" not in times
+      and "до и после" in (out.get("note") or ""), (times, out.get("note")))
+out = tool("find_booking_slots", {"service": "тайский", "date": day.isoformat(), "time": "после 18"})
+times = [bs.to_local(bs.parse_start(s["start"])).strftime("%H:%M") for s in out.get("slots", [])]
+check("«после 18» → окна с 18:00", times and all(t >= "18:00" for t in times), times)
+out = tool("find_booking_slots", {"service": "тайский", "date": day.isoformat(), "all_day": True})
+lst = (out.get("day_list") or "").split("\n")
+check("весь день столбиком: без занятых 14–17, последнее окно 21:00", lst and "10:00" in lst and "14:00" not in lst
+      and "16:30" not in lst and lst[-1] == "21:00", lst)
+out = tool("create_booking", {"service": "тайский", "start": datetime.combine(day, time(18, 0), B).isoformat()})
+card = out.get("card") or ""
+check("итог записи целиком: услуга, длительность, когда, цена, адрес", out.get("needs_confirmation")
+      and "Услуга: Тайский массаж (1 ч)" in card and "18:00–19:00" in card and "Стоимость: 2 500 сом" in card
+      and "Адрес: Чуйкова 132в" in card and card.count("\n") >= 3, card)
+check("подсказка модели: отправить card целиком", "card целиком" in (out.get("next") or ""), out.get("next"))
+
+# ── клиент замолчал ──
+from backend.services import silence_call  # noqa: E402
+now = datetime.utcnow()
+
+
+def msg(direction, body, minutes_ago, sent_by=None):
+    db.add(AgentWhatsAppMessage(agent_config_id=agent.id, agent_contact_id=client.id, direction=direction, body=body,
+                                sent_by=sent_by, created_at=now - timedelta(minutes=minutes_ago)))
+    db.commit()
+
+
+msg("inbound", "Хочу на массаж по акции", 70)
+msg("outbound", "Есть сегодня в 18:00 или в 19:30. Какое удобнее?", 30)
+check("молчит 30 мин при настройке 60 → ещё ждём", silence_call.due(db, agent, client, now) is None)
+info = silence_call.due(db, agent, client, now + timedelta(minutes=35))
+check("молчит 65 мин → пора звонить", info is not None and info["channel"] == "whatsapp" and "18:00" in info["text"], info)
+check("ответил клиент — не звоним", silence_call.due(db, agent, client, now + timedelta(minutes=35)) is not None)
+first_claim = silence_call.claim(db, client, info["anchor"], "pending", info["prev"])
+second_claim = silence_call.claim(db, client, info["anchor"], "pending", info["prev"])   # другой воркер, то же решение
+db.refresh(client)
+check("одно молчание забирает только один воркер", first_claim and not second_claim, (first_claim, second_claim, client.memory))
+check("по этому молчанию второй раз не звоним", silence_call.due(db, agent, client, now + timedelta(minutes=35)) is None)
+
+msg("inbound", "А можно в 19:30?", 20)
+check("клиент написал последним → звонить не надо", silence_call.due(db, agent, client, now + timedelta(minutes=90)) is None)
+msg("outbound", "Записываю?", 10, sent_by="owner")
+check("последним писал владелец → не звоним", silence_call.due(db, agent, client, now + timedelta(minutes=90)) is None)
+
+# звонить нельзя (номер не О!, звонков WhatsApp нет) → сразу владельцу
+sent = []
+
+
+async def fake_notify(db_, agent_, contact_, text_):
+    sent.append(text_)
+
+silence_call.notify_owner = fake_notify
+msg("outbound", "Хорошо, ждём ответа", 1)
+info = silence_call.due(db, agent, client, now + timedelta(minutes=70))
+check("новое молчание после нового ответа бота", info is not None)
+outcome = asyncio.run(silence_call.handle(db, agent, u, client, info))
+check("позвонить нельзя → сообщение владельцу", outcome == "owner" and sent and "не отвечает" in sent[0], (outcome, sent[:1]))
+
+# звонить можно → задача на звонок с пометкой, сначала WhatsApp
+client.phone = "+996700123456"       # О!
+db.commit()
+from backend.services import agent_tools  # noqa: E402
+orig = agent_tools.agent_can_call_contact
+agent_tools.agent_can_call_contact = lambda db_, user_, contact_: (True, "")
+from backend.models import sip_gateway as sg  # noqa: E402
+outcome = asyncio.run(silence_call.handle(db, agent, u, client, dict(info, anchor="a2")))
+task = db.query(Task).filter(Task.agent_contact_id == client.id, Task.status == TaskStatus.SCHEDULED).first()
+check("звонить можно → задача на звонок, WhatsApp первым, с пометкой", outcome == "call" and task is not None
+      and task.call_route == "wa_first" and silence_call.is_silence_task(task),
+      (outcome, getattr(task, "call_route", None)))
+agent_tools.agent_can_call_contact = orig
+
+# не взял → владельцу, без автоповтора
+sent.clear()
+asyncio.run(silence_call.after_missed(db, agent, client, task))
+db.refresh(client)
+check("не взял → владельцу и «свяжитесь сами» в карточке", sent and "не вышел на связь" in sent[0]
+      and "свяжитесь" in (client.next_step_text or "").lower(), sent[:1])
+
+# выключено → не звоним
+agent.silence_call_minutes = 0
+db.commit()
+check("настройка выключена → не звоним", silence_call.due(db, agent, client, now + timedelta(hours=3)) is None)
+
+# API: поле сохраняется
+from fastapi.testclient import TestClient  # noqa: E402
+from backend.core.security import create_jwt_token  # noqa: E402
+cl = TestClient(app_module.app, raise_server_exceptions=False)
+H = {"Authorization": f"Bearer {create_jwt_token(u.id)}"}
+r = cl.put(f"/api/agent/?agent_id={agent.id}", headers=H, json={"silence_call_minutes": 120})
+r2 = cl.get(f"/api/agent/?agent_id={agent.id}", headers=H)
+check("API: настройка сохраняется и отдаётся", r.status_code == 200 and r2.json().get("silence_call_minutes") == 120,
+      (r.status_code, r.text[:150], r2.text[:100]))
+
+print(f"ПРОВАЛОВ: {failures}")
+sys.exit(1 if failures else 0)

@@ -479,11 +479,14 @@ VOICE_TELEPHONY_HINT = (
 _MASCULINE_VOICES = {"cedar", "ash", "ballad", "echo", "verse", "ripple", "vesper", "stone", "meridian",
                      "tempo", "beacon", "cinder", "flitz", "sillage", "shida", "compas", "hornero", "destello",
                      # Gemini Live
-                     "puck", "charon", "fenrir", "orus"}
+                     "puck", "charon", "fenrir", "orus", "enceladus", "iapetus", "umbriel", "algieba",
+                     "algenib", "rasalgethi", "alnilam", "schedar", "achird", "zubenelgenubi", "sadachbia",
+                     "sadaltager"}
 _FEMININE_VOICES = {"marin", "coral", "sage", "shimmer", "quartz", "willow", "gleam", "bossa", "delta",
                     "nuri", "juni", "brise", "nira", "harema", "noeul", "pearl", "halo", "calandria", "luciernaga",
                     # Gemini Live
-                    "aoede", "kore", "leda", "callirrhoe", "sulafat"}
+                    "aoede", "kore", "leda", "zephyr", "callirrhoe", "sulafat", "autonoe", "despina", "erinome",
+                    "laomedeia", "achernar", "gacrux", "pulcherrima", "vindemiatrix"}
 
 
 # Карточка с основным языком «кыргызский» (eleven_assistant_configs.language = "ky"). Язык ответа модель по-прежнему

@@ -170,6 +170,10 @@ class Task(Base):
     # Задачи владельца исполняются и на тарифе Старт (там агент сам не звонит,
     # а ручная команда владельца — можно). Колонка — app.ensure_inbox_schema().
     created_by = Column(String(16), nullable=True)
+    # Порядок каналов звонка (30.11.2026): wa_first — сначала WhatsApp, не взял → сразу О!;
+    # o_first — наоборот (обзвон базы); o_fallback / wa_fallback — сам переход на второй канал.
+    # NULL = wa_first. Колонку добавляет app.ensure_inbox_schema().
+    call_route = Column(String(16), nullable=True)
 
     # Agent orchestrator fields
     pre_call_response_id = Column(String(255), nullable=True)

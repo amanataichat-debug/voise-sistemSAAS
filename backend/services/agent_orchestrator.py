@@ -3066,6 +3066,7 @@ class ChatOrchestrator:
             "user_id": str(user.id),
             "user": user,
             "agent_config": agent_config,
+            "surface": "public",  # заявка с сайта — не команда владельца (call_stop)
         }
 
         client = get_openrouter_client()
