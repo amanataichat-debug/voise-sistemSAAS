@@ -94,27 +94,41 @@ LOCK_INSTRUCTIONS = {
 }
 
 # Смена языка — тот же разговор (владелец 22.11.2026: «на русском у него одна память, на кыргызском другая — переспросил
-# сколько заявок, хотя клиент уже сказал по-русски»). К инструкции добавляем то, что клиент уже рассказал.
+# сколько заявок, хотя клиент уже сказал по-русски»). К инструкции добавляем недавний разговор в обе стороны:
+# 30.11.2026 (звонок c9937faa) агент после смены языка снова спросил то, что клиент уже сказал, — «500 звонков» (два
+# слова) отбрасывалось как «алло», а своих вопросов агент в этой памяти не видел вовсе.
 _EARLIER = {
-    "ky": "\nКардар буга чейин айткандары (бул маалымат сенде бар, кайра сураба, ошол жерден уланта бер): ",
-    "ru": "\nЧто собеседник уже рассказал (это ты знаешь, не переспрашивай, продолжай с того же места): ",
+    "ky": "\nБуга чейинки сүйлөшүү (бул маалымат сенде бар: жооп алынган суроону кайра сураба, ошол жерден уланта бер):\n",
+    "ru": "\nРазговор до этого (это ты знаешь: на что уже ответили — не спрашивай снова, продолжай с того же места):\n",
 }
+_WHO = {"ky": {"user": "Кардар", "assistant": "Сен"}, "ru": {"user": "Собеседник", "assistant": "Ты"}}
 
 
-def lock_instruction(lang: str, earlier_turns=None, limit: int = 600) -> str:
-    """Постоянная инструкция языка + то, что клиент уже сказал (последние реплики, не длиннее limit)."""
+def _keep(role: str, text: str) -> bool:
+    if re.search(r"\d", text):
+        return True  # «500 звонков», «в 18» — факты, даже короткие
+    return len(re.findall(r"\w+", text)) >= 3  # «алло», «ооба», «давай» — не факты
+
+
+def lock_instruction(lang: str, earlier_turns=None, limit: int = 900) -> str:
+    """Постоянная инструкция языка + недавний разговор. earlier_turns — строки (реплики клиента, как раньше) или
+    пары (role, text) в порядке разговора; берём хвост не длиннее limit."""
     text = LOCK_INSTRUCTIONS[lang]
-    turns = [" ".join(str(t).split()) for t in (earlier_turns or []) if str(t).strip()]
+    turns = []
+    for t in earlier_turns or []:
+        role, said = (t if isinstance(t, (tuple, list)) else ("user", t))
+        said = " ".join(str(said).split())
+        if said and _keep(role, said):
+            turns.append((role, said[:220]))
     tail, size = [], 0
-    for t in reversed(turns):
-        if len(re.findall(r"\w+", t)) < 3:
-            continue  # «алло», «ооба» — не факты
-        if size + len(t) > limit:
+    for role, said in reversed(turns):
+        line = f"{_WHO[lang].get(role, role)}: {said}"
+        if size + len(line) > limit:
             break
-        tail.insert(0, t)
-        size += len(t)
+        tail.insert(0, line)
+        size += len(line)
     if tail:
-        text += _EARLIER[lang] + " / ".join(tail)
+        text += _EARLIER[lang] + "\n".join(tail)
     return text[:1990]
 
 

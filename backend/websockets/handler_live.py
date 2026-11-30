@@ -597,6 +597,7 @@ class LiveVoiceSession:
         self._user_turns: List[str] = []  # законченные реплики клиента — что он уже рассказал (смена языка)
         # Метрики языка и шаблонности для журнала звонка
         self._assistant_turns: List[str] = []
+        self._dialog: List[tuple] = []  # (role, text) по порядку — недавний разговор для закрепления языка
         self.lang_mismatch = 0                 # ответы агента не на закреплённом языке
         self.lang_switch_lag: Optional[int] = None  # сколько ответов агента прошло, пока он перешёл на язык
         self._since_lock = 0
@@ -967,7 +968,7 @@ class LiveVoiceSession:
         if self.call_log:
             self.call_log.add("session", f"{LOCK_LOG[lang]} ({why})")
         try:
-            await self.client.append_instructions(lock_instruction(lang, self._user_turns))
+            await self.client.append_instructions(lock_instruction(lang, self._dialog))
         except Exception as exc:
             _log(f"language lock failed: {exc}", "WARNING")
 
@@ -982,6 +983,7 @@ class LiveVoiceSession:
             if lang:
                 self._track(self._lock_language(lang))
         if text:
+            self._dialog = (self._dialog + [(role, text)])[-16:]
             _log(f"{role}: {text[:300]}")
             if self.call_log:
                 if role == "user":

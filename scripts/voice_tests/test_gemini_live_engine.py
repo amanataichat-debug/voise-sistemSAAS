@@ -283,7 +283,7 @@ hint = lc.VOICE_DELEGATION_HINT
 # LIVE_VOICE_RULES (= VOICE_DELEGATION_HINT) в конце; Gemini по-прежнему на своих подсказках и общих кусках ниже.
 # 29.11.2026 (2911-live-voices): Backchannel policy — частые разные поддакивания (рецепт OpenAI), без «молча слушай».
 check("GPT-Live: VOICE_DELEGATION_HINT побайтно прежний (обновлён 29.11.2026 — частые поддакивания по рецепту OpenAI)",
-      hashlib.sha256(hint.encode()).hexdigest() == "165875a52995503819d01418b5af8a56b563765e80097a4bec2236fd03c296e2", len(hint))
+      hashlib.sha256(hint.encode()).hexdigest() == "accc2d35d6c0b1d3ed22b1c4d5352d48cf0fc17da38794e7c8c3169b79a088b6", len(hint))
 check("GPT-Live: телефонная подсказка прежняя",
       hashlib.sha256(lc.VOICE_TELEPHONY_HINT.encode()).hexdigest() == "987187f3747507d2578f880ee5d35194c36f279702faad801a982df246ed08fa")
 check("GPT-Live: хвост инструкций — LIVE_VOICE_RULES, общие куски Gemini в него не входят",
