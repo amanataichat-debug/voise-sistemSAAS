@@ -181,7 +181,7 @@ async def get_my_subscription(
 
 
 @router.get("/assistants-usage", response_model=Dict[str, Any])
-async def get_assistants_usage_endpoint(
+def get_assistants_usage_endpoint(  # в потоке: внутри синхронные запросы к базе (звонок 759391d1, 1,5 с)
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)
 ):
@@ -196,7 +196,8 @@ async def get_assistants_usage_endpoint(
         used, max, unlimited, can_create, subscription_active, plan_code, breakdown
     """
     try:
-        return await get_assistants_usage(db, current_user)
+        import asyncio
+        return asyncio.run(get_assistants_usage(db, current_user))
     except Exception as e:
         logger.error(f"Error getting assistants usage: {str(e)}")
         raise HTTPException(

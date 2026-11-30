@@ -753,7 +753,7 @@ async def update_user_subscription(
 
 
 @router.get("/stats", response_model=Dict[str, Any])
-async def get_admin_statistics(
+def get_admin_statistics(  # без await: в потоке (звонок 759391d1, замирания 1,2–1,6 с)
     current_user: User = Depends(check_admin_access),
     db: Session = Depends(get_db)
 ):

@@ -3119,7 +3119,7 @@ def agent_chat_history(
 
 
 @router.post("/chat/clear")
-async def agent_chat_clear(
+def agent_chat_clear(  # без await: в потоке, а не в цикле звонков (звонок 759391d1, замирание 0,9 с)
     agent_id: Optional[str] = Query(None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db)

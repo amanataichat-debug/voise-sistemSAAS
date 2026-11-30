@@ -297,6 +297,62 @@ PRESETS.update({
 })
 YOUNG_PRESETS = ("aizhan_young", "aizhan_young_ky")
 
+# ─── 30.11.2026, тест-звонки 4b5d1e2b (aizhan_young) и 759391d1 (aizhan_young_ky): кыргызский у KY стал намного
+# лучше, но «как уставшим голосом, не хватает энергии, энтузиазма, позитива». Причина — в самом описании Айжан:
+# «calm, medium-slow, never rushed», «gentle… calm and close», «relaxed» в подаче. Берём aizhan_young_ky (тот же
+# кыргызский образец первым), меняем ТОЛЬКО энергию: громкость/усилие, темп, подача, «улыбка», тембр остаётся
+# бархатным. Два уровня — выбрать на слух. Образец речи — радостный, со смехом (OpenAI строит голос по нему).
+def _energize(prompt: str, rate: str, extra: str) -> str:
+    out = prompt
+    for old, new in (
+        ("soft and very feminine, youthful, tender and confident.",
+         "very feminine, youthful, warm and radiant, upbeat and confident."),
+        ("Timbre: soft, silky, warm and rounded.", "Timbre: velvety, silky, warm and rounded, with a bright, smiling top."),
+        ("Loudness: gentle, moderate vocal effort, calm and close.",
+         "Loudness: moderate, lively vocal effort — present and energetic, never shouting."),
+        ("Speech rate: calm, medium-slow, never rushed.", rate),
+        ("sweet without being sugary.", extra),
+        ("relaxed, confident and caring", "enthusiastic, confident and caring"),
+    ):
+        assert old in out, old
+        out = out.replace(old, new)
+    return out
+
+
+_SCRIPT_JOY = (
+    "Саламатсызбы! Ооба, ооба, угуп жатам! Ой, жакшы болду чалганыңыз! Ха-ха, чын эле! Белге массаж бир саат, "
+    "үч миң сом турат. Жок-жок, кымбат эмес, ишениңиз — бир келсеңиз, дагы келгиңиз келет! Эртең саат ондо же "
+    "экиде келсеңиз болот — кайсынысы ыңгайлуу? Ура, сонун! Эртең саат экиге жазып койдум. Аа, түшүнөм, бел ооруса "
+    "аябай жаман да, чебер абайлап жасайт, ыраазы болосуз. Ватсапка дарегин азыр эле жиберем. Рахмат, күтөбүз, "
+    "жакшы күн болсун!\n"
+    "Алло, здравствуйте! Ой, как здорово, что позвонили! Ха-ха, да-да, все так спрашивают! Массаж спины — час, "
+    "три тысячи сомов. Завтра в десять или в два? Отлично, записала! Ждём вас, хорошего дня!"
+)
+PRESETS.update({
+    "aizhan_joy": {
+        "voice_id": "voice_6b0d050b92e481918f4e7d379f49f754",  # создан 30.11.2026
+        "title": "Айжан энергия — бархатный живой женский (кырг + рус)",
+        "gender": "f",
+        "prompt": _energize(_AIZHAN_YOUNG,
+                            "Speech rate: medium and lively, with a playful, bouncy rhythm; slows down only for numbers "
+                            "and important details.",
+                            "charming and infectious, positive energy you can hear, laughs easily."),
+        "script": _SCRIPT_JOY,
+    },
+    "aizhan_joy2": {
+        "voice_id": "voice_6b0d0514b1bc8191aed6d7610e40570e",  # создан 30.11.2026
+        "title": "Айжан энергия+ — звонкий весёлый женский (кырг + рус)",
+        "gender": "f",
+        "prompt": _energize(_AIZHAN_YOUNG,
+                            "Speech rate: medium-fast and bubbly, quick and playful, still clear and easy to follow; "
+                            "slows down for numbers.",
+                            "very charming, high positive energy and enthusiasm, smiles and laughs easily, never shrill "
+                            "or childlike."),
+        "script": _SCRIPT_JOY,
+    },
+})
+JOY_PRESETS = ("aizhan_joy", "aizhan_joy2")
+
 
 def create_voice(api_key: str, name: str, prompt: str, script: str) -> dict:
     import httpx
@@ -368,8 +424,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--disable")
-    ap.add_argument("--preset", choices=sorted(PRESETS) + ["all", "salon", "salon2", "young"],
-                    help="all — все образцы; salon — Камила, Айжан, Сезим (29.11.2026); salon2 — их вторая версия; young — Айжан моложе (30.11.2026)")
+    ap.add_argument("--preset", choices=sorted(PRESETS) + ["all", "salon", "salon2", "young", "joy"],
+                    help="all — все образцы; salon — Камила, Айжан, Сезим (29.11.2026); salon2 — их вторая версия; young — Айжан моложе; joy — Айжан энергичнее (30.11.2026)")
     ap.add_argument("--key")
     ap.add_argument("--title")
     ap.add_argument("--gender", choices=["m", "f"])
@@ -382,12 +438,12 @@ def main() -> None:
         return list_voices()
     if a.disable:
         return disable(a.disable.strip().lower())
-    if a.preset in ("all", "salon", "salon2", "young"):
+    if a.preset in ("all", "salon", "salon2", "young", "joy"):
         if a.key or a.voice_id:
             ap.error("--preset all / salon создаёт несколько голосов сразу: без --key и --voice-id")
-        names = {"all": PRESETS, "salon": SALON_PRESETS, "salon2": SALON2_PRESETS, "young": YOUNG_PRESETS}[a.preset]
+        names = {"all": PRESETS, "salon": SALON_PRESETS, "salon2": SALON2_PRESETS, "young": YOUNG_PRESETS, "joy": JOY_PRESETS}[a.preset]
         for name in names:
-            vid = (PRESETS[name].get("voice_id") or "") if a.preset in ("salon2", "young") else ""
+            vid = (PRESETS[name].get("voice_id") or "") if a.preset in ("salon2", "young", "joy") else ""
             if vid:  # голос уже создан у OpenAI — только записать в базу
                 sys.argv = [sys.argv[0], "--preset", name, "--voice-id", vid]
                 main()
