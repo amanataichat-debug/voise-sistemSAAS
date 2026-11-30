@@ -257,6 +257,45 @@ PRESETS.update({
 })
 SALON2_PRESETS = ("aizhan2", "sezim2", "kamila2")
 
+# ─── 30.11.2026: стенд и тест-звонки владельца — лучше всех Айжан 1 (приятнее, чище, эмпатичнее, логичнее,
+# голос стабильнее); вторая версия у всех вышла хуже. Просьба: то же описание, только голос моложе
+# (около 18–20, студентка) и подтянуть кыргызский. По docs OpenAI — одно качество за раз, поэтому:
+# aizhan_young — описание Айжан 1 слово в слово, меняется ТОЛЬКО возраст (и высота чуть легче под возраст),
+#   тот же образец речи; голос взрослый (детские голоса OpenAI запрещает), «молодая студентка».
+# aizhan_young_ky — то же описание, что у aizhan_young, но образец речи кыргызский первым и длиннее (docs:
+#   «use sample text in the script_hint in the language you want the voice to speak»).
+_AIZHAN_YOUNG = PRESETS["aizhan"]["prompt"].replace(
+    "tender but grown-up and confident. Age: perceived 25–30. Pitch: mid, gentle and light, not childlike.",
+    "youthful, tender and confident. Age: a young adult woman in her early twenties (perceived 20–23), like a "
+    "friendly university student — fresh and bright, yet clearly adult. Pitch: mid, slightly lighter, gentle, "
+    "not childlike.")
+assert _AIZHAN_YOUNG != PRESETS["aizhan"]["prompt"]
+_SCRIPT_KY_FIRST = (
+    "Саламатсызбы! Ооба, угуп жатам. Ыя, ыя… Ой, жакшы болду чалганыңыз! Белге массаж бир саат, үч миң сом турат. "
+    "Ха-ха, жок-жок, баары адегенде ушинтип сурашат, тынчсызданбаңыз! Эртең саат ондо же экиде келсеңиз болот — "
+    "кайсынысы ыңгайлуу? Мм, сонун, эртең саат экиге жазып койдум. Аа, түшүнөм, бел ооруса аябай жаман да, чебер "
+    "абайлап жасайт. Дарек: Киев көчөсү, жүз жыйырма эки, үчүнчү кабат. Ватсапка да жиберип коёюн. Дагы суроо "
+    "болсо, тартынбай чалып коюңуз. Рахмат, күтөбүз, жакшы күн болсун!\n"
+    "Алло, здравствуйте! Ага, слышу вас. Массаж спины — час, три тысячи сомов. Ха-ха, это все спрашивают! Завтра "
+    "в десять или в два — как удобнее? Отлично, записала вас на два. Ждём вас, хорошего дня!"
+)
+PRESETS.update({
+    "aizhan_young": {
+        "voice_id": "voice_6b0cfa0d30c48191b5349ed6c48a17a8",  # создан 30.11.2026
+        "title": "Айжан молодая — нежный женский, 20+ (рус + кырг)",
+        "gender": "f",
+        "prompt": _AIZHAN_YOUNG,
+        "script": _SCRIPT_SALON,
+    },
+    "aizhan_young_ky": {
+        "title": "Айжан молодая KY — нежный женский, 20+ (кырг + рус)",
+        "gender": "f",
+        "prompt": _AIZHAN_YOUNG,
+        "script": _SCRIPT_KY_FIRST,
+    },
+})
+YOUNG_PRESETS = ("aizhan_young", "aizhan_young_ky")
+
 
 def create_voice(api_key: str, name: str, prompt: str, script: str) -> dict:
     import httpx
@@ -328,8 +367,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--disable")
-    ap.add_argument("--preset", choices=sorted(PRESETS) + ["all", "salon", "salon2"],
-                    help="all — все образцы; salon — Камила, Айжан, Сезим (29.11.2026); salon2 — их вторая версия")
+    ap.add_argument("--preset", choices=sorted(PRESETS) + ["all", "salon", "salon2", "young"],
+                    help="all — все образцы; salon — Камила, Айжан, Сезим (29.11.2026); salon2 — их вторая версия; young — Айжан моложе (30.11.2026)")
     ap.add_argument("--key")
     ap.add_argument("--title")
     ap.add_argument("--gender", choices=["m", "f"])
@@ -342,12 +381,12 @@ def main() -> None:
         return list_voices()
     if a.disable:
         return disable(a.disable.strip().lower())
-    if a.preset in ("all", "salon", "salon2"):
+    if a.preset in ("all", "salon", "salon2", "young"):
         if a.key or a.voice_id:
             ap.error("--preset all / salon создаёт несколько голосов сразу: без --key и --voice-id")
-        names = {"all": PRESETS, "salon": SALON_PRESETS, "salon2": SALON2_PRESETS}[a.preset]
+        names = {"all": PRESETS, "salon": SALON_PRESETS, "salon2": SALON2_PRESETS, "young": YOUNG_PRESETS}[a.preset]
         for name in names:
-            vid = (PRESETS[name].get("voice_id") or "") if a.preset == "salon2" else ""
+            vid = (PRESETS[name].get("voice_id") or "") if a.preset in ("salon2", "young") else ""
             if vid:  # голос уже создан у OpenAI — только записать в базу
                 sys.argv = [sys.argv[0], "--preset", name, "--voice-id", vid]
                 main()
