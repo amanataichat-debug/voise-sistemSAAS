@@ -355,6 +355,49 @@ PRESETS.update({
 })
 JOY_PRESETS = ("aizhan_joy", "aizhan_joy2")
 
+# ─── 30.11.2026: эталон владельца — запись живой девушки 22 лет (beb90380-audio.mp3, разбор gpt-audio + Praat):
+# тёплый бархатный средне-низкий голос (≈217 Гц) с лёгкой хрипотцой на окончаниях, мелодия «волнами» (подъём на
+# важном слове, плавный спад), короткие паузы перед ключевыми словами, растянутые гласные на эмоциональных словах,
+# мягкий смешок, улыбка в голосе, «мм», «ага»; ведёт как хороший знакомый, юмор в тоне, энергия ровная и тёплая.
+# Слушатель дал ей «30–35», хотя ей 22, — поэтому возраст задаём явно, а звучание берём из записи. Кыргызская часть
+# и кыргызский образец первым — как у aizhan_young_ky. «A young woman of about 22» OpenAI отклоняет (500 «Voice
+# generation failed» стабильно) — проходит «young adult woman in her early twenties (perceived 21–24)».
+# (кыргызский там стал лучше). Хрипотца противоречит прежнему
+# «no rasp», поэтому общий блок _PHONE_CLEAR здесь не используется.
+_VELVET = (
+    "An original fictional adult woman's voice from Bishkek, Kyrgyzstan. Presentation: very feminine, warm, friendly "
+    "and lightly playful, confident. Age: a young adult woman in her early twenties (perceived 21–24), clearly "
+    "adult. Pitch: mid-low for a young woman, "
+    "grounded and relaxed, never thin or shrill. Timbre: velvety, warm and rich, enveloping, with a slight natural "
+    "huskiness on phrase endings. Texture: smooth with a soft husky edge. Loudness: moderate and natural, calm but "
+    "energetic. Speech rate: moderate and rhythmic; short expressive pauses before key words; vowels slightly "
+    "stretched on emotional words. Intonation: wave-like — gentle rises on key words and smooth falls, questions rise "
+    "softly, exclamations lift a little higher; never flat or monotone. Distinctiveness: distinctive and memorable. "
+    "Delivery: like a close friend gently guiding you to a decision, never pushing; a warm smile you can hear, light "
+    "teasing humour in the tone, soft short chuckles, easy mm and aha. Sounds like a real young woman in a one-to-one "
+    "phone conversation, not an announcer; clear consonants and complete word endings in both languages, natural "
+    "breaths, stays clear on a phone line. " + _BISHKEK_NATIVE
+)
+_SCRIPT_VELVET = (
+    "Саламатсызбы! Мм, ооба, угуп жатам… Ой, жакшы болду чалганыңыз. Билесизби, эң негизгиси — адамды угуу да. Ха-ха, "
+    "чын эле! Кээде эки ооз сөз эле жетет, маанайын түшүнгөнгө. Элестетиңиз: жакшы таң, ысык кофе, эч кандай "
+    "кабатырлык жок… Сонун да? Белге массаж бир саат, үч миң сом. Эртең саат ондо же экиде — кайсынысы ыңгайлуу? "
+    "Мм, макул, жазып койдум. Рахмат, күтөбүз!\n"
+    "Алло, здравствуйте! Знаешь, мне кажется, самое важное в общении — умение слышать друг друга. Ха-ха, правда! Иногда хватает пары "
+    "слов, чтобы понять настроение человека. Представь: прекрасное утро, горячий кофе и никаких забот… Здорово же? "
+    "Отлично, записала вас на завтра, на два. Ждём!"
+)
+PRESETS.update({
+    "aizhan_velvet": {
+        "voice_id": "voice_6b0d113d91d081919a065d6e522eb459",  # создан 30.11.2026
+        "title": "Айжан бархат — тёплый живой женский, 22 (кырг + рус)",
+        "gender": "f",
+        "prompt": _VELVET,
+        "script": _SCRIPT_VELVET,
+    },
+})
+VELVET_PRESETS = ("aizhan_velvet",)
+
 
 def create_voice(api_key: str, name: str, prompt: str, script: str) -> dict:
     import httpx
@@ -426,8 +469,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--list", action="store_true")
     ap.add_argument("--disable")
-    ap.add_argument("--preset", choices=sorted(PRESETS) + ["all", "salon", "salon2", "young", "joy"],
-                    help="all — все образцы; salon — Камила, Айжан, Сезим (29.11.2026); salon2 — их вторая версия; young — Айжан моложе; joy — Айжан энергичнее (30.11.2026)")
+    ap.add_argument("--preset", choices=sorted(PRESETS) + ["all", "salon", "salon2", "young", "joy", "velvet"],
+                    help="all — все образцы; salon — Камила, Айжан, Сезим (29.11.2026); salon2 — их вторая версия; young — Айжан моложе; joy — Айжан энергичнее; velvet — по записи-эталону (30.11.2026)")
     ap.add_argument("--key")
     ap.add_argument("--title")
     ap.add_argument("--gender", choices=["m", "f"])
@@ -440,12 +483,12 @@ def main() -> None:
         return list_voices()
     if a.disable:
         return disable(a.disable.strip().lower())
-    if a.preset in ("all", "salon", "salon2", "young", "joy"):
+    if a.preset in ("all", "salon", "salon2", "young", "joy", "velvet"):
         if a.key or a.voice_id:
             ap.error("--preset all / salon создаёт несколько голосов сразу: без --key и --voice-id")
-        names = {"all": PRESETS, "salon": SALON_PRESETS, "salon2": SALON2_PRESETS, "young": YOUNG_PRESETS, "joy": JOY_PRESETS}[a.preset]
+        names = {"all": PRESETS, "salon": SALON_PRESETS, "salon2": SALON2_PRESETS, "young": YOUNG_PRESETS, "joy": JOY_PRESETS, "velvet": VELVET_PRESETS}[a.preset]
         for name in names:
-            vid = (PRESETS[name].get("voice_id") or "") if a.preset in ("salon2", "young", "joy") else ""
+            vid = (PRESETS[name].get("voice_id") or "") if a.preset in ("salon2", "young", "joy", "velvet") else ""
             if vid:  # голос уже создан у OpenAI — только записать в базу
                 sys.argv = [sys.argv[0], "--preset", name, "--voice-id", vid]
                 main()
