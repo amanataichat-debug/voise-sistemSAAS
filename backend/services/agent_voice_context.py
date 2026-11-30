@@ -454,6 +454,22 @@ def build_files_block(db, agent_config_id, budget: int = FILES_BUDGET) -> str:
 # СБОРКА БЛОКА ЗНАНИЙ ДЛЯ ЗВОНКА
 # ============================================================================
 
+def _salon_hours_block(db, agent) -> str:
+    """Режим работы (онлайн-запись): клиенты часто спрашивают «до скольки работаете»."""
+    try:
+        from backend.models.user import User
+        from backend.services.business_profile import modules_of
+        user = db.query(User).filter(User.id == agent.user_id).first()
+        if user is None or not modules_of(user).get("booking"):
+            return ""
+        from backend.services.salon_page import hours_for_agent
+        line = hours_for_agent(db, user.id)
+        return f"\n\n## Режим работы\n{line}" if line else ""
+    except Exception as e:
+        logger.warning(f"[VOICE-KB] режим работы не добавлен: {e}")
+        return ""
+
+
 def build_voice_knowledge_block(db, agent, budget: int = VOICE_KNOWLEDGE_BUDGET
                                 ) -> Tuple[str, Dict[str, int]]:
     """
@@ -476,6 +492,12 @@ def build_voice_knowledge_block(db, agent, budget: int = VOICE_KNOWLEDGE_BUDGET
         parts.append(company)
         bud.spend(company)
         stats["company"] = len(company)
+
+    hours = _salon_hours_block(db, agent)
+    if hours:
+        parts.append(hours)
+        bud.spend(hours)
+        stats["hours"] = len(hours)
 
     if agent_id is not None:
         try:

@@ -325,12 +325,27 @@
   }
   function fmtM(m) { m = Math.max(0, Math.min(m, 1439)); return String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'); }
 
+  // Рабочие минуты мастера в календарном дне: смены дня (ночная — до 24:00) + хвост ночной смены вчера (00:00–03:00)
+  var WDS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+  function workMins(r, wdi) {
+    var out = [];
+    (r.schedule[WDS[(wdi + 6) % 7]] || []).forEach(function (iv) {
+      var a = toMin(iv[0]), b = toMin(iv[1]);
+      if (b <= a && b > 0) out.push([0, b]);
+    });
+    (r.schedule[WDS[wdi]] || []).forEach(function (iv) {
+      var a = toMin(iv[0]), b = toMin(iv[1]);
+      out.push([a, b <= a ? 1440 : b]);
+    });
+    return out.sort(function (x, y) { return x[0] - y[0]; });
+  }
   function dayGrid(list) {
     var res = resources().filter(function (r) { return !st.filter || r.id === st.filter; });
     if (!res.length) return '<div class="bk-card"><div class="bk-empty">Добавьте мастера в настройках записи.</div></div>';
     var wd = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'][weekday(st.day)];
     var lo = 24 * 60, hi = 0;
-    res.forEach(function (r) { (r.schedule[wd] || []).forEach(function (iv) { lo = Math.min(lo, toMin(iv[0])); hi = Math.max(hi, toMin(iv[1])); }); });
+    var wdi = weekday(st.day);
+    res.forEach(function (r) { workMins(r, wdi).forEach(function (iv) { lo = Math.min(lo, iv[0]); hi = Math.max(hi, iv[1]); }); });
     list.forEach(function (b) { lo = Math.min(lo, minutesOf(b.start)); hi = Math.max(hi, minutesOf(b.start) + b.duration_min); });
     if (hi <= lo) { lo = 9 * 60; hi = 19 * 60; }
     hi = Math.min(hi, 24 * 60);
@@ -356,10 +371,10 @@
     var nowMin = keyOf(new Date()) === st.day ? minutesOf(new Date().toISOString()) : -1;
     res.forEach(function (r) {
       var off = (r.days_off || []).indexOf(st.day) >= 0;
-      var work = off ? [] : (r.schedule[wd] || []);
+      var work = off ? [] : workMins(r, wdi);
       var shade = '', prev = lo;
       work.forEach(function (iv) {
-        var a = toMin(iv[0]), b = toMin(iv[1]);
+        var a = iv[0], b = iv[1];
         if (a > prev) shade += '<div class="bk-off" style="top:' + ((prev - lo) * PX) + 'px;height:' + ((a - prev) * PX) + 'px"></div>';
         prev = Math.max(prev, b);
       });

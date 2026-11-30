@@ -16,6 +16,9 @@
   var esc = S.esc, icon = S.icon;
   var ctx = null;          // {root, back, canEdit, onChange}
   var st = { data: null, form: null, dirty: false, saving: false };
+  var DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
+  var DAY_NAMES = ['Понедельник', 'Вторник', 'Среда', 'Четверг', 'Пятница', 'Суббота', 'Воскресенье'];
+  function night(a, b) { return a && b && b <= a; }
   var FIELDS = ['title', 'tagline', 'about', 'address', 'map_url', 'phone', 'whatsapp', 'instagram', 'telegram', 'website', 'hours_note'];
   // поля чата на сайте (1.6в) — в том же st.form и той же кнопке «Сохранить», поля ввода — field()
 
@@ -37,6 +40,16 @@
     st.form.promos = (p.promos || []).map(function (x) { return { title: x.title, text: x.text || '', until: x.until || '' }; });
     st.form.accent = p.accent || '#d6336c';
     st.form.show_prices = p.show_prices !== false;
+    // режим работы салона: свой (work_hours) или по графику мастеров
+    var wh = p.work_hours || {}, base = d.masters_hours || d.hours || [];
+    st.form.wh_on = Object.keys(wh).length > 0;
+    st.form.wh = {};
+    DAYS.forEach(function (k, i) {
+      var iv = st.form.wh_on ? wh[k] : null, m = base[i] || {};
+      st.form.wh[k] = st.form.wh_on
+        ? { on: !!iv, open: iv ? iv[0] : '10:00', close: iv ? iv[1] : '21:00' }
+        : { on: !!m.open, open: m.open || '10:00', close: m.close || '21:00' };
+    });
     var ch = d.chat || {};
     st.form.chat_enabled = ch.enabled !== false;
     st.form.chat_title = ch.title || '';
@@ -63,6 +76,37 @@
   }
   function card(id, title, sub, inner) {
     return '<section class="pg-card" id="pg-' + id + '"><div class="pg-ch"><h3>' + esc(title) + '</h3>' + (sub ? '<span>' + esc(sub) + '</span>' : '') + '</div>' + inner + '</section>';
+  }
+  // Режим работы салона: его говорит бот («до скольки работаете»), он на странице салона и в графике новых мастеров
+  function hoursEditor(d, f) {
+    var dis = ctx.canEdit ? '' : ' disabled';
+    var saved = Object.keys(((d.profile || {}).work_hours) || {}).length > 0;
+    var rows = DAYS.map(function (k, i) {
+      var w = f.wh[k], ro = f.wh_on ? dis : ' disabled';
+      return '<div class="pg-whr' + (w.on ? '' : ' off') + '" data-wh="' + k + '">' +
+        '<label class="pg-whd"><input type="checkbox" data-whf="on"' + (w.on ? ' checked' : '') + ro + '><span>' + DAY_NAMES[i] + '</span></label>' +
+        (w.on ? '<input class="input" type="time" step="900" data-whf="open" value="' + esc(w.open) + '"' + ro + '>' +
+          '<span class="muted">–</span><input class="input" type="time" step="900" data-whf="close" value="' + esc(w.close) + '"' + ro + '>' +
+          (night(w.open, w.close) ? '<span class="pg-whn">' + (w.close === '00:00' ? 'до полуночи' : 'до ' + esc(w.close) + ' ночи') + '</span>' : '')
+          : '<span class="muted">выходной</span>') + '</div>';
+    }).join('');
+    return card('hours', 'Режим работы', '',
+      '<div class="st-switch-row"><div class="t"><b>Задать режим работы салона</b><div>Его называет бот, когда клиент спрашивает «до скольки работаете», и он показан на странице салона. ' +
+      'Выключено — часы считаются по графику мастеров.</div></div>' +
+      '<label class="switch"><input type="checkbox" id="pg-whon"' + (f.wh_on ? ' checked' : '') + dis + '><span class="track"></span></label></div>' +
+      '<div class="pg-wh' + (f.wh_on ? '' : ' ro') + '">' + rows + '</div>' +
+      (f.wh_on ? '<div class="hint">Работаете после полуночи — укажите закрытие как есть, например 10:00 – 03:00.</div>' +
+        (ctx.canEdit ? '<div class="pg-wha"><button class="btn btn-sm" type="button" data-whcopy>' + icon('copy') + '<span>Как в понедельник — на все рабочие дни</span></button>' +
+          (saved ? '<button class="btn btn-sm" type="button" data-whapply>' + icon('users') + '<span>Поставить этот график всем мастерам</span></button>' : '') + '</div>' +
+          '<div class="hint">Записать клиента можно только в рабочее время мастера. Если мастера работают так же, как салон, — нажмите «Поставить этот график всем мастерам» (после сохранения).</div>' : '')
+        : '<div class="hint">Сейчас по графику мастеров (экран «Мастера»).</div>') +
+      field('hours_note', 'Примечание к часам', { ph: 'В праздники — по записи', max: 160 }));
+  }
+  function whBody(f) {
+    if (!f.wh_on) return {};
+    var out = {};
+    DAYS.forEach(function (k) { var w = f.wh[k]; out[k] = w.on ? [w.open, w.close] : null; });
+    return out;
   }
   function draw() {
     var d = st.data, p = d.profile || {}, f = st.form, page = d.page || {};
@@ -122,18 +166,14 @@
       }).join('') + '</div>' +
       (ctx.canEdit && f.promos.length < ((d.limits || {}).promos || 6) ? '<button class="btn btn-sm" type="button" data-padd>' + icon('plus') + '<span>Добавить акцию</span></button>' : ''));
 
-    var hours = (d.hours || []).filter(function (h) { return h.open; });
     var look = card('look', 'Оформление', '',
       '<div class="field"><label class="label">Фирменный цвет</label><div class="pg-sws">' + (d.accents || []).map(function (c) {
         return '<button type="button" class="pg-sw-c' + (f.accent === c ? ' on' : '') + '" data-accent="' + esc(c) + '" style="--c:' + esc(c) + '" aria-label="Цвет ' + esc(c) + '"' + (ctx.canEdit ? '' : ' disabled') + '></button>';
       }).join('') + '</div></div>' +
       '<div class="st-switch-row"><div class="t"><b>Показывать цены</b><div>Выключите, если цены зависят от мастера и длины волос и вы называете их после консультации.</div></div>' +
-      '<label class="switch"><input type="checkbox" id="pg-prices"' + (f.show_prices ? ' checked' : '') + (ctx.canEdit ? '' : ' disabled') + '><span class="track"></span></label></div>' +
-      '<div class="field" style="margin-top:12px"><label class="label">Часы работы</label><div class="pg-hours">' +
-      (hours.length ? (d.hours || []).map(function (h) { return '<span' + (h.open ? '' : ' class="off"') + '><b>' + esc(h.title) + '</b>' + esc(h.open ? h.open + '–' + h.close : 'выходной') + '</span>'; }).join('') :
-        '<span class="muted">Пока нет графика мастеров</span>') + '</div>' +
-      '<div class="hint">Считаются по графику мастеров (экран «Мастера»). Отдельно вводить не нужно.</div></div>' +
-      field('hours_note', 'Примечание к часам', { ph: 'В праздники — по записи', max: 160 }));
+      '<label class="switch"><input type="checkbox" id="pg-prices"' + (f.show_prices ? ' checked' : '') + (ctx.canEdit ? '' : ' disabled') + '><span class="track"></span></label></div>');
+
+    var hoursCard = hoursEditor(d, f);
 
     // Чат на сайте (Voksy Beauty 1.6в): окно «Спросить» на странице салона и кнопка на сайт владельца
     var ch = d.chat || {};
@@ -166,7 +206,7 @@
 
     var preview = page.page_url ? '<aside class="pg-prev"><div class="pg-phone"><div class="pg-notch"></div><iframe id="pg-frame" title="Предпросмотр страницы" src="' + esc(previewSrc()) + '" loading="lazy"></iframe></div>' +
       '<div class="muted small" style="text-align:center;margin-top:8px">Так видит клиент на телефоне</div></aside>' : '';
-    ctx.root.innerHTML = '<div class="ms pg">' + head + '<div class="pg-cols"><div class="pg-ed">' + ready + link + photos + main + contacts + promos + amen + look + chat + kit + '</div>' + preview + '</div>' +
+    ctx.root.innerHTML = '<div class="ms pg">' + head + '<div class="pg-cols"><div class="pg-ed">' + ready + link + photos + main + contacts + promos + amen + hoursCard + look + chat + kit + '</div>' + preview + '</div>' +
       (ctx.canEdit ? '<div class="pg-savebar' + (st.dirty ? ' on' : '') + '" id="pg-savebar"><span>Есть несохранённые изменения</span><button class="btn btn-primary" type="button" data-pg-save>' + (st.saving ? 'Сохраняем…' : 'Сохранить') + '</button></div>' : '') + '</div>';
     bind();
   }
@@ -195,6 +235,7 @@
     body.promos = f.promos.filter(function (p) { return (p.title || '').trim(); }).map(function (p) { return { title: p.title, text: p.text, until: p.until || null }; });
     body.accent = f.accent;
     body.show_prices = f.show_prices;
+    body.work_hours = whBody(f);
     body.chat_enabled = f.chat_enabled;
     body.chat_title = f.chat_title;
     body.chat_greeting = f.chat_greeting;
@@ -288,6 +329,36 @@
       b.addEventListener('click', function () {
         st.form.accent = b.getAttribute('data-accent');
         S.$$('[data-accent]', root).forEach(function (x) { x.classList.toggle('on', x === b); }); markDirty();
+      });
+    });
+    var whon = S.$('#pg-whon', root);
+    if (whon) whon.addEventListener('change', function () { collect(); st.form.wh_on = whon.checked; markDirty(); draw(); });
+    S.$$('[data-wh] [data-whf]', root).forEach(function (el) {
+      el.addEventListener('change', function () {
+        collect();
+        var w = st.form.wh[el.closest('[data-wh]').getAttribute('data-wh')], k = el.getAttribute('data-whf');
+        if (k === 'on') w.on = el.checked; else if (el.value) w[k] = el.value;
+        markDirty(); draw();
+      });
+    });
+    var whc = S.$('[data-whcopy]', root);
+    if (whc) whc.addEventListener('click', function () {
+      collect();
+      var m = st.form.wh.mon;
+      DAYS.forEach(function (k) { if (st.form.wh[k].on) { st.form.wh[k].open = m.open; st.form.wh[k].close = m.close; } });
+      markDirty(); draw();
+    });
+    var wha = S.$('[data-whapply]', root);
+    if (wha) wha.addEventListener('click', function () {
+      if (st.dirty) { S.toast('Сначала сохраните изменения', 'error'); return; }
+      S.confirm({ title: 'Поставить график всем мастерам?', message: 'У каждого мастера рабочее время станет таким же, как режим салона. Выходные даты и отпуска не меняются.', confirmText: 'Поставить' }).then(function (yes) {
+        if (!yes) return;
+        S.api('/api/booking/page/hours/apply', { method: 'POST' }).then(function (r) {
+          if (!r.ok) { S.toast(S.apiError(r), 'error'); return; }
+          take(r.data); draw();
+          S.toast('График поставлен мастерам: ' + (r.data.applied || 0), 'success');
+          if (ctx.onChange) ctx.onChange();
+        });
       });
     });
     var pr = S.$('#pg-prices', root);

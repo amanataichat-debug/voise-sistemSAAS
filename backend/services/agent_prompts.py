@@ -463,6 +463,11 @@ def build_business_block(agent_config, db=None) -> str:
                       "block_master_time, «запиши расход» — add_expense, «позови клиентов в пустые окна» — "
                       "offer_free_slots (на одобрение). Отвечай коротко: что сделал и что требует его решения.")
         if mods.get("booking"):
+            from backend.services.salon_page import hours_for_agent
+            hours = hours_for_agent(db, user.id)
+            if hours:
+                block += ("\n" + hours + " На вопрос «до скольки / когда работаете» отвечай по этому режиму, "
+                          "а не по свободным окнам записи.")
             from backend.services.booking_tools import PROMPT_BLOCK
             from backend.services.salon_ai_tools import PROMPT_BLOCK as SALON_BLOCK
             block += PROMPT_BLOCK + SALON_BLOCK
