@@ -1110,9 +1110,9 @@
         '<textarea class="textarea" id="bk-ppinfo" rows="2" maxlength="500" placeholder="Например: перевод на Mbank +996 700 123 456 (Айпери С.) — пришлите чек в WhatsApp">' + esc(cfg.prepay_info || '') + '</textarea>' +
         '<div class="hint">Клиент увидит это после онлайн-записи, бот и голосовой агент скажут при записи.</div></div>' +
         '<div class="st-grid2"><div class="field"><label class="label" for="bk-pprn">Получатель перевода <span class="muted">(как в банке)</span></label>' +
-        '<input class="input" id="bk-pprn" maxlength="120" value="' + esc(cfg.prepay_recipient_name || '') + '" placeholder="Например: Нурмайрам Т.Т"></div>' +
+        '<input class="input" id="bk-pprn" maxlength="120" value="' + esc(cfg.prepay_recipient_name || '') + '" placeholder="Например: Айпери С."></div>' +
         '<div class="field"><label class="label" for="bk-pprp">Номер получателя</label>' +
-        '<input class="input" id="bk-pprp" maxlength="40" inputmode="tel" value="' + esc(cfg.prepay_recipient_phone || '') + '" placeholder="0556 873 005"></div></div>' +
+        '<input class="input" id="bk-pprp" maxlength="40" inputmode="tel" value="' + esc(cfg.prepay_recipient_phone || '') + '" placeholder="0700 123 456"></div></div>' +
         '<div class="hint">Бот сверяет с ними чек клиента: получатель, сумма, дата. Сошлось — запись подтверждена, чек в «Кассе». QR для оплаты положите в файлы бота с «QR» в названии.</div>' +
         '<button class="btn btn-primary" type="button" id="bk-save-r" style="margin-top:10px">Сохранить правила</button></div>' +
         '<div data-pane="l" hidden>' +
