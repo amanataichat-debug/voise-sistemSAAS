@@ -151,7 +151,10 @@ cl = TestClient(app_module.app, raise_server_exceptions=False)
 B = bs.BISHKEK
 db = SessionLocal()
 
-d0 = datetime.now(B).date() + timedelta(days=2)
+_today = datetime.now(B).date()
+# среда не дальше 7 суток: правило «отменять не позже чем за N часов» ограничено неделей (по вторникам +2 дня
+# давали среду через 8 дней, и проверка «поздно отменять» падала — 01.12.2026)
+d0 = _today + timedelta(days=1 if _today.weekday() == 1 else 2)
 while d0.weekday() != 2:
     d0 += timedelta(days=1)
 WED = d0.isoformat()

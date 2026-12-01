@@ -8,6 +8,9 @@ import os
 import sys
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
+for _k, _v in (("HOST_URL", "https://t.voksyai.online"), ("DATABASE_URL", "postgresql://u:p@localhost/none"),
+               ("JWT_SECRET_KEY", "call-stop-test-secret-0123456789abcdef"), ("OPENAI_API_KEY", "k")):
+    os.environ.setdefault(_k, _v)     # без сети и БД: настройки нужны только для импорта
 import backend.core.config  # noqa: F401,E402 — первым, против циклического импорта
 
 from backend.services import call_stop  # noqa: E402
