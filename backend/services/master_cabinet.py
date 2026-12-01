@@ -132,14 +132,74 @@ def stats(db: Session, r: BookingResource, days: int = STATS_DAYS) -> Dict[str, 
     clients = int(ret.get("clients") or 0)
     returning = int(ret.get("returning") or 0)
     done = arrived + no_show
-    return {
+    out = {
         "days": days, "visits": arrived, "no_show": no_show, "total": int(row.get("total") or 0),
         "no_show_pct": round(no_show * 100.0 / done) if done else 0,
         "revenue": round(revenue, 2), "avg_check": round(revenue / arrived) if arrived else 0,
         "clients": clients, "returning": returning,
         "returning_pct": round(returning * 100.0 / clients) if clients else 0,
+        "new_clients": max(0, clients - returning),
         "top_services": [{"title": t, "count": int(n)} for t, n in top],
         **_master_reviews(db, r),
+    }
+    try:
+        out.update(_trend(db, r, today, days, a, b))
+    except Exception:
+        db.rollback()
+    return out
+
+
+WD_SHORT = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"]
+
+
+def _trend(db: Session, r: BookingResource, today: date, days: int, a: datetime, b: datetime) -> Dict[str, Any]:
+    """Мои цифры в динамике (01.12.2026): визиты и выручка по дням за период, тот же период раньше (сравнение),
+    визиты по дням недели и загрузка на 7 дней вперёд (занятые минуты / рабочие минуты по графику)."""
+    tz = "Asia/Bishkek"
+    rows = db.execute(text(f"""
+        SELECT (start_at AT TIME ZONE '{tz}')::date AS d,
+               count(*) FILTER (WHERE status IN ('arrived', 'completed')) AS v,
+               COALESCE(sum(price) FILTER (WHERE status IN ('arrived', 'completed')), 0) AS rev,
+               count(*) FILTER (WHERE status <> 'cancelled') AS booked
+        FROM bookings WHERE resource_id = :r AND start_at >= :a AND start_at < :b GROUP BY 1
+    """), {"r": str(r.id), "a": a, "b": b}).fetchall()
+    by_day = {d.isoformat(): (int(v or 0), float(rev or 0), int(bk or 0)) for d, v, rev, bk in rows}
+    series, wd = [], [0] * 7
+    for i in range(days):
+        d = today - timedelta(days=days - 1 - i)
+        v, rev, bk = by_day.get(d.isoformat(), (0, 0.0, 0))
+        series.append({"date": d.isoformat(), "visits": v, "revenue": round(rev), "booked": bk})
+        wd[d.weekday()] += v
+    pa, pb = a - timedelta(days=days), a
+    prev = db.execute(text("""
+        SELECT count(*) FILTER (WHERE status IN ('arrived', 'completed')) AS v,
+               COALESCE(sum(price) FILTER (WHERE status IN ('arrived', 'completed')), 0) AS rev
+        FROM bookings WHERE resource_id = :r AND start_at >= :a AND start_at < :b
+    """), {"r": str(r.id), "a": pa, "b": pb}).mappings().first() or {}
+    # загрузка вперёд: сегодня + 6 дней
+    fa = bs.day_bounds(today)[0]
+    fb = fa + timedelta(days=7)
+    work = 0
+    for i in range(7):
+        for x, y in bs._work_intervals(r, today + timedelta(days=i)):
+            work += max(0, int((y - x).total_seconds() // 60))
+    busy = db.execute(text("""
+        SELECT COALESCE(sum(EXTRACT(EPOCH FROM (end_at - start_at)) / 60), 0)
+        FROM bookings WHERE resource_id = :r AND status NOT IN ('cancelled', 'no_show')
+          AND start_at >= :a AND start_at < :b
+    """), {"r": str(r.id), "a": fa, "b": fb}).scalar() or 0
+    ahead = db.execute(text("""
+        SELECT count(*) FROM bookings WHERE resource_id = :r AND status NOT IN ('cancelled', 'no_show')
+          AND start_at >= :a AND start_at < :b
+    """), {"r": str(r.id), "a": bs.now_utc(), "b": fb}).scalar() or 0
+    best = max(range(7), key=lambda i: wd[i]) if any(wd) else None
+    return {
+        "series": series,
+        "prev": {"visits": int(prev.get("v") or 0), "revenue": round(float(prev.get("rev") or 0))},
+        "weekdays": [{"day": WD_SHORT[i], "visits": wd[i]} for i in range(7)],
+        "best_weekday": WD_SHORT[best] if best is not None else None,
+        "week_ahead": {"bookings": int(ahead), "busy_min": int(busy), "work_min": work,
+                       "load_pct": min(100, round(float(busy) * 100 / work)) if work else 0},
     }
 
 

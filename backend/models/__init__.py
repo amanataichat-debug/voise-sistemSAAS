@@ -123,7 +123,7 @@ from .admin_audit import AdminAuditLog
 from .booking import BookingResource, Booking, BookingPage, SalonMedia, BookingBlock, BookingRoom, BookingConfirmation
 
 # Сотрудники кабинета: вход по своей почте, права по разделам, место 150 сом/мес (ветка 1811-niche-admin-speed)
-from .team import TeamMember
+from .team import TeamMember, TeamRole
 
 # Заказы магазинов и доставки (ветка 1811-niche-admin-speed)
 from .order import Order, OrderSettings

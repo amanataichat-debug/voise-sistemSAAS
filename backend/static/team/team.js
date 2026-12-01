@@ -11,10 +11,11 @@
 
   var root = null;
   var st = { data: null, busy: false };
-  var PERM_ICONS = { inbox: 'inbox', crm: 'users', booking: 'calendar', booking_setup: 'clock', booking_own: 'user-round', orders: 'shopping-cart', catalog: 'package', analytics: 'chart-column', finance: 'banknote', activity: 'history' };
+  var PERM_ICONS = { inbox: 'inbox', crm: 'users', booking: 'calendar', booking_setup: 'clock', booking_own: 'user-round', orders: 'shopping-cart', catalog: 'package', analytics: 'chart-column', finance: 'banknote', activity: 'history', team: 'users' };
+  var MASTER = 'booking_own';   // «Свой журнал (мастер)» — ни с чем не совмещается (сервер проверяет то же)
   // Готовые роли. Мастер — только свой журнал (кабинет мастера на телефоне), бухгалтер — финансы.
   var PRESETS = [
-    { id: 'manager', title: 'Управляющий', perms: ['inbox', 'crm', 'booking', 'booking_setup', 'orders', 'catalog', 'analytics', 'finance', 'activity'] },
+    { id: 'manager', title: 'Управляющий', perms: ['inbox', 'crm', 'booking', 'booking_setup', 'orders', 'catalog', 'analytics', 'finance', 'activity', 'team'] },
     { id: 'admin', title: 'Администратор', perms: ['inbox', 'crm', 'booking', 'booking_setup', 'orders', 'catalog', 'analytics'] },
     { id: 'master', title: 'Мастер', perms: ['booking_own'] },
     { id: 'accountant', title: 'Бухгалтер', perms: ['finance', 'analytics'] },
@@ -107,12 +108,14 @@
     var third = inc
       ? '<div class="tm-stat"><div class="k">Тариф</div><div class="v tm-plan">' + esc(d.plan_name || '') + (d.plan_until ? ' <small>до ' + esc(fmtDay(d.plan_until)) + '</small>' : '') + '</div></div>'
       : '<div class="tm-stat' + (low ? ' warn' : '') + '"><div class="k">На кошельке</div><div class="v">' + esc(d.free ? '—' : som(d.wallet_som)) + '</div></div>';
+    if (d.limited) { drawLimited(); return; }
     var html = '<section class="tm-hero">' +
       '<div class="tm-hero-ic">' + icon('users') + '</div>' +
       '<div class="tm-hero-main"><h2>Ваша команда</h2><p>У каждого сотрудника свой вход по email и паролю и только те разделы, которые вы открыли. ' +
       'Деньги, тариф, настройки бота и каналы видите только вы.</p></div>' +
+      '<div class="tm-hero-btns"><button type="button" class="btn" id="tm-roles">' + icon('star') + '<span>Роли' + ((d.roles || []).length ? ' · ' + d.roles.length : '') + '</span></button>' +
       '<button type="button" class="btn btn-primary" id="tm-add"' + (d.can_add ? '' : ' disabled title="' + esc(addTitle) + '"') + '>' +
-      icon('user-plus') + '<span>Добавить сотрудника</span></button>' +
+      icon('user-plus') + '<span>Добавить сотрудника</span></button></div>' +
       '<div class="tm-stats">' +
       '<div class="tm-stat' + (full ? ' warn' : '') + '"><div class="k">Сотрудники</div><div class="v">' + active +
         (inc && !d.limit ? ' <small>без лимита</small>' : ' <small>из ' + (inc ? d.limit : d.max_members) + '</small>') + '</div></div>' +
@@ -142,6 +145,9 @@
     }
     root.innerHTML = html;
     var add = document.getElementById('tm-add'), add2 = document.getElementById('tm-add2');
+    var rb = document.getElementById('tm-roles');
+    if (rb) rb.addEventListener('click', rolesManager);
+    bindToggles();
     if (add) add.addEventListener('click', function () { editor(null); });
     if (add2) add2.addEventListener('click', function () { editor(null); });
     Array.prototype.forEach.call(root.querySelectorAll('[data-give-login]'), function (b) {
@@ -162,6 +168,40 @@
   }
 
   function find(id) { return (st.data.members || []).filter(function (m) { return m.id === id; })[0]; }
+  function roleOf(id) { return (st.data.roles || []).filter(function (r) { return r.id === id; })[0]; }
+
+  // Выбор разделов: «Свой журнал (мастер)» — отдельная роль. Отметили его — остальные снимаются, отметили
+  // другой раздел — снимается он. Возвращает текст подсказки, если что-то сняли.
+  function togglePerm(chosen, k) {
+    var on = !chosen[k], note = '';
+    if (on && k === MASTER) {
+      if (Object.keys(chosen).some(function (x) { return chosen[x] && x !== MASTER; })) note = 'Мастер видит только свой журнал — другие разделы сняты';
+      Object.keys(chosen).forEach(function (x) { chosen[x] = false; });
+    } else if (on && chosen[MASTER]) {
+      chosen[MASTER] = false;
+      note = '«Свой журнал (мастер)» снят: мастер не совмещается с другими разделами';
+    }
+    chosen[k] = on;
+    return note;
+  }
+  function permGrid(perms, chosen) {
+    return '<div class="tm-pgrid">' + perms.map(function (p) {
+      return '<label class="tm-pcard' + (chosen[p.key] ? ' on' : '') + (p.key === MASTER ? ' master' : '') + '" data-perm="' + p.key + '">' +
+        '<input type="checkbox"' + (chosen[p.key] ? ' checked' : '') + '><span class="box">' + icon('check') + '</span>' +
+        '<span><span class="t">' + icon(PERM_ICONS[p.key] || 'check') + esc(p.title) + '</span><span class="d">' + esc(p.hint) + '</span></span></label>';
+    }).join('') + '</div>' +
+      '<div class="tm-master-note" hidden>' + icon('user-round') + '<span><b>Роль «Мастер»:</b> видит только свои записи, график команды и свою статистику, меняет только свой профиль. ' +
+      'Журнал салона, клиенты, касса и настройки ему закрыты.</span></div>';
+  }
+  function syncGrid(el, chosen) {
+    Array.prototype.forEach.call(el.querySelectorAll('.tm-pcard'), function (c) {
+      var on = !!chosen[c.getAttribute('data-perm')];
+      c.classList.toggle('on', on);
+      c.querySelector('input').checked = on;
+    });
+    var n = el.querySelector('.tm-master-note');
+    if (n) n.hidden = !chosen[MASTER];
+  }
 
   // Мастер журнала, чьи записи видит этот вход (один вход — один мастер). «Свой журнал» без мастера —
   // сотрудник войдёт и увидит «вход не привязан»: показываем это прямо в карточке с кнопкой «Выбрать».
@@ -186,11 +226,12 @@
     if (m.master) {
       return '<div class="tm-master">' + icon('calendar') + '<span>Мастер в журнале: <b>' + esc(m.master.name) + '</b>' +
         (m.master.is_active ? '' : ' · карточка выключена') + '</span>' +
-        '<button type="button" class="btn btn-ghost btn-sm" data-pick-master="' + esc(m.id) + '">Сменить</button></div>';
+        (st.data.limited ? '' : '<button type="button" class="btn btn-ghost btn-sm" data-pick-master="' + esc(m.id) + '">Сменить</button>') + '</div>';
     }
     if (!own) return '';
-    return '<div class="tm-master warn">' + icon('triangle-alert') + '<span><b>Не привязан к мастеру.</b> Войдёт, но не увидит записи — выберите, кто он в журнале.</span>' +
-      '<button type="button" class="btn btn-primary btn-sm" data-pick-master="' + esc(m.id) + '">Выбрать мастера</button></div>';
+    return '<div class="tm-master warn">' + icon('triangle-alert') + '<span><b>Не привязан к мастеру.</b> Войдёт, но не увидит записи — ' +
+      (st.data.limited ? 'попросите владельца выбрать, кто он в журнале.' : 'выберите, кто он в журнале.') + '</span>' +
+      (st.data.limited ? '' : '<button type="button" class="btn btn-primary btn-sm" data-pick-master="' + esc(m.id) + '">Выбрать мастера</button>') + '</div>';
   }
 
   function masterOptions(m) {
@@ -241,7 +282,8 @@
     return '<div class="tm-card' + (m.is_active ? '' : ' off') + '">' +
       '<div class="tm-ava" style="background:' + colorOf(m.email) + '">' + esc(initials(m.name)) + (m.online ? '<span class="dot"></span>' : '') + '</div>' +
       '<div class="tm-main">' +
-      '<div class="tm-name">' + esc(m.name) + (m.role_title ? '<span class="tm-role">· ' + esc(m.role_title) + '</span>' : '') + status + '</div>' +
+      '<div class="tm-name">' + esc(m.name) + (m.role_title ? '<span class="tm-role">· ' + esc(m.role_title) + '</span>' : '') +
+      (m.role_id && roleOf(m.role_id) ? '<span class="tm-pill role">' + icon('star') + 'роль</span>' : '') + status + '</div>' +
       '<div class="tm-sub"><span>' + icon('mail') + esc(m.email) + '</span>' + (m.phone ? '<span>' + icon('phone') + esc(fmtPhone(m.phone)) + '</span>' : '') + '</div>' +
       '<div class="tm-perms">' + (m.permissions || []).map(function (k) {
         return '<span class="tm-perm">' + icon(PERM_ICONS[k] || 'check') + esc(permTitle(k)) + '</span>';
@@ -250,23 +292,135 @@
       (meta.length ? '<div class="tm-meta">' + meta.map(function (x) { return '<span>' + x + '</span>'; }).join('') + '</div>' : '') +
       '</div>' +
       '<div class="tm-actions">' +
-      (m.is_active ? '<button type="button" class="btn btn-sm" data-edit="' + esc(m.id) + '">' + icon('pencil') + '<span class="vf-desktop-only">Изменить</span></button>'
-        : '<button type="button" class="btn btn-primary btn-sm" data-on="' + esc(m.id) + '">' + icon('power') + '<span>Включить</span></button>') +
+      accessSwitch(m) +
+      (m.is_active && !st.data.limited ? '<button type="button" class="btn btn-sm" data-edit="' + esc(m.id) + '">' + icon('pencil') + '<span class="vf-desktop-only">Изменить</span></button>' : '') +
       '<button type="button" class="btn btn-ghost btn-icon" data-more="' + esc(m.id) + '" aria-label="Ещё">' + icon('ellipsis') + '</button>' +
       '</div></div>';
   }
 
   function moreMenu(btn, m) {
     if (!m || !window.VF) return;
-    var items = [
+    var items = st.data.limited ? [{ label: 'Новый пароль', icon: 'key-round', onClick: function () { newPassword(m); } }] : [
       { label: 'Изменить разделы и данные', icon: 'pencil', onClick: function () { editor(m); } },
       { label: 'Новый пароль', icon: 'key-round', onClick: function () { newPassword(m); } }
     ];
     if (m.is_active) items.push({ label: 'Выключить доступ', icon: 'power', onClick: function () { deactivate(m); } });
     else items.push({ label: 'Включить доступ', icon: 'power', onClick: function () { activate(m); } });
-    items.push({ sep: true });
-    items.push({ label: 'Удалить сотрудника', icon: 'trash-2', danger: true, onClick: function () { remove(m); } });
+    if (!st.data.limited) {
+      items.push({ sep: true });
+      items.push({ label: 'Удалить сотрудника', icon: 'trash-2', danger: true, onClick: function () { remove(m); } });
+    }
     VF.menu(btn, items);
+  }
+
+  // Переключатель «Вход» прямо на карточке: выключить доступ сотруднику — одно нажатие (и подтверждение)
+  function accessSwitch(m) {
+    return '<label class="tm-switch" title="' + (m.is_active ? 'Вход включён — нажмите, чтобы выключить' : 'Вход выключен — нажмите, чтобы включить') + '">' +
+      '<input type="checkbox" data-toggle="' + esc(m.id) + '"' + (m.is_active ? ' checked' : '') + '><span class="tr"></span>' +
+      '<span class="lb">' + (m.is_active ? 'Вход вкл.' : 'Вход выкл.') + '</span></label>';
+  }
+  function bindToggles() {
+    Array.prototype.forEach.call(root.querySelectorAll('[data-toggle]'), function (t) {
+      t.addEventListener('change', function () {
+        var m = find(t.getAttribute('data-toggle'));
+        t.checked = !!(m && m.is_active);          // состояние меняет только ответ сервера
+        if (!m) return;
+        if (m.is_active) deactivate(m); else activate(m);
+      });
+    });
+  }
+
+  // Управляющий (раздел «Сотрудники»): только мастера — вход вкл/выкл и новый пароль
+  function drawLimited() {
+    var d = st.data, members = d.members || [];
+    root.innerHTML = '<section class="tm-hero lim"><div class="tm-hero-ic">' + icon('users') + '</div>' +
+      '<div class="tm-hero-main"><h2>Мастера салона</h2><p>Здесь можно включить или выключить мастеру вход в его кабинет и поставить новый пароль. ' +
+      'Добавить сотрудника и поменять разделы может владелец кабинета.</p></div></section>' +
+      (members.length ? '<div class="tm-list">' + members.map(memberCard).join('') + '</div>'
+        : '<div class="tm-empty"><div class="ic-big">' + icon('users') + '</div><h3>Мастеров со своим входом пока нет</h3><p>Их добавляет владелец кабинета.</p></div>');
+    Array.prototype.forEach.call(root.querySelectorAll('[data-more]'), function (b) {
+      b.addEventListener('click', function () { moreMenu(b, find(b.getAttribute('data-more'))); });
+    });
+    bindToggles();
+  }
+
+  // ── свои роли владельца ──
+  function rolesManager() {
+    var dlg = dialog('<div class="vf-dialog-head"><div><h3>Роли сотрудников</h3><div class="muted" style="font-size:13px;margin-top:4px">' +
+      'Своя роль — набор разделов: «Массажист», «Старший администратор». Измените роль — разделы поменяются у всех сотрудников с ней.</div></div>' +
+      '<button type="button" class="btn btn-ghost btn-icon btn-sm" data-close aria-label="Закрыть">' + icon('x') + '</button></div>' +
+      '<div class="vf-dialog-body" id="tm-rl"></div>' +
+      '<div class="vf-dialog-foot"><button type="button" class="btn" data-close>Закрыть</button>' +
+      '<button type="button" class="btn btn-primary" id="tm-rl-new">' + icon('plus') + '<span>Новая роль</span></button></div>', 'vf-dialog-md');
+    function paint() {
+      var roles = st.data.roles || [];
+      dlg.el.querySelector('#tm-rl').innerHTML = roles.length ? '<div class="tm-rlist">' + roles.map(function (r) {
+        return '<div class="tm-rrow"><div class="b"><b>' + icon('star') + esc(r.title) + '</b><span>' + esc(r.permissions.map(permTitle).join(', ')) +
+          (r.members ? ' · ' + r.members + ' ' + (r.members === 1 ? 'сотрудник' : 'сотр.') : '') + '</span></div>' +
+          '<button type="button" class="btn btn-sm" data-rl-edit="' + esc(r.id) + '">' + icon('pencil') + '<span>Изменить</span></button>' +
+          '<button type="button" class="btn btn-ghost btn-icon btn-sm" data-rl-del="' + esc(r.id) + '" aria-label="Удалить">' + icon('trash-2') + '</button></div>';
+      }).join('') + '</div>'
+        : '<div class="tm-empty sm"><p>Своих ролей пока нет. Готовые («Администратор», «Мастер», «Бухгалтер»…) есть в окне сотрудника — свою роль сделайте, если нужен другой набор разделов.</p></div>';
+      Array.prototype.forEach.call(dlg.el.querySelectorAll('[data-rl-edit]'), function (b) {
+        b.addEventListener('click', function () { roleEditor(roleOf(b.getAttribute('data-rl-edit')), null, function () { paint(); draw(); }); });
+      });
+      Array.prototype.forEach.call(dlg.el.querySelectorAll('[data-rl-del]'), function (b) {
+        b.addEventListener('click', function () {
+          var r = roleOf(b.getAttribute('data-rl-del'));
+          if (!r) return;
+          VF.confirm({ title: 'Удалить роль «' + r.title + '»?', message: r.members ? 'У сотрудников с этой ролью разделы останутся как есть.' : 'Сотрудников с этой ролью нет.',
+            confirmText: 'Удалить', danger: true, icon: 'trash-2' }).then(function (ok) {
+            if (!ok) return;
+            call('DELETE', '/roles/' + r.id).then(function (res) {
+              if (!res.ok) { toast(errOf(res).text, 'error'); return; }
+              st.data = res.data.team; paint(); draw();
+            });
+          });
+        });
+      });
+    }
+    dlg.el.querySelector('#tm-rl-new').addEventListener('click', function () { roleEditor(null, null, function () { paint(); draw(); }); });
+    paint();
+  }
+
+  function roleEditor(r, pre, done) {
+    var d = st.data, chosen = {};
+    ((r && r.permissions) || (pre && pre.perms) || []).forEach(function (k) { chosen[k] = true; });
+    var perms = (d.permissions || []).filter(function (p) { return p.available || chosen[p.key]; });
+    var dlg = dialog('<div class="vf-dialog-head"><div><h3>' + (r ? 'Роль «' + esc(r.title) + '»' : 'Новая роль') + '</h3>' +
+      '<div class="muted" style="font-size:13px;margin-top:4px">' + (r && r.members ? 'Изменения сразу коснутся ' + r.members + ' сотр. с этой ролью' : 'Название и разделы, которые откроет роль') + '</div></div>' +
+      '<button type="button" class="btn btn-ghost btn-icon btn-sm" data-close aria-label="Закрыть">' + icon('x') + '</button></div>' +
+      '<div class="vf-dialog-body tm-form"><div class="field"><label class="label" for="tm-rt">Название роли</label>' +
+      '<input class="input" id="tm-rt" maxlength="80" placeholder="Например: Массажист, Старший администратор" value="' + esc((r && r.title) || (pre && pre.title) || '') + '"></div>' +
+      '<div class="label" style="margin:2px 0 8px">Разделы роли</div>' + permGrid(perms, chosen) +
+      '<div id="tm-rt-err" class="hint" style="color:var(--vf-danger);font-size:13px;margin-top:10px" hidden></div></div>' +
+      '<div class="vf-dialog-foot"><button type="button" class="btn" data-close>Отмена</button>' +
+      '<button type="button" class="btn btn-primary" id="tm-rt-save">' + (r ? 'Сохранить' : 'Создать роль') + '</button></div>', 'vf-dialog-lg tm-dlg');
+    var el = dlg.el;
+    syncGrid(el, chosen);
+    Array.prototype.forEach.call(el.querySelectorAll('.tm-pcard'), function (c) {
+      c.addEventListener('click', function (e) {
+        e.preventDefault();
+        var note = togglePerm(chosen, c.getAttribute('data-perm'));
+        if (note) toast(note);
+        syncGrid(el, chosen);
+      });
+    });
+    el.querySelector('#tm-rt-save').addEventListener('click', function () {
+      var b = this, err = el.querySelector('#tm-rt-err');
+      var body = { title: el.querySelector('#tm-rt').value.trim(), permissions: Object.keys(chosen).filter(function (k) { return chosen[k]; }) };
+      if (!body.title) { err.textContent = 'Назовите роль'; err.hidden = false; return; }
+      if (!body.permissions.length) { err.textContent = 'Отметьте хотя бы один раздел'; err.hidden = false; return; }
+      b.disabled = true;
+      call(r ? 'PATCH' : 'POST', r ? '/roles/' + r.id : '/roles', body).then(function (res) {
+        b.disabled = false;
+        if (!res.ok) { err.textContent = errOf(res).text; err.hidden = false; return; }
+        st.data = res.data.team || st.data;
+        dlg.close();
+        toast(r ? 'Роль сохранена' + (r.members ? ': разделы обновлены у сотрудников с ней' : '') : 'Роль «' + res.data.role.title + '» создана', 'success');
+        if (done) done(res.data.role);
+      });
+    });
   }
 
   // ── окно добавления / правки ──────────────────────────────────────────
@@ -290,14 +444,16 @@
     var chosen = {};
     (m ? m.permissions : ['inbox', 'crm']).forEach(function (k) { chosen[k] = true; });
     var seenSets = {};
-    var presets = PRESETS.map(function (p) {
+    var selectedRole = m && m.role_id && roleOf(m.role_id) ? m.role_id : null;
+    var custom = (d.roles || []).map(function (r) { return { id: 'role:' + r.id, roleId: r.id, title: r.title, perms: r.permissions.slice(), custom: true }; });
+    var presets = custom.concat(PRESETS.map(function (p) {
       var ok = p.perms.filter(function (k) { return perms.some(function (x) { return x.key === k; }); });
       var sig = ok.slice().sort().join();
       // без нужных разделов роль не показываем; одинаковые наборы (Управляющий без «Финансов») — один раз
       if (!ok.length || seenSets[sig] || (p.id === 'accountant' && ok.indexOf('finance') < 0)) return null;
       seenSets[sig] = true;
       return Object.assign({}, p, { perms: ok });
-    }).filter(Boolean);
+    }).filter(Boolean));
     var activeNow = (d.members || []).filter(function (x) { return x.is_active; }).length;
     var cost = !isNew || d.free ? ''
       : d.included
@@ -328,31 +484,27 @@
         '<div class="hint">Для роли «Мастер»: сотрудник увидит записи и график этого мастера. Администратору — «не мастер».</div></div>' : '') +
       '<div class="label" style="margin:2px 0 8px">Что откроем сотруднику</div>' +
       (presets.length ? '<div class="tm-presets">' + presets.map(function (p) {
-        return '<button type="button" class="tm-preset" data-preset="' + p.id + '">' + esc(p.title) + '</button>';
+        return '<button type="button" class="tm-preset' + (p.custom ? ' custom' : '') + '" data-preset="' + esc(p.id) + '">' + (p.custom ? icon('star') : '') + esc(p.title) + '</button>';
       }).join('') + '</div>' : '') +
-      '<div class="tm-pgrid">' + perms.map(function (p) {
-        return '<label class="tm-pcard' + (chosen[p.key] ? ' on' : '') + '" data-perm="' + p.key + '">' +
-          '<input type="checkbox"' + (chosen[p.key] ? ' checked' : '') + '><span class="box">' + icon('check') + '</span>' +
-          '<span><span class="t">' + icon(PERM_ICONS[p.key] || 'check') + esc(p.title) + '</span><span class="d">' + esc(p.hint) + '</span></span></label>';
-      }).join('') + '</div>' +
+      permGrid(perms, chosen) +
       '<div class="hint" style="margin:10px 0 14px">Всегда закрыто: кошелёк и оплата, тариф, настройки бота и каналов, телефония, другие сотрудники.</div>' +
       cost +
       '<div id="tm-err" class="hint" style="color:var(--vf-danger);font-size:13px;margin-top:10px" hidden></div>' +
       '</form>' +
-      '<div class="vf-dialog-foot"><button type="button" class="btn" data-close>Отмена</button>' +
+      '<div class="vf-dialog-foot"><button type="button" class="btn btn-ghost tm-saverole" id="tm-saverole">' + icon('star') + '<span>Сохранить как роль</span></button>' +
+      '<button type="button" class="btn" data-close>Отмена</button>' +
       '<button type="button" class="btn btn-primary" id="tm-save">' + (isNew ? (d.free || d.included ? 'Добавить' : 'Добавить за ' + d.seat_som + ' сом') : 'Сохранить') + '</button></div>',
       'vf-dialog-lg tm-dlg');
     var el = dlg.el;
+    function sig() { return Object.keys(chosen).filter(function (k) { return chosen[k]; }).sort().join(); }
     function sync() {
-      Array.prototype.forEach.call(el.querySelectorAll('.tm-pcard'), function (c) {
-        var on = !!chosen[c.getAttribute('data-perm')];
-        c.classList.toggle('on', on);
-        c.querySelector('input').checked = on;
-      });
+      syncGrid(el, chosen);
+      var r = selectedRole && roleOf(selectedRole);
+      if (r && r.permissions.slice().sort().join() !== sig()) selectedRole = null;   // разделы поменяли — уже не «по роли»
       Array.prototype.forEach.call(el.querySelectorAll('.tm-preset'), function (b) {
         var p = presets.filter(function (x) { return x.id === b.getAttribute('data-preset'); })[0];
-        var same = p && Object.keys(chosen).filter(function (k) { return chosen[k]; }).sort().join() === p.perms.slice().sort().join();
-        b.classList.toggle('on', !!same);
+        var on = p && (selectedRole ? p.roleId === selectedRole : !p.custom && p.perms.slice().sort().join() === sig());
+        b.classList.toggle('on', !!on);
       });
     }
     var touched = false;            // владелец сам трогал разделы — выбор мастера их не перезаписывает
@@ -360,8 +512,8 @@
       c.addEventListener('click', function (e) {
         e.preventDefault();
         touched = true;
-        var k = c.getAttribute('data-perm');
-        chosen[k] = !chosen[k];
+        var note = togglePerm(chosen, c.getAttribute('data-perm'));
+        if (note) toast(note);
         sync();
       });
     });
@@ -372,8 +524,9 @@
         touched = true;
         chosen = {};
         p.perms.forEach(function (k) { chosen[k] = true; });
+        selectedRole = p.roleId || null;
         var role = el.querySelector('#tm-role');
-        if (role && !role.value.trim()) role.value = p.title;
+        if (role && (!role.value.trim() || p.custom || presets.some(function (x) { return x.title === role.value.trim(); }))) role.value = p.title;
         sync();
       });
     });
@@ -388,8 +541,9 @@
       var x = (d.masters || []).filter(function (r) { return r.id === msel.value; })[0];
       var nm = el.querySelector('#tm-name');
       if (x && (!nm.value.trim() || /^\s*(мастер|сотрудник|массажист)\s*\d*\s*$/i.test(nm.value))) nm.value = x.name;
-      if (x && isNew && !touched) { chosen = { booking_own: true }; sync(); }       // новый мастер — роль «Мастер»
-      else if (x && !chosen.booking_own && !chosen.booking) { chosen.booking_own = true; sync(); }
+      // выбрали мастера: пока разделы не трогали (или ничего не отмечено) — роль «Мастер»
+      var none = !Object.keys(chosen).some(function (k) { return chosen[k]; });
+      if (x && ((isNew && !touched) || none)) { chosen = { booking_own: true }; selectedRole = null; sync(); }
       var role = el.querySelector('#tm-role');
       if (x && role && !role.value.trim()) role.value = 'Мастер';
     });
@@ -398,6 +552,21 @@
       el.querySelector('#tm-master').dispatchEvent(new Event('change'));
       setTimeout(function () { var em = el.querySelector('#tm-email'); if (em) em.focus(); }, 80);
     }
+    el.querySelector('#tm-saverole').addEventListener('click', function () {
+      var permsOut = Object.keys(chosen).filter(function (k) { return chosen[k]; });
+      if (!permsOut.length) { showErr('Отметьте разделы, которые войдут в роль'); return; }
+      roleEditor(null, { title: el.querySelector('#tm-role').value.trim(), perms: permsOut }, function (r) {
+        presets.unshift({ id: 'role:' + r.id, roleId: r.id, title: r.title, perms: r.permissions.slice(), custom: true });
+        var box = el.querySelector('.tm-presets');
+        if (box) box.insertAdjacentHTML('afterbegin', '<button type="button" class="tm-preset custom" data-preset="role:' + esc(r.id) + '">' + icon('star') + esc(r.title) + '</button>');
+        var nb = el.querySelector('[data-preset="role:' + r.id + '"]');
+        if (nb) nb.addEventListener('click', function () { chosen = {}; r.permissions.forEach(function (k) { chosen[k] = true; }); selectedRole = r.id; el.querySelector('#tm-role').value = r.title; sync(); });
+        chosen = {}; r.permissions.forEach(function (k) { chosen[k] = true; });
+        selectedRole = r.id;
+        el.querySelector('#tm-role').value = r.title;
+        sync();
+      });
+    });
     var form = el.querySelector('#tm-form');
     form.addEventListener('submit', function (e) { e.preventDefault(); save(); });
     el.querySelector('#tm-save').addEventListener('click', save);
@@ -421,6 +590,8 @@
           showErr('Выберите мастера в журнале — без него «Свой журнал» пустой'); msel.focus(); return;
         }
       }
+      if (selectedRole) body.role_id = selectedRole;
+      else if (m && m.role_id) body.role_id = '';
       if (isNew) {
         var pw = el.querySelector('#tm-pw').value.trim();
         if (pw && pw.length < 6) { showErr('Пароль — не короче 6 символов'); el.querySelector('#tm-pw').focus(); return; }

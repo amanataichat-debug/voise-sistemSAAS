@@ -76,10 +76,14 @@ PERMISSIONS: List[Dict[str, str]] = [
      "hint": "Выручка, расходы, зарплаты мастеров и прибыль — для бухгалтера и управляющего"},
     {"key": "activity", "title": "Журнал действий", "icon": "history",
      "hint": "Кто что сделал: записи, переносы, отмены, цены, мастера, сотрудники — для управляющего"},
+    {"key": "team", "title": "Сотрудники", "icon": "users",
+     "hint": "Включать и выключать вход мастерам, ставить им новый пароль — для управляющего"},
 ]
 PERM_KEYS = tuple(p["key"] for p in PERMISSIONS)
 BOOKING_PERMS = ("booking", "booking_setup")
-BOOKING_MODULE_PERMS = ("booking", "booking_setup", "booking_own", "activity")   # видны, когда включена запись
+BOOKING_MODULE_PERMS = ("booking", "booking_setup", "booking_own", "activity", "team")   # видны, когда включена запись
+MASTER_PERM = "booking_own"     # роль «Мастер»: только свой журнал — ни с чем не совмещается (01.12.2026)
+TEAM_PERM = "team"              # управляющий: вкл/выкл и пароль мастерам
 
 # Страница кабинета раздела: меню и нижние вкладки сотрудника, «домашняя» страница после входа
 SECTION_PAGES = [
@@ -94,6 +98,7 @@ SECTION_PAGES = [
     ("finance", "/static/finance.html", "banknote", "Финансы", "Каржы"),
     ("payroll", "/static/payroll.html", "hand-coins", "Зарплата", "Айлык"),
     ("activity", "/static/activity.html", "history", "Журнал действий", "Аракеттер журналы"),
+    ("team", "/static/team.html", "users", "Сотрудники", "Кызматкерлер"),
 ]
 
 
@@ -108,6 +113,9 @@ STAFF_RULES = [
     _rule("GET", r"^/api/business/profile/?$"),
     _rule("GET", r"^/api/agent/list/?$"),
     _rule("GET POST", r"^/api/team/me(/password)?/?$"),
+    # управляющий («Сотрудники»): список и вкл/выкл/пароль — только мастерам (проверяет api/team.py)
+    _rule("GET", r"^/api/team/?$", "team"),
+    _rule("POST", r"^/api/team/[0-9a-fA-F-]{36}/(deactivate|activate|password|send-access)/?$", "team"),
     _rule("GET", r"^/api/push/key/?$"),                                     # уведомления на телефон сотрудника
     _rule("POST", r"^/api/push/(subscribe|unsubscribe|test)/?$"),
     # — чаты —
@@ -232,6 +240,64 @@ def clean_permissions(perms) -> List[str]:
     """Только известные разделы, в порядке PERMISSIONS, без повторов."""
     got = {str(p).strip() for p in (perms or []) if p}
     return [k for k in PERM_KEYS if k in got]
+
+
+MASTER_ONLY_MESSAGE = ("Роль «Мастер» — только свой журнал: мастер видит свои записи и меняет только свой профиль. "
+                       "Уберите другие разделы или снимите «Свой журнал (мастер)».")
+
+
+def check_master_only(perms) -> None:
+    """«Свой журнал (мастер)» не совмещается ни с чем: с журналом салона, настройками или кассой массажист
+    видел чужие записи и правил «Страницу салона» (Тай Сабай, 01.12.2026)."""
+    perms = clean_permissions(perms)
+    if MASTER_PERM in perms and len(perms) > 1:
+        raise TeamError("master_only", MASTER_ONLY_MESSAGE)
+
+
+def is_master_only(perms) -> bool:
+    return clean_permissions(perms) == [MASTER_PERM]
+
+
+def fix_mixed_master_permissions(engine) -> int:
+    """Старые сотрудники с «Свой журнал» + другими разделами: привязан к мастеру журнала — остаётся только
+    «Свой журнал»; не привязан — «Свой журнал» снимается (без мастера он пустой). Атомарно (FOR UPDATE
+    в CTE: воркеры не задвоят), в журнал действий — по строке на сотрудника. Возвращает, скольких поправили."""
+    from sqlalchemy import text as _t
+    from backend.db.session import SessionLocal
+    db = SessionLocal()
+    fixed = 0
+    try:
+        rows = db.execute(_t("""
+            WITH old AS (
+                SELECT tm.id, tm.permissions,
+                       EXISTS (SELECT 1 FROM booking_resources br WHERE br.team_member_id = tm.id) AS linked
+                FROM team_members tm
+                WHERE tm.permissions ? 'booking_own' AND jsonb_array_length(tm.permissions) > 1
+                FOR UPDATE OF tm)
+            UPDATE team_members t SET permissions = CASE WHEN old.linked THEN '["booking_own"]'::jsonb
+                                                       ELSE t.permissions - 'booking_own' END
+            FROM old WHERE t.id = old.id
+            RETURNING t.id, t.owner_id, t.name, old.permissions, old.linked
+        """)).fetchall()
+        from backend.services import activity
+        for mid, owner_id, name, old, linked in rows:
+            fixed += 1
+            was = _perm_titles(clean_permissions(old))
+            activity.log(db, owner_id, "team.update", "team",
+                         f"{name}: разделы приведены к роли " + ("«Мастер» — только свой журнал" if linked
+                                                                 else "без «Свой журнал» (не привязан к мастеру)")
+                         + f" (было: {was})", object_id=mid, actor=activity._actor("system"))
+        db.commit()
+        for r in rows:
+            invalidate(r[0])
+        if fixed:
+            logger.warning(f"[TEAM] {fixed} сотрудник(ов): «Свой журнал» больше не совмещается с другими разделами")
+    except Exception as e:
+        db.rollback()
+        logger.error(f"[TEAM] fix mixed master permissions: {e}")
+    finally:
+        db.close()
+    return fixed
 
 
 def sections(perms: Iterable[str], catalog_title: Optional[str] = None) -> List[Dict[str, str]]:
@@ -619,6 +685,7 @@ def member_dict(m, now: Optional[datetime] = None) -> Dict[str, Any]:
         "last_login_at": _seen_text(m.last_login_at, now), "last_seen_at": seen.isoformat() if seen else None,
         "online": bool(m.is_active and seen and now - seen < timedelta(minutes=10)),
         "created_at": _aware(m.created_at).isoformat() if m.created_at else None,
+        "role_id": str(m.role_id) if getattr(m, "role_id", None) else None,
     }
 
 
@@ -746,6 +813,92 @@ def sync_master_name(db: Session, owner_id, resource, old_name: Optional[str]) -
         invalidate(m.id)
 
 
+# ───────────────────────────── свои роли владельца ─────────────────────────────
+
+ROLE_LIMIT = 30
+
+
+def list_roles(db: Session, owner_id) -> List[Any]:
+    from backend.models.team import TeamRole
+    try:
+        return db.query(TeamRole).filter(TeamRole.owner_id == owner_id).order_by(TeamRole.created_at).all()
+    except Exception as e:
+        db.rollback()
+        logger.warning(f"[TEAM] roles of {owner_id}: {e}")
+        return []
+
+
+def get_role(db: Session, owner_id, role_id, missing_ok: bool = False):
+    from backend.models.team import TeamRole
+    try:
+        rid = uuid.UUID(str(role_id))
+    except (ValueError, TypeError):
+        if missing_ok:
+            return None
+        raise TeamError("role_not_found", "Роль не найдена — обновите страницу", 404)
+    r = db.query(TeamRole).filter(TeamRole.id == rid, TeamRole.owner_id == owner_id).first()
+    if r is None and not missing_ok:
+        raise TeamError("role_not_found", "Роль не найдена — обновите страницу", 404)
+    return r
+
+
+def role_dict(r, counts: Optional[Dict[str, int]] = None) -> Dict[str, Any]:
+    return {"id": str(r.id), "title": r.title, "permissions": clean_permissions(r.permissions),
+            "members": (counts or {}).get(str(r.id), 0)}
+
+
+def _role_title(title) -> str:
+    t = re.sub(r"\s+", " ", (title or "").strip())[:80]
+    if not t:
+        raise TeamError("role_title", "Назовите роль: например, «Массажист» или «Старший администратор»")
+    return t
+
+
+def save_role(db: Session, owner, *, title, permissions, role_id=None) -> Any:
+    """Создать или изменить свою роль. Изменение разделов роли сразу меняет их у всех сотрудников с ней."""
+    from backend.models.team import TeamMember, TeamRole
+    perms = clean_permissions(permissions)
+    if not perms:
+        raise TeamError("no_permissions", "Отметьте хотя бы один раздел для роли")
+    check_master_only(perms)
+    t = _role_title(title)
+    same = [r for r in list_roles(db, owner.id) if r.title.lower() == t.lower() and str(r.id) != str(role_id or "")]
+    if same:
+        raise TeamError("role_exists", f"Роль «{t}» уже есть — выберите другое название")
+    if role_id:
+        r = get_role(db, owner.id, role_id)
+        before = (r.title, _perm_titles(r.permissions))
+        r.title, r.permissions = t, perms
+        members = db.query(TeamMember).filter(TeamMember.owner_id == owner.id, TeamMember.role_id == r.id).all()
+        for m in members:
+            m.permissions = perms
+            m.role_title = t
+            invalidate(m.id)
+        _log(db, owner, "team.role", f"Роль «{t}»: " + (f"было «{before[0]}», " if before[0] != t else "")
+             + f"разделы: {_perm_titles(perms)}" + (f" · у {len(members)} сотр." if members else ""), r.id)
+    else:
+        if len(list_roles(db, owner.id)) >= ROLE_LIMIT:
+            raise TeamError("role_limit", f"Ролей можно сделать до {ROLE_LIMIT}")
+        r = TeamRole(owner_id=owner.id, title=t, permissions=perms)
+        db.add(r)
+        db.flush()
+        _log(db, owner, "team.role", f"Новая роль «{t}»: {_perm_titles(perms)}", r.id)
+    db.commit()
+    db.refresh(r)
+    return r
+
+
+def delete_role(db: Session, owner, role_id) -> None:
+    """Удалить роль. Сотрудники с ней остаются со своими разделами, просто «без роли»."""
+    from backend.models.team import TeamMember
+    r = get_role(db, owner.id, role_id)
+    db.query(TeamMember).filter(TeamMember.owner_id == owner.id, TeamMember.role_id == r.id).update(
+        {"role_id": None}, synchronize_session=False)
+    _log(db, owner, "team.role", f"Роль «{r.title}» удалена", r.id)
+    db.delete(r)
+    db.commit()
+
+
 def seats_cost_money(db: Session, owner) -> bool:
     """Списывает ли добавление сотрудника деньги с кошелька (старые тарифы). У Voksy Beauty места в тарифе,
     у админа — бесплатно: тогда поддержка может заводить сотрудников и при входе в кабинет клиента."""
@@ -754,9 +907,12 @@ def seats_cost_money(db: Session, owner) -> bool:
     return included_terms(db, owner) is None
 
 
-def team_summary(db: Session, owner) -> Dict[str, Any]:
+def team_summary(db: Session, owner, viewer=None) -> Dict[str, Any]:
+    """viewer — id сотрудника-управляющего (раздел «Сотрудники»): видит только мастеров, без ролей и денег."""
     now = _now()
     members = list_members(db, owner.id)
+    if viewer:
+        members = [m for m in members if is_master_only(m.permissions) and str(m.id) != str(viewer)]
     active = [m for m in members if m.is_active]
     free = owner_is_free(owner)
     terms = None if free else included_terms(db, owner)
@@ -769,8 +925,14 @@ def team_summary(db: Session, owner) -> Dict[str, Any]:
         x = by_member.get(str(m.id))
         d["master"] = {"id": x["id"], "name": x["name"], "is_active": x["is_active"]} if x else None
         member_rows.append(d)
+    roles = list_roles(db, owner.id) if not viewer else []
+    role_counts: Dict[str, int] = {}
+    for m in members:
+        if getattr(m, "role_id", None):
+            role_counts[str(m.role_id)] = role_counts.get(str(m.role_id), 0) + 1
     out = {
         "members": member_rows, "masters": masters, "booking_on": booking_on,
+        "roles": [role_dict(r, role_counts) for r in roles], "limited": bool(viewer),
         "seat_som": TEAM_SEAT_SOM, "seat_days": TEAM_SEAT_DAYS, "max_members": TEAM_MAX_MEMBERS,
         "active_count": len(active), "monthly_som": 0 if free else TEAM_SEAT_SOM * len(active),
         "can_add": len(members) < TEAM_MAX_MEMBERS, "free": free, "plan_ok": owner_plan_ok(owner) or free,
@@ -866,16 +1028,22 @@ def _log(db: Session, owner, action: str, summary: str, member_id=None, changes=
 
 def create_member(db: Session, owner, *, name: str, email: str, password: Optional[str] = None,
                   phone: Optional[str] = None, role_title: Optional[str] = None,
-                  permissions=None, master_id=None) -> Tuple[Any, str]:
-    """Добавить сотрудника и оплатить место. Возвращает (сотрудник, пароль — показать один раз)."""
+                  permissions=None, master_id=None, role_id=None) -> Tuple[Any, str]:
+    """Добавить сотрудника и оплатить место. Возвращает (сотрудник, пароль — показать один раз).
+    role_id — своя роль владельца: разделы и должность берутся из неё."""
     from backend.core.security import hash_password
     from backend.models.team import TeamMember
     free = owner_is_free(owner)
     if not owner_plan_ok(owner) and not free:
         raise TeamError("plan_required", "Сотрудники доступны на тарифах Старт, Profi и Voksy Beauty", 402)
+    role = get_role(db, owner.id, role_id) if role_id else None
+    if role is not None:
+        permissions = role.permissions
+        role_title = role_title or role.title
     perms = clean_permissions(permissions)
     if not perms:
         raise TeamError("no_permissions", "Отметьте хотя бы один раздел, с которым будет работать сотрудник")
+    check_master_only(perms)
     clean_name = _clean_name(name)
     key = _check_email(db, email)
     pw = _check_password(password) if password else generate_password()
@@ -896,7 +1064,7 @@ def create_member(db: Session, owner, *, name: str, email: str, password: Option
             raise _need_money_error(owner)
     m = TeamMember(owner_id=owner.id, email=key, name=clean_name, phone=_clean_phone(phone),
                    role_title=(role_title or "").strip()[:80] or None, password_hash=hash_password(pw),
-                   permissions=perms, is_active=True, token_version=1)
+                   permissions=perms, is_active=True, token_version=1, role_id=role.id if role else None)
     db.add(m)
     db.flush()
     result = pay_seat(db, owner.id, m)   # при отказе rollback внутри — сотрудник не создан
@@ -917,8 +1085,18 @@ _KEEP = object()
 
 
 def update_member(db: Session, owner, member_id, *, name=None, phone=None, role_title=None,
-                  permissions=None, email=None, master_id=_KEEP):
+                  permissions=None, email=None, master_id=_KEEP, role_id=_KEEP):
     m = _get_member(db, owner.id, member_id)
+    if role_id is not _KEEP:
+        role = get_role(db, owner.id, role_id) if role_id else None
+        m.role_id = role.id if role else None
+        if role is not None:
+            permissions = role.permissions
+            role_title = role.title
+    elif permissions is not None and m.role_id is not None:
+        role = get_role(db, owner.id, m.role_id, missing_ok=True)
+        if role is None or clean_permissions(role.permissions) != clean_permissions(permissions):
+            m.role_id = None          # разделы поменяли руками — сотрудник больше не «по роли»
     before = {"name": m.name, "phone": m.phone, "role": m.role_title, "email": m.email,
               "permissions": _perm_titles(m.permissions)}
     if master_id is not _KEEP:
@@ -938,6 +1116,7 @@ def update_member(db: Session, owner, member_id, *, name=None, phone=None, role_
         perms = clean_permissions(permissions)
         if not perms:
             raise TeamError("no_permissions", "Отметьте хотя бы один раздел")
+        check_master_only(perms)
         m.permissions = perms
     from backend.services import activity
     after = {"name": m.name, "phone": m.phone, "role": m.role_title, "email": m.email,

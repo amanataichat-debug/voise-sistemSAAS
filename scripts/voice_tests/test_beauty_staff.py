@@ -59,6 +59,34 @@ check("служебные имена", ts.is_generic_name("Мастер 2") and 
       and not ts.is_generic_name("Нурсултан") and not ts.is_generic_name("Мастер Айгуль"))
 
 
+# — роль «Мастер» ни с чем не совмещается (01.12.2026: массажист с «Мастера и график» правил страницу салона) —
+def _raises_master_only(perms):
+    try:
+        ts.check_master_only(perms)
+    except ts.TeamError as e:
+        return e.code == "master_only"
+    return False
+
+
+check("«Свой журнал» + другой раздел — отказ", _raises_master_only(["booking_own", "booking_setup"])
+      and _raises_master_only(["booking_own", "booking"]) and _raises_master_only(["booking_own", "team"]))
+check("только «Свой журнал» или без него — можно", not _raises_master_only(["booking_own"])
+      and not _raises_master_only(["booking", "inbox", "team"]))
+check("раздел «Сотрудники» для управляющего: список и выключить/включить/пароль, но не добавить и не править",
+      A(["team"], "GET", "/api/team") and A(["team"], "POST", f"/api/team/{uuid.uuid4()}/deactivate")
+      and A(["team"], "POST", f"/api/team/{uuid.uuid4()}/activate") and A(["team"], "POST", f"/api/team/{uuid.uuid4()}/password")
+      and not A(["team"], "POST", "/api/team") and not A(["team"], "PATCH", f"/api/team/{uuid.uuid4()}")
+      and not A(["team"], "DELETE", f"/api/team/{uuid.uuid4()}") and not A(["team"], "POST", "/api/team/roles"))
+check("мастеру — свой профиль и фото, но не карточки мастеров, страница салона и правила",
+      A(["booking_own"], "PATCH", "/api/booking/me/profile") and A(["booking_own"], "POST", "/api/booking/me/media")
+      and not any(A(["booking_own"], m, p) for m, p in [("PATCH", f"/api/booking/resources/{uuid.uuid4()}"),
+                                                         ("PUT", "/api/booking/page"), ("PUT", "/api/booking/settings"),
+                                                         ("PATCH", f"/api/booking/bookings/{uuid.uuid4()}"),
+                                                         ("GET", "/api/booking/services"), ("GET", "/api/beauty/clients")]))
+check("раздел «Сотрудники» есть в списке и в меню", any(x["key"] == "team" for x in ts.PERMISSIONS)
+      and [x["id"] for x in ts.sections(["team"])] == ["team"])
+
+
 class _O:
     company_name, first_name, last_name, email = "Тай Сабай", "Айгерим", None, "o@x.kg"
 
@@ -82,6 +110,11 @@ check("кабинет мастера: команда, push, без меню вл
 tjs = open(os.path.join(ROOT, "backend/static/team/team.js"), encoding="utf-8").read()
 check("«Сотрудники»: мастер в журнале, свой пароль, письмо", "Мастер в журнале" in tjs and "master_id" in tjs
       and "send_email" in tjs and "/send-access" in tjs and "tm-np" in tjs)
+check("«Сотрудники»: свои роли, выключатель входа, исключительный «Мастер»",
+      "rolesManager" in tjs and "tm-switch" in tjs and "role_id" in tjs and "togglePerm" in tjs)
+check("кабинет мастера: статистика, своё фото и опыт, заголовок по вкладке",
+      "function statsBlock(" in mjs and "kind=avatar" in mjs and "experience_since" in mjs and "Моя статистика" in mjs
+      and "week_ahead" in mjs and "heroChips" in mjs)
 
 if not PG:
     print("SKIP: часть 2 — BEAUTY_STAFF_TEST_DATABASE_URL не задан")
@@ -348,6 +381,142 @@ cl.put("/api/booking/settings", headers=HO, json={"settings": {"master_can_book"
 r = cl.post("/api/booking/me/bookings", headers=HM, json={"service_id": str(svc.id), "start": st0, "client_name": "Ещё"})
 check("«Мастер сам записывает» выключено — 403", r.status_code == 403, r.text[:150])
 check("кабинет мастера знает, что записывать нельзя", J(cl.get("/api/booking/me", headers=HM)).get("can_book") is False)
+
+# ───────── роль «Мастер» строго, свои роли, управляющий, статистика и профиль мастера (01.12.2026) ─────────
+cl.put("/api/booking/settings", headers=HO, json={"settings": {"master_can_book": True}})
+r = cl.post("/api/team", headers=HO, json={"name": "Смешанный", "email": "mix@spa.kg",
+                                           "permissions": ["booking_own", "booking_setup"]})
+check("добавить мастера с «Мастера и график» — отказ master_only с понятным текстом", r.status_code == 400
+      and "master_only" in r.text and "только свой журнал" in msg(r), r.text[:200])
+r = cl.patch(f"/api/team/{nurs_id}", headers=HO, json={"permissions": ["booking_own", "booking"]})
+check("дать мастеру журнал салона — отказ", r.status_code == 400, r.text[:150])
+check("права мастера не изменились", db.get(TeamMember, uuid.UUID(nurs_id)).permissions == ["booking_own"] or db.expire_all()
+      or db.get(TeamMember, uuid.UUID(nurs_id)).permissions == ["booking_own"])
+
+# починка при старте: как у «Тай Сабай» — мастер с настройками салона и администратор со «Своим журналом»
+with engine.begin() as conn:
+    conn.execute(text("UPDATE team_members SET permissions = '[\"booking_own\", \"booking_setup\", \"booking\"]'::jsonb WHERE id = :i"),
+                 {"i": nurs_id})
+    conn.execute(text("UPDATE team_members SET permissions = '[\"booking\", \"inbox\", \"booking_own\"]'::jsonb WHERE id = :i"),
+                 {"i": admin["id"]})
+ts.invalidate(nurs_id)
+r = cl.get("/api/booking/resources", headers=HM)
+check("до починки мастер со смешанными правами открывал мастеров (так было у салона)", r.status_code == 200, r.status_code)
+fixed = ts.fix_mixed_master_permissions(engine)
+db.expire_all()
+check("старт: смешанные права починены (2 сотрудника)", fixed == 2, fixed)
+check("привязанный к мастеру — только «Свой журнал»", db.get(TeamMember, uuid.UUID(nurs_id)).permissions == ["booking_own"])
+check("не привязанный — «Свой журнал» снят, остальное осталось",
+      sorted(db.get(TeamMember, uuid.UUID(admin["id"])).permissions) == ["booking", "inbox"])
+check("после починки мастеру закрыты мастера, страница салона, журнал и чужие записи",
+      cl.get("/api/booking/resources", headers=HM).status_code == 403
+      and cl.put("/api/booking/page", headers=HM, json={}).status_code == 403
+      and cl.get("/api/booking/overview", headers=HM).status_code == 403
+      and cl.patch(f"/api/booking/bookings/{bid}", headers=HM, json={"note": "x"}).status_code == 403
+      and cl.patch(f"/api/booking/resources/{m3['id']}", headers=HM, json={"name": "Чужой"}).status_code == 403)
+check("починка пишет журнал действий", J(cl.get("/api/beauty/activity?group=team", headers=HO)).get("items") is not None)
+check("повторный старт ничего не трогает", ts.fix_mixed_master_permissions(engine) == 0)
+
+# свои роли
+r = cl.post("/api/team/roles", headers=HO, json={"title": "Старший администратор", "permissions": ["booking", "inbox", "team"]})
+role = J(r).get("role") or {}
+check("своя роль создана", r.status_code == 200 and role.get("title") == "Старший администратор"
+      and sorted(role.get("permissions") or []) == ["booking", "inbox", "team"], r.text[:200])
+r = cl.post("/api/team/roles", headers=HO, json={"title": "Мастер+", "permissions": ["booking_own", "catalog"]})
+check("роль «мастер + раздел» — отказ", r.status_code == 400, r.text[:150])
+r = cl.post("/api/team", headers=HO, json={"name": "Жылдыз", "email": "jyldyz@spa.kg", "role_id": role.get("id"),
+                                           "permissions": ["inbox"]})
+mgr = J(r).get("member") or {}
+check("сотрудник с ролью: разделы и должность из роли", r.status_code == 200 and mgr.get("role_id") == role.get("id")
+      and sorted(mgr.get("permissions") or []) == ["booking", "inbox", "team"] and mgr.get("role_title") == "Старший администратор",
+      r.text[:250])
+mgr_pw = J(r).get("password")
+r = cl.patch(f"/api/team/roles/{role.get('id')}", headers=HO, json={"title": "Управляющая", "permissions": ["booking", "team"]})
+db.expire_all()
+mm = db.get(TeamMember, uuid.UUID(mgr["id"]))
+check("правка роли меняет разделы и должность у всех с этой ролью", r.status_code == 200
+      and sorted(mm.permissions) == ["booking", "team"] and mm.role_title == "Управляющая", (mm.permissions, mm.role_title))
+check("роли видны в «Сотрудниках»", any(x["id"] == role.get("id") for x in J(cl.get("/api/team", headers=HO)).get("roles", [])))
+
+# управляющий: только мастера, выключить / включить / пароль — да, остальное — нет
+r = cl.post("/api/auth/login", json={"email": "jyldyz@spa.kg", "password": mgr_pw})
+HG = {"Authorization": f"Bearer {J(r).get('access_token') or J(r).get('token')}"}
+check("управляющая вошла", r.status_code == 200, r.text[:150])
+t = J(cl.get("/api/team", headers=HG))
+names = {x["name"] for x in t.get("members", [])}
+check("управляющая видит только мастеров (без себя и администраторов)", "Нурсултан" in names and "Жылдыз" not in names
+      and "Асель" not in names and t.get("limited") is True, names)
+check("управляющая не видит денег и ролей", "roles" not in t or not t.get("roles"))
+r = cl.post(f"/api/team/{nurs_id}/deactivate", headers=HG)
+check("управляющая выключила вход мастеру", r.status_code == 200, r.text[:150])
+check("выключенный мастер — сразу 401", cl.get("/api/booking/me", headers=HM).status_code == 401)
+r = cl.post(f"/api/team/{nurs_id}/activate", headers=HG)
+check("управляющая включила обратно (место в тарифе)", r.status_code == 200, r.text[:200])
+check("чужой вход (администратор) — 403", cl.post(f"/api/team/{admin['id']}/deactivate", headers=HG).status_code == 403)
+check("себя — 403", cl.post(f"/api/team/{mgr['id']}/deactivate", headers=HG).status_code == 403)
+check("добавить / править / удалить / роли — 403",
+      cl.post("/api/team", headers=HG, json={"name": "X", "email": "x@spa.kg", "permissions": ["inbox"]}).status_code == 403
+      and cl.patch(f"/api/team/{nurs_id}", headers=HG, json={"name": "Y"}).status_code == 403
+      and cl.delete(f"/api/team/{nurs_id}", headers=HG).status_code == 403
+      and cl.post("/api/team/roles", headers=HG, json={"title": "Z", "permissions": ["inbox"]}).status_code == 403)
+r = cl.delete(f"/api/team/roles/{role.get('id')}", headers=HO)
+db.expire_all()
+mm = db.get(TeamMember, uuid.UUID(mgr["id"]))
+check("роль удалена — разделы сотрудника остались", r.status_code == 200 and mm.role_id is None and sorted(mm.permissions) == ["booking", "team"])
+
+# снова вход мастера (выключение сбросило старый токен)
+r = cl.post("/api/auth/login", json={"email": "nurs@spa.kg", "password": "massage77"})
+HM = {"Authorization": f"Bearer {J(r).get('access_token') or J(r).get('token')}"}
+
+# статистика мастера: визиты по дням, прошлый период, дни недели, неделя вперёд
+today_l = bs.to_local(bs.now_utc()).date()
+with engine.begin() as conn:
+    for dd, status, price in ((1, "completed", 2000), (2, "arrived", 2500), (3, "completed", 3000), (2, "no_show", 2500),
+                              (40, "completed", 1000)):
+        st_ = datetime.combine(today_l - timedelta(days=dd), datetime.min.time()).replace(hour=12, tzinfo=bs.BISHKEK)
+        conn.execute(text("""INSERT INTO bookings (id, user_id, resource_id, start_at, end_at, status, price, client_name,
+                             service_title, source, created_at, updated_at)
+                             VALUES (:id, :u, :r, :a, :b, :s, :p, 'Прошлый', 'Тайский массаж', 'owner', now(), now())"""),
+                     {"id": str(uuid.uuid4()), "u": str(OWNER), "r": m2["id"], "a": st_, "b": st_ + timedelta(hours=1),
+                      "s": status, "p": price})
+me = J(cl.get("/api/booking/me", headers=HM))
+s_ = me.get("stats") or {}
+check("статистика: визиты и выручка за 30 дней", s_.get("visits") == 3 and s_.get("revenue") == 7500 and s_.get("no_show") == 1,
+      {k: s_.get(k) for k in ("visits", "revenue", "no_show")})
+check("статистика: прошлые 30 дней для сравнения", s_.get("prev") == {"visits": 1, "revenue": 1000}, s_.get("prev"))
+ser = s_.get("series") or []
+check("статистика: 30 дней по порядку, последний — сегодня", len(ser) == 30 and ser[-1]["date"] == today_l.isoformat()
+      and sum(x["visits"] for x in ser) == 3)
+check("статистика: дни недели и лучший день", sum(x["visits"] for x in s_.get("weekdays") or []) == 3 and s_.get("best_weekday"))
+with engine.connect() as conn:
+    ahead = conn.execute(text("""SELECT count(*) FROM bookings WHERE resource_id = :r AND status NOT IN ('cancelled', 'no_show')
+                                 AND start_at >= now() AND start_at < :b"""),
+                         {"r": m2["id"], "b": bs.day_bounds(today_l)[0] + timedelta(days=7)}).scalar()
+wa = s_.get("week_ahead") or {}
+check("статистика: неделя вперёд — свои записи и загрузка по графику", wa.get("bookings") == ahead and wa.get("work_min", 0) > 0
+      and 0 <= wa.get("load_pct", -1) <= 100, (wa, ahead))
+check("статистика — только своя: чужих визитов нет", s_.get("visits") == 3)
+
+# свой профиль: о себе, год начала, фото; имя и график — нет
+r = cl.patch("/api/booking/me/profile", headers=HM, json={"bio": "Тайский массаж, 7 лет", "experience_since": 2018,
+                                                          "name": "Взломщик", "schedule": {}})
+mr = J(r).get("master") or {}
+check("мастер сохранил «о себе» и год начала", r.status_code == 200 and mr.get("experience_since") == 2018
+      and mr.get("bio") == "Тайский массаж, 7 лет" and mr.get("experience_years"), r.text[:200])
+check("имя и график мастер сам не меняет", mr.get("name") == "Нурсултан")
+r = cl.patch("/api/booking/me/profile", headers=HM, json={"experience_since": 1800})
+check("неверный год — понятный отказ", r.status_code == 400, r.text[:150])
+from PIL import Image  # noqa: E402
+import io  # noqa: E402
+buf = io.BytesIO()
+Image.new("RGB", (60, 60), (200, 120, 90)).save(buf, "PNG")
+r = cl.post("/api/booking/me/media?kind=avatar", headers=HM, files={"file": ("me.png", buf.getvalue(), "image/png")})
+mr = J(r).get("master") or {}
+check("мастер поставил своё фото", r.status_code == 200 and mr.get("photo_id") and mr.get("photo_url"), r.text[:200])
+r = cl.delete(f"/api/booking/me/media/{mr.get('photo_id')}", headers=HM)
+check("и убрал его", r.status_code == 200 and not (J(r).get("master") or {}).get("photo_id"), r.text[:150])
+r = cl.post("/api/booking/me/media?kind=certificate", headers=HM, files={"file": ("c.png", buf.getvalue(), "image/png")})
+check("другие виды фото мастеру нельзя", r.status_code == 400)
 
 # — платный тариф: поддержка не тратит деньги клиента —
 start_plan = db.query(SubscriptionPlan).filter(SubscriptionPlan.code == "start").first()

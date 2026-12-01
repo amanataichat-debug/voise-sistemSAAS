@@ -303,3 +303,57 @@
 .mc-ct .b { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .mc-ct .b b { font-weight: 600; font-size: 14.5px; }
 .mc-ct .b span { font-size: 12.5px; color: var(--vf-text-3); }
+
+/* Моя статистика и виджеты (01.12.2026) — только данные самого мастера */
+.mc-chips { display: flex; gap: 6px; margin-top: 10px; overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.mc-chips::-webkit-scrollbar { display: none; }
+.mc-chip { flex: none; display: inline-flex; align-items: center; gap: 6px; padding: 7px 11px; border: 0; border-radius: 999px; background: rgba(255,255,255,.16);
+  color: #fff; font: 500 12.5px var(--vf-font); cursor: pointer; white-space: nowrap; -webkit-tap-highlight-color: transparent; }
+.mc-chip .ic { width: 14px; height: 14px; opacity: .9; }
+.mc-chip b { font-weight: 700; }
+.mc-chip .mc-star { color: #ffd66b; font-size: 13px; line-height: 1; }
+.mc-chip .mc-d { font-style: normal; font-size: 11.5px; padding: 1px 6px; border-radius: 999px; background: rgba(255,255,255,.2); }
+.mc-d { font-style: normal; font-weight: 600; }
+.mc-kpi .mc-d { font-size: 11.5px; }
+.mc-kpi .mc-d.up { color: var(--vf-success); }
+.mc-kpi .mc-d.down { color: var(--vf-danger); }
+.mc-kpis.six, .mc-pane .mc-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.mc-h3 small { font: 500 12px var(--vf-font); color: var(--vf-text-4); margin-left: 6px; }
+.mc-week-ahead { background: var(--vf-surface); border: 1px solid var(--vf-border); border-radius: 16px; padding: 12px 14px; }
+.mc-week-ahead .h { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.mc-week-ahead .h .ic { width: 16px; height: 16px; color: var(--vf-accent); }
+.mc-week-ahead .h span { margin-left: auto; color: var(--vf-text-3); font-size: 13px; }
+.mc-load { height: 8px; border-radius: 4px; background: var(--vf-surface-2); overflow: hidden; margin-top: 10px; }
+.mc-load i { display: block; height: 100%; border-radius: 4px; background: var(--vf-accent); transition: width .5s ease; }
+.mc-load-t { display: flex; justify-content: space-between; font-size: 12.5px; color: var(--vf-text-3); margin-top: 6px; }
+.mc-load-t b { color: var(--vf-text); font-variant-numeric: tabular-nums; }
+.mc-chart-card { background: var(--vf-surface); border: 1px solid var(--vf-border); border-radius: 16px; padding: 12px 14px; margin-top: 10px; }
+.mc-chart-h { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; font-size: 14px; }
+.mc-seg { display: inline-flex; padding: 3px; border-radius: 10px; background: var(--vf-surface-2); }
+.mc-seg button { border: 0; background: none; padding: 5px 10px; border-radius: 8px; font: 600 12.5px var(--vf-font); color: var(--vf-text-3); cursor: pointer; }
+.mc-seg button.on { background: var(--vf-surface); color: var(--vf-text); box-shadow: var(--vf-shadow-1); }
+.mc-chart { display: flex; align-items: flex-end; gap: 2px; height: 120px; border-bottom: 1px solid var(--vf-border); }
+.mc-chart .col { flex: 1; height: 100%; display: flex; align-items: flex-end; min-width: 0; }
+.mc-chart .col i { display: block; width: 100%; max-width: 18px; margin: 0 auto; border-radius: 3px 3px 0 0; background: color-mix(in srgb, var(--vf-accent) 72%, transparent); }
+.mc-chart .col.today i { background: var(--vf-accent); }
+.mc-chart .col:hover i { background: var(--vf-accent); }
+.mc-chart-x { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--vf-text-4); margin-top: 6px; }
+.mc-wdays { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; background: var(--vf-surface); border: 1px solid var(--vf-border); border-radius: 16px; padding: 12px 10px; margin-top: 10px; }
+.mc-wdays > div { display: flex; flex-direction: column; align-items: center; gap: 3px; min-width: 0; }
+.mc-wdays .bar { width: 100%; max-width: 26px; height: 56px; border-radius: 6px; background: var(--vf-surface-2); display: flex; align-items: flex-end; overflow: hidden; }
+.mc-wdays .bar i { display: block; width: 100%; background: color-mix(in srgb, var(--vf-accent) 55%, transparent); border-radius: 6px 6px 0 0; }
+.mc-wdays .best .bar i { background: var(--vf-accent); }
+.mc-wdays b { font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.mc-wdays small { font-size: 11.5px; color: var(--vf-text-3); }
+.mc-wdays .best small { color: var(--vf-accent); font-weight: 700; }
+/* профиль: своё фото и опыт */
+.mc-ava-edit { position: relative; flex: none; }
+.mc-ava-btn { position: absolute; right: -2px; bottom: -2px; width: 30px; height: 30px; border-radius: 50%; border: 2px solid var(--vf-surface); background: var(--vf-accent);
+  color: #fff; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; }
+.mc-ava-btn .ic { width: 15px; height: 15px; }
+.mc-me-acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+@media (max-width: 760px) {
+  .mc-pane .mc-kpis { grid-template-columns: 1fr 1fr; }
+  .mc-chart { height: 96px; gap: 1px; }
+  .mc-chips { margin: 10px -16px 0; padding: 0 16px; }
+}

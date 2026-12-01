@@ -28,9 +28,9 @@
   var DKEYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
   var STATUS = { booked: 'Записан', confirmed: 'Подтвердил', arrived: 'Пришёл', completed: 'Завершён', no_show: 'Не пришёл', cancelled: 'Отменена' };
   function visited(s) { return s === 'arrived' || s === 'completed'; }
-  var TABS = [['day', 'Записи', 'calendar'], ['team', 'Команда', 'users'], ['clients', 'Клиенты', 'contact-round'], ['money', 'Доход', 'wallet'], ['me', 'Профиль', 'user-round']];
+  var TABS = [['day', 'Записи', 'calendar'], ['team', 'Команда', 'users'], ['clients', 'Клиенты', 'contact-round'], ['money', 'Статистика', 'chart-column'], ['me', 'Профиль', 'user-round']];
   var NAV = ['day', 'team', 'money', 'me'];       // телефон: 4 вкладки + «Записать»; клиенты — из профиля
-  var st = { tab: 'day', day: null, win: null, data: null, clients: null, q: '', rid: null, err: null, team: null, teamDay: null };
+  var st = { tab: 'day', day: null, win: null, data: null, clients: null, q: '', rid: null, err: null, team: null, teamDay: null, metric: 'visits' };
   var root;
 
   // ── даты ──
@@ -126,7 +126,7 @@
   function render() {
     if (!st.data) return;
     var m = master();
-    S.$('#mc-title').textContent = st.data.preview && !S.staff() ? 'Кабинет мастера' : 'Мой день';
+    setTitle();
     // владелец смотрит «как видит мастер»: меню владельца (касса, финансы, кошелёк) прячем — мастер его не видит
     document.body.classList.toggle('mc-previewing', !!(st.data.preview && !S.staff()));
     drawActions();
@@ -161,7 +161,25 @@
       (list.length ? '<div class="mc-bar"><i style="width:' + pct + '%"></i></div>' : '') +
       (next ? '<button type="button" class="mc-next" data-bk="' + esc(next.id) + '">' + icon('clock') + '<span>Дальше: <b>' + esc(hm(next.start)) + '</b> · ' + esc(next.client_name || 'Клиент') +
         (next.service ? ' · ' + esc(next.service) : '') + '</span>' + icon('chevron-right') + '</button>' : '') +
+      heroChips() +
       '</section>';
+  }
+
+  // Виджеты под приветствием: неделя вперёд, рейтинг, визиты за 30 дней — нажатие открывает «Статистику»
+  function heroChips() {
+    var s = (st.data && st.data.stats) || {}, w = s.week_ahead || {}, out = [];
+    out.push('<button type="button" class="mc-chip" data-goto="money">' + icon('calendar') + '<span>Неделя: <b>' + plural(w.bookings || 0, 'запись', 'записи', 'записей') +
+      '</b>' + (w.work_min ? ' · загрузка ' + (w.load_pct || 0) + '%' : '') + '</span></button>');
+    if (s.rating && s.rating.count) out.push('<button type="button" class="mc-chip" data-goto="money"><span class="mc-star">★</span><span><b>' + String(s.rating.avg).replace('.', ',') + '</b> · ' + plural(s.rating.count, 'оценка', 'оценки', 'оценок') + '</span></button>');
+    out.push('<button type="button" class="mc-chip" data-goto="money">' + icon('trending-up') + '<span>30 дней: <b>' + plural(s.visits || 0, 'визит', 'визита', 'визитов') + '</b>' + delta(s.visits, s.prev && s.prev.visits) + '</span></button>');
+    return '<div class="mc-chips">' + out.join('') + '</div>';
+  }
+  function delta(cur, prev) {
+    if (prev == null || (!cur && !prev)) return '';
+    if (!prev) return ' <i class="mc-d up">новое</i>';
+    var p = Math.round(((cur || 0) - prev) * 100 / prev);
+    if (!p) return ' <i class="mc-d">= как раньше</i>';
+    return ' <i class="mc-d ' + (p > 0 ? 'up' : 'down') + '">' + (p > 0 ? '+' : '') + p + '%</i>';
   }
 
   // Когда мастер последний раз смотрел «новое». Первый заход — новым считаем только последние сутки.
@@ -214,9 +232,15 @@
     if (!st.data) return;
     S.$$('.mc-tabs [data-tab]', root).forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === t); });
     S.$$('#mc-nav [data-tab]').forEach(function (b) { b.classList.toggle('on', b.getAttribute('data-tab') === t); });
+    setTitle();
     drawPane();
     var tabs = S.$('.mc-tabs', root);
     if (tabs && tabs.getBoundingClientRect().top < 0) tabs.scrollIntoView({ block: 'start' });
+  }
+  var TITLES = { day: 'Мой день', team: 'Команда', clients: 'Мои клиенты', money: 'Моя статистика', me: 'Мой профиль' };
+  function setTitle() {
+    var el = S.$('#mc-title');
+    if (el && st.data) el.textContent = st.data.preview && !S.staff() ? 'Кабинет мастера' : (TITLES[st.tab] || 'Мой день');
   }
   function canBook() { return !st.data || st.data.can_book !== false; }
   function drawPane() {
@@ -353,18 +377,16 @@
       return '<div class="mc-money"><span>' + title + '</span><b>' + money(x.salary) + '</b><small>' + plural(x.visits || 0, 'визит', 'визита', 'визитов') + ' · выручка ' + money(x.revenue) + '</small></div>';
     }
     var maxTop = Math.max.apply(null, [1].concat((s.top_services || []).map(function (t) { return t.count; })));
-    return '<div class="mc-moneys">' + card('today', 'Сегодня') + card('week', 'Эта неделя') + card('month', 'Этот месяц') + '</div>' +
+    return statsBlock(s) +
+      '<h3 class="mc-h3">Мой заработок</h3>' +
+      '<div class="mc-moneys">' + card('today', 'Сегодня') + card('week', 'Эта неделя') + card('month', 'Этот месяц') + '</div>' +
       (e.expected_today && e.expected_today.visits ? '<div class="mc-note-in good">' + icon('trending-up') + '<span>Сегодня ещё ' + plural(e.expected_today.visits, 'запись', 'записи', 'записей') +
         ' — это ≈ <b>' + money(e.expected_today.salary) + '</b> к заработку.</span></div>' : '') +
       payrollBlock(e.payroll) +
       '<div class="mc-how">' + icon('info') + '<span>' + (e.configured ? 'Ваша ставка: <b>' + esc(e.scheme_text) + '</b>. Процент — с оплаченных услуг (пока салон не работает через кассу — с визитов «пришёл»), материалы не вычитаются' +
         (e.pay_shift ? '; выход отмечает администратор' : '') + '.'
         : 'Администратор ещё не указал вашу ставку — заработок появится, как только он её внесёт. Выручку по визитам видно уже сейчас.') + '</span></div>' +
-      '<h3 class="mc-h3">За 30 дней</h3>' +
-      '<div class="mc-kpis">' +
-      kpi('Визитов', s.visits || 0) + kpi('Средний чек', s.avg_check ? money(s.avg_check) : '—') +
-      kpi('Вернулись', (s.returning_pct || 0) + '%', s.clients ? s.returning + ' из ' + s.clients : '') +
-      kpi('Неявки', (s.no_show_pct || 0) + '%', s.no_show ? plural(s.no_show, 'раз', 'раза', 'раз') : '', s.no_show_pct > 15 ? 'bad' : '') + '</div>' +
+
       (s.rating ? '<h3 class="mc-h3">Отзывы клиентов</h3><div class="mc-rv"><div class="mc-rv-top"><b>' + String(s.rating.avg).replace('.', ',') +
         '</b><span class="mc-stars">' + stars(s.rating.avg) + '</span><small>' + plural(s.rating.count, 'оценка', 'оценки', 'оценок') + '</small></div>' +
         (s.reviews || []).map(function (r) {
@@ -375,6 +397,48 @@
         return '<div class="mc-trow"><span class="n">' + esc(t.title) + '</span><span class="bar"><i style="width:' + Math.round(t.count * 100 / maxTop) + '%"></i></span><b>' + t.count + '</b></div>';
       }).join('') + '</div>' : '');
   }
+  // Моя статистика (01.12.2026): цифры за 30 дней со сравнением с прошлыми 30, график по дням, неделя вперёд,
+  // дни недели. Только свои записи — данные считает сервер по этому мастеру (master_cabinet.stats).
+  function statsBlock(s) {
+    var w = s.week_ahead || {}, pv = s.prev || {};
+    var html = '<div class="mc-week-ahead"><div class="h">' + icon('calendar') + '<b>Ближайшие 7 дней</b><span>' + plural(w.bookings || 0, 'запись', 'записи', 'записей') + '</span></div>' +
+      (w.work_min ? '<div class="mc-load"><i style="width:' + Math.min(100, w.load_pct || 0) + '%"></i></div><div class="mc-load-t"><span>Загрузка по графику</span><b>' + (w.load_pct || 0) + '%</b></div>'
+        : '<div class="mc-load-t"><span>На неделю нет рабочих часов в графике</span></div>') + '</div>' +
+      '<h3 class="mc-h3">Мои цифры <small>за 30 дней · к прошлым 30</small></h3>' +
+      '<div class="mc-kpis">' +
+      kpi2('Визитов', s.visits || 0, delta(s.visits, pv.visits)) +
+      kpi2('Выручка с моих услуг', money(s.revenue || 0), delta(s.revenue, pv.revenue)) +
+      kpi('Средний чек', s.avg_check ? money(s.avg_check) : '—') +
+      kpi('Новых клиентов', s.new_clients || 0, s.clients ? 'из ' + s.clients : '') +
+      kpi('Вернулись', (s.returning_pct || 0) + '%', s.clients ? s.returning + ' из ' + s.clients : '') +
+      kpi('Неявки', (s.no_show_pct || 0) + '%', s.no_show ? plural(s.no_show, 'раз', 'раза', 'раз') : '', s.no_show_pct > 15 ? 'bad' : '') + '</div>';
+    var ser = s.series || [];
+    if (ser.length) {
+      var key = st.metric === 'revenue' ? 'revenue' : 'visits';
+      var max = Math.max.apply(null, [1].concat(ser.map(function (x) { return x[key]; })));
+      var total = ser.reduce(function (a, x) { return a + (x[key] || 0); }, 0);
+      html += '<div class="mc-chart-card"><div class="mc-chart-h"><b>По дням</b>' +
+        '<div class="mc-seg"><button type="button" data-metric="visits" class="' + (key === 'visits' ? 'on' : '') + '">Визиты</button>' +
+        '<button type="button" data-metric="revenue" class="' + (key === 'revenue' ? 'on' : '') + '">Выручка</button></div></div>' +
+        (total ? '<div class="mc-chart" role="img" aria-label="' + esc((key === 'visits' ? 'Визиты' : 'Выручка') + ' по дням за 30 дней') + '">' + ser.map(function (x) {
+          var d = parseKey(x.date), v = x[key] || 0;
+          var tip = d.getUTCDate() + ' ' + MONS[d.getUTCMonth()] + ': ' + (key === 'visits' ? plural(v, 'визит', 'визита', 'визитов') : money(v));
+          return '<span class="col' + (x.date === today() ? ' today' : '') + '" title="' + esc(tip) + '"><i style="height:' + (v ? Math.max(4, Math.round(v * 100 / max)) : 0) + '%"></i></span>';
+        }).join('') + '</div><div class="mc-chart-x"><span>' + esc(shortDate(ser[0].date + 'T12:00:00')) + '</span><span>' + esc(shortDate(ser[Math.floor(ser.length / 2)].date + 'T12:00:00')) +
+          '</span><span>сегодня</span></div>'
+          : '<div class="mc-empty sm"><p>За 30 дней пока нет визитов — график появится с первыми «пришёл».</p></div>') + '</div>';
+    }
+    var wd = s.weekdays || [];
+    if (wd.some(function (x) { return x.visits; })) {
+      var wmax = Math.max.apply(null, wd.map(function (x) { return x.visits; }));
+      html += '<div class="mc-wdays">' + wd.map(function (x) {
+        return '<div class="' + (x.day === s.best_weekday ? 'best' : '') + '"><span class="bar"><i style="height:' + (x.visits ? Math.max(6, Math.round(x.visits * 100 / wmax)) : 0) + '%"></i></span><b>' + x.visits + '</b><small>' + x.day + '</small></div>';
+      }).join('') + '</div>' + (s.best_weekday ? '<div class="hint" style="margin:6px 2px 0">Больше всего визитов — по дням «' + esc(s.best_weekday) + '».</div>' : '');
+    }
+    return html;
+  }
+  function kpi2(t, v, d) { return '<div class="mc-kpi"><span>' + esc(t) + '</span><b>' + esc(v) + '</b>' + (d ? '<small>' + d + '</small>' : '') + '</div>'; }
+
   // Зарплата за месяц (шаг 3.3): начислено, премии, штрафы с причиной, авансы, выплаты — «К выплате»
   function payrollBlock(p) {
     if (!p || (!p.accrued && !p.paid && !p.advances && !(p.adjustments || []).length)) return '';
@@ -396,10 +460,18 @@
   function paneMe() {
     var m = master(), pf = m.portfolio || [];
     var staff = S.staff();
-    return '<div class="mc-me">' + ava(m, 88) + '<div><h3>' + esc(m.name) + '</h3><span>' + esc(m.role || 'Мастер') + (m.experience_years ? ' · опыт ' + plural(m.experience_years, 'год', 'года', 'лет') : '') + '</span></div></div>' +
+    var yr = new Date().getFullYear();
+    return '<div class="mc-me">' + '<div class="mc-ava-edit">' + ava(m, 88) + '<button type="button" class="mc-ava-btn" data-avatar aria-label="Сменить фото">' + icon('image') + '</button></div>' +
+      '<div><h3>' + esc(m.name) + '</h3><span>' + esc(m.role || 'Мастер') + (m.experience_years ? ' · опыт ' + plural(m.experience_years, 'год', 'года', 'лет') : '') + '</span>' +
+      '<div class="mc-me-acts"><button type="button" class="btn btn-sm" data-avatar>' + icon('image') + '<span>' + (m.photo_url ? 'Сменить фото' : 'Добавить фото') + '</span></button>' +
+      (m.photo_url ? '<button type="button" class="btn btn-ghost btn-sm" data-rmavatar>Убрать</button>' : '') + '</div></div></div>' +
+      '<div class="mc-prog" id="mc-ava-prog" hidden></div>' +
       '<div class="field"><label class="label" for="mc-bio">О себе <span class="muted">— видят клиенты на странице салона</span></label>' +
-      '<textarea class="textarea" id="mc-bio" rows="4" maxlength="1500" placeholder="Чем вы особенно хороши, на каких материалах работаете, что любите делать">' + esc(m.bio || '') + '</textarea>' +
-      '<button class="btn btn-sm" type="button" data-savebio style="margin-top:8px">' + icon('check') + '<span>Сохранить</span></button></div>' +
+      '<textarea class="textarea" id="mc-bio" rows="4" maxlength="1500" placeholder="Чем вы особенно хороши, на каких материалах работаете, что любите делать">' + esc(m.bio || '') + '</textarea></div>' +
+      '<div class="field"><label class="label" for="mc-since">Работаю с <span class="muted">— год, клиенты увидят «опыт N лет»</span></label>' +
+      '<input class="input" id="mc-since" type="number" inputmode="numeric" min="1960" max="' + yr + '" placeholder="' + (yr - 3) + '" value="' + esc(m.experience_since || '') + '" style="max-width:160px"></div>' +
+      '<button class="btn btn-primary btn-sm" type="button" data-savebio>' + icon('check') + '<span>Сохранить</span></button>' +
+      '<div class="hint" style="margin-top:8px">Имя, телефон, график и услуги меняет администратор.</div>' +
       '<div class="mc-sec-h"><div><b>Мои работы</b><span class="muted small"> · ' + pf.length + ' из 30</span></div>' +
       (pf.length < 30 ? '<button class="btn btn-sm" type="button" data-addwork>' + icon('upload') + '<span>Добавить</span></button>' : '') + '</div>' +
       (pf.length ? '<div class="mc-gal">' + pf.map(function (it) {
@@ -545,10 +617,11 @@
     var bio = S.$('[data-savebio]', p);
     if (bio) bio.addEventListener('click', function () {
       bio.disabled = true;
-      S.api(q('/api/booking/me/profile'), { method: 'PATCH', body: { bio: S.$('#mc-bio', p).value } }).then(function (r) {
+      var since = (S.$('#mc-since', p) || {}).value;
+      S.api(q('/api/booking/me/profile'), { method: 'PATCH', body: { bio: S.$('#mc-bio', p).value, experience_since: since ? +since : null } }).then(function (r) {
         bio.disabled = false;
         if (!r.ok) { S.toast(S.apiError(r), 'error'); return; }
-        st.data.master = r.data.master; S.toast('Сохранено');
+        st.data.master = r.data.master; render(); S.toast('Сохранено — клиенты увидят это на странице салона');
       });
     });
     S.$$('[data-addwork]', p).forEach(function (b) { b.addEventListener('click', addWorks); });
@@ -568,6 +641,35 @@
     if (pw) pw.addEventListener('click', function () { if (window.VoksiAISidebar && VoksiAISidebar.openStaffPassword) VoksiAISidebar.openStaffPassword(); });
     var out = S.$('[data-out]', p);
     if (out) out.addEventListener('click', function () { if (window.VoksiAISidebar) VoksiAISidebar.logout(); });
+  }
+  function pickAvatar() {
+    var inp = document.createElement('input');
+    inp.type = 'file'; inp.accept = 'image/*';
+    inp.addEventListener('change', function () {
+      var f = (inp.files || [])[0];
+      if (!f) return;
+      var prog = S.$('#mc-ava-prog', root);
+      if (prog) { prog.hidden = false; prog.innerHTML = '<span class="mc-spin"></span>Загружаем фото…'; }
+      S.upload(q('/api/booking/me/media?kind=avatar'), f).then(function (r) {
+        if (prog) prog.hidden = true;
+        if (!r.ok) { S.toast(S.apiError(r), 'error'); return; }
+        st.data.master = r.data.master;
+        render();
+        S.toast('Фото обновлено — клиенты увидят его на странице салона');
+      });
+    });
+    inp.click();
+  }
+  function removeAvatar() {
+    var m = master();
+    if (!m.photo_id) return;
+    S.confirm({ title: 'Убрать фото?', message: 'На странице салона будут инициалы.', confirmText: 'Убрать', danger: true }).then(function (yes) {
+      if (!yes) return;
+      S.api(q('/api/booking/me/media/' + m.photo_id), { method: 'DELETE' }).then(function (r) {
+        if (!r.ok) { S.toast(S.apiError(r), 'error'); return; }
+        st.data.master = r.data.master; render();
+      });
+    });
   }
   function addWorks() {
     var inp = document.createElement('input');
@@ -764,6 +866,12 @@
     if (t.closest('[data-push-on]')) { enablePush(t.closest('[data-push-on]')); return; }
     if (t.closest('[data-push-x]')) { try { localStorage.setItem('mc_push_hide', String(Date.now())); } catch (e) { /* ignore */ } drawPane(); return; }
     if (t.closest('[data-goclients]')) { setTab('clients'); return; }
+    var go = t.closest('[data-goto]');
+    if (go) { setTab(go.getAttribute('data-goto')); return; }
+    var mt = t.closest('[data-metric]');
+    if (mt) { st.metric = mt.getAttribute('data-metric'); drawPane(); return; }
+    if (t.closest('[data-avatar]')) { pickAvatar(); return; }
+    if (t.closest('[data-rmavatar]')) { removeAvatar(); return; }
     if (t.closest('[data-newday]')) { newBooking({}); return; }
     var cl = t.closest('[data-cl]');
     if (cl) { var c = filteredClients()[+cl.getAttribute('data-cl')]; if (c) openClient(c); }

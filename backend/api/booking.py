@@ -1418,28 +1418,43 @@ def master_booking_update(booking_id: str, data: Dict[str, Any] = Body(...), res
 class MasterProfileIn(BaseModel):
     bio: Optional[str] = Field(None, max_length=1500)
     portfolio: Optional[List[Dict[str, Any]]] = None
+    experience_since: Optional[int] = None
 
 
 @router.patch("/me/profile")
 def master_profile(body: MasterProfileIn, resource_id: Optional[str] = None,
                    current_user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> Dict[str, Any]:
     r = _me_resource(db, current_user, resource_id)
+    before = {"bio": r.bio or "", "experience_since": r.experience_since}
     if body.bio is not None:
-        r.bio = body.bio.strip() or None
+        r.bio = body.bio.strip()[:1500] or None
     if body.portfolio is not None:
         r.portfolio = _reorder_media(r.portfolio, body.portfolio, "caption")
+    if "experience_since" in body.model_fields_set:
+        y = body.experience_since
+        this_year = bs.to_local(bs.now_utc()).year
+        if y is not None and not (1960 <= int(y) <= this_year):
+            raise HTTPException(status_code=400, detail=f"Год начала работы — от 1960 до {this_year}")
+        r.experience_since = int(y) if y else None
+    after = {"bio": r.bio or "", "experience_since": r.experience_since}
+    if before != after:
+        activity.log(db, current_user.id, "master.update", "master", f"{r.name}: сам изменил профиль (о себе, опыт)",
+                     object_id=r.id, user=current_user)
     db.commit()
     return {"ok": True, "master": bs.resource_to_dict(r)}
 
 
 @router.post("/me/media")
 def master_media(file: UploadFile = File(...), title: Optional[str] = Form(None), resource_id: Optional[str] = None,
+                 kind: str = Query("portfolio"),
                  current_user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> Dict[str, Any]:
-    """Мастер сам добавляет фото своих работ — они появятся на странице салона."""
+    """Мастер сам добавляет фото своих работ (и с 01.12.2026 — своё фото, kind=avatar) — видно на странице салона."""
+    if kind not in ("portfolio", "avatar"):
+        raise HTTPException(status_code=400, detail="Можно загрузить своё фото или работу")
     r = _me_resource(db, current_user, resource_id)
     data = _read_upload(file)
     try:
-        media = _attach_media(db, current_user.id, r, "portfolio", data, title or "")
+        media = _attach_media(db, current_user.id, r, kind, data, title or "")
         db.commit()
     except sm.MediaError as e:
         db.rollback()
@@ -1452,6 +1467,8 @@ def master_media_delete(media_id: str, resource_id: Optional[str] = None, curren
                         db: Session = Depends(get_db)) -> Dict[str, Any]:
     r = _me_resource(db, current_user, resource_id)
     ids = {str(it.get("id")) for it in (r.portfolio or []) if isinstance(it, dict)}
+    if r.photo_id:
+        ids.add(str(r.photo_id))      # своё фото мастер тоже может убрать
     if str(media_id) not in ids or not _detach_media(db, current_user.id, r, media_id):
         raise HTTPException(status_code=404, detail="Фото не найдено")
     db.commit()

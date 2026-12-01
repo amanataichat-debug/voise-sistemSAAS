@@ -9,6 +9,10 @@
                                               {send_email: true} — сразу письмо сотруднику с входом
   POST   /api/team/{id}/send-access         — письмо сотруднику: email + пароль (пароль сверяется с текущим)
   master_id в POST/PATCH — мастер журнала, к которому привязан вход (один вход — один мастер; "" — отвязать)
+  role_id в POST/PATCH — своя роль: разделы и должность из неё ("" — без роли)
+  POST   /api/team/roles, PATCH/DELETE /api/team/roles/{id} — свои роли владельца {title, permissions}
+Управляющий (сотрудник с разделом «Сотрудники»): GET /api/team — только мастера; deactivate / activate /
+password / send-access — только мастерам («Свой журнал»), не себе; добавлять, править и удалять — нет.
   POST   /api/team/{id}/deactivate          — выключить (место не возвращается, срок оплаты сохраняется)
   POST   /api/team/{id}/activate            — включить (срок прошёл — оплатить новый месяц)
   DELETE /api/team/{id}                     — удалить
@@ -44,6 +48,7 @@ class MemberCreate(BaseModel):
     role_title: Optional[str] = Field(None, max_length=80)
     permissions: List[str] = Field(default_factory=list)
     master_id: Optional[str] = Field(None, max_length=64)
+    role_id: Optional[str] = Field(None, max_length=64)
     send_email: bool = False
 
 
@@ -54,6 +59,12 @@ class MemberUpdate(BaseModel):
     role_title: Optional[str] = Field(None, max_length=80)
     permissions: Optional[List[str]] = None
     master_id: Optional[str] = Field(None, max_length=64)
+    role_id: Optional[str] = Field(None, max_length=64)
+
+
+class RoleIn(BaseModel):
+    title: str = Field(..., max_length=80)
+    permissions: List[str] = Field(default_factory=list)
 
 
 class PasswordSet(BaseModel):
@@ -77,6 +88,30 @@ def _fail(e: ts.TeamError):
 def _owner(user: User) -> User:
     ensure_owner(user, "Управление сотрудниками")
     return user
+
+
+def _viewer(user: User) -> Optional[str]:
+    """Кто смотрит: None — владелец; id сотрудника — управляющий с разделом «Сотрудники» (иначе 403)."""
+    if not is_staff(user):
+        return None
+    perms = set(((getattr(user, "_staff", None) or {}).get("permissions")) or [])
+    if ts.TEAM_PERM not in perms:
+        ensure_owner(user, "Управление сотрудниками")
+    return str(user._staff_member_id)
+
+
+def _manage(db: Session, user: User, member_id: str) -> Optional[str]:
+    """Владелец — любого; управляющий — только мастера («Свой журнал») и не себя."""
+    viewer = _viewer(user)
+    if viewer:
+        try:
+            m = ts._get_member(db, user.id, member_id)
+        except ts.TeamError as e:
+            _fail(e)
+        if str(m.id) == viewer or not ts.is_master_only(m.permissions):
+            raise HTTPException(status_code=403, detail={"error": "staff_forbidden",
+                                                         "message": "Управляющий включает, выключает и меняет пароль только мастерам"})
+    return viewer
 
 
 def _money_guard(db: Session, user: User) -> None:
@@ -124,8 +159,41 @@ def team_me_password(body: OwnPassword, current_user: User = Depends(get_current
 
 @router.get("")
 def team_list(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    viewer = _viewer(current_user)
+    return ts.team_summary(db, current_user, viewer=viewer)
+
+
+# ── свои роли владельца ──
+
+@router.post("/roles")
+def team_role_create(body: RoleIn, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _owner(current_user)
-    return ts.team_summary(db, current_user)
+    try:
+        r = ts.save_role(db, current_user, title=body.title, permissions=body.permissions)
+    except ts.TeamError as e:
+        _fail(e)
+    return {"success": True, "role": ts.role_dict(r), "team": ts.team_summary(db, current_user)}
+
+
+@router.patch("/roles/{role_id}")
+def team_role_update(role_id: str, body: RoleIn, current_user: User = Depends(get_current_user),
+                     db: Session = Depends(get_db)):
+    _owner(current_user)
+    try:
+        r = ts.save_role(db, current_user, title=body.title, permissions=body.permissions, role_id=role_id)
+    except ts.TeamError as e:
+        _fail(e)
+    return {"success": True, "role": ts.role_dict(r), "team": ts.team_summary(db, current_user)}
+
+
+@router.delete("/roles/{role_id}")
+def team_role_delete(role_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    _owner(current_user)
+    try:
+        ts.delete_role(db, current_user, role_id)
+    except ts.TeamError as e:
+        _fail(e)
+    return {"success": True, "team": ts.team_summary(db, current_user)}
 
 
 @router.post("")
@@ -135,7 +203,7 @@ def team_create(body: MemberCreate, current_user: User = Depends(get_current_use
     try:
         m, pw = ts.create_member(db, current_user, name=body.name, email=body.email, password=body.password,
                                  phone=body.phone, role_title=body.role_title, permissions=body.permissions,
-                                 master_id=body.master_id or None)
+                                 master_id=body.master_id or None, role_id=body.role_id or None)
     except ts.TeamError as e:
         _fail(e)
     mail = _mail(db, current_user, m.id, pw) if body.send_email else None
@@ -150,6 +218,8 @@ def team_update(member_id: str, body: MemberUpdate, current_user: User = Depends
                 db: Session = Depends(get_db)):
     _owner(current_user)
     extra = {"master_id": body.master_id or None} if "master_id" in body.model_fields_set else {}
+    if "role_id" in body.model_fields_set:
+        extra["role_id"] = body.role_id or None
     try:
         m = ts.update_member(db, current_user, member_id, name=body.name, phone=body.phone,
                              role_title=body.role_title, permissions=body.permissions, email=body.email, **extra)
@@ -163,7 +233,7 @@ def team_update(member_id: str, body: MemberUpdate, current_user: User = Depends
 @router.post("/{member_id}/password")
 def team_password(member_id: str, body: PasswordSet, current_user: User = Depends(get_current_user),
                   db: Session = Depends(get_db)):
-    _owner(current_user)
+    _manage(db, current_user, member_id)
     try:
         m, pw = ts.set_password(db, current_user, member_id, body.password)
     except ts.TeamError as e:
@@ -176,7 +246,7 @@ def team_password(member_id: str, body: PasswordSet, current_user: User = Depend
 def team_send_access(member_id: str, body: AccessSend, current_user: User = Depends(get_current_user),
                      db: Session = Depends(get_db)):
     """Письмо сотруднику с входом. Пароль — тот, что только что показали владельцу (сверяется с хэшем)."""
-    _owner(current_user)
+    _manage(db, current_user, member_id)
     try:
         m = ts.send_access_email(db, current_user, member_id, body.password)
     except ts.TeamError as e:
@@ -186,24 +256,27 @@ def team_send_access(member_id: str, body: AccessSend, current_user: User = Depe
 
 @router.post("/{member_id}/deactivate")
 def team_deactivate(member_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    _owner(current_user)
+    viewer = _manage(db, current_user, member_id)
     try:
         m = ts.deactivate(db, current_user, member_id, "owner")
     except ts.TeamError as e:
         _fail(e)
-    return {"success": True, "member": ts.member_dict(m), "team": ts.team_summary(db, current_user)}
+    return {"success": True, "member": ts.member_dict(m), "team": ts.team_summary(db, current_user, viewer=viewer)}
 
 
 @router.post("/{member_id}/activate")
 def team_activate(member_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    _owner(current_user)
+    viewer = _manage(db, current_user, member_id)
+    if viewer and ts.seats_cost_money(db, current_user):
+        raise HTTPException(status_code=403, detail={"error": "staff_forbidden",
+                                                     "message": "Включение платного места — только владелец кабинета"})
     _money_guard(db, current_user)
     try:
         m = ts.activate(db, current_user, member_id)
     except ts.TeamError as e:
         _fail(e)
     db.refresh(current_user)
-    return {"success": True, "member": ts.member_dict(m), "team": ts.team_summary(db, current_user)}
+    return {"success": True, "member": ts.member_dict(m), "team": ts.team_summary(db, current_user, viewer=viewer)}
 
 
 @router.delete("/{member_id}")

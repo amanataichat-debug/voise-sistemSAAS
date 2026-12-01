@@ -2088,9 +2088,13 @@ def ensure_booking_tables():
             checkfirst=True)
         with engine.begin() as conn:   # 01.12.2026: push на телефон сотрудника (мастер видит свои новые записи)
             from sqlalchemy import text as _t
-            conn.execute(_t("ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS team_member_id UUID"))
-            conn.execute(_t("CREATE INDEX IF NOT EXISTS ix_push_subscriptions_team_member_id "
-                            "ON push_subscriptions (team_member_id)"))
+            # ALTER — только если колонки нет (исключительная блокировка), и ждать не дольше 5 с
+            if not conn.execute(_t("SELECT 1 FROM information_schema.columns WHERE table_name = 'push_subscriptions' "
+                                   "AND column_name = 'team_member_id'")).first():
+                conn.execute(_t("SET LOCAL lock_timeout = '5s'"))
+                conn.execute(_t("ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS team_member_id UUID"))
+                conn.execute(_t("CREATE INDEX IF NOT EXISTS ix_push_subscriptions_team_member_id "
+                                "ON push_subscriptions (team_member_id)"))
         ensure_master_card_columns()
         ensure_booking_guard()
         if "salon_reviews" not in existing:
@@ -2252,9 +2256,30 @@ def ensure_team_tables():
         existing = set(inspect(engine).get_table_names())
         if "users" not in existing:
             return  # пустая база: таблицы создаст общий create_all
+        from backend.models.team import TeamRole
         if "team_members" not in existing:
             ModelsBase.metadata.create_all(bind=engine, tables=[TeamMember.__table__], checkfirst=True)
             logger.info("✅ Created team_members")
+        if "team_roles" not in existing:
+            ModelsBase.metadata.create_all(bind=engine, tables=[TeamRole.__table__], checkfirst=True)
+        from sqlalchemy import text as _tx
+        with engine.begin() as conn:   # 01.12.2026: своя роль сотрудника
+            # ALTER берёт исключительную блокировку таблицы даже при IF NOT EXISTS: идём только когда колонки
+            # нет, и не ждём дольше 5 с — иначе старт воркера встал бы за чужой открытой транзакцией.
+            has = conn.execute(_tx("SELECT 1 FROM information_schema.columns WHERE table_name = 'team_members' "
+                                   "AND column_name = 'role_id'")).first()
+            if not has:
+                conn.execute(_tx("SET LOCAL lock_timeout = '5s'"))
+                conn.execute(_tx("ALTER TABLE team_members ADD COLUMN IF NOT EXISTS role_id UUID"))
+                conn.execute(_tx("CREATE INDEX IF NOT EXISTS ix_team_members_role_id ON team_members (role_id)"))
+        # 01.12.2026: мастер («Свой журнал») — только свой журнал. Раньше его можно было совместить с журналом
+        # салона и настройками, и массажист видел чужие записи и правил «Страницу салона». Сочетание теперь
+        # запрещено (team_service.check_master_only); уже созданным — привести в порядок (идемпотентно).
+        try:
+            from backend.services import team_service as _ts
+            _ts.fix_mixed_master_permissions(engine)
+        except Exception as _e:
+            logger.error(f"❌ fix master permissions: {_e}")
         # 01.12.2026: вход мастера, созданный при имени «Мастер 2», так и звался «Мастер 2» после
         # переименования мастера в журнале — на «Сотрудниках» не узнать, кто это. Служебное имя входа
         # берём у привязанного мастера (идемпотентно; новое переименование синхронизирует booking API).

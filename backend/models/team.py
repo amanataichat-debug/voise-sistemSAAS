@@ -47,3 +47,17 @@ class TeamMember(Base):
     last_seen_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
+    # Своя роль владельца (team_roles): разделы роли копируются сотруднику, правка роли меняет всех с ней
+    role_id = Column(UUID(as_uuid=True), nullable=True, index=True)
+
+
+class TeamRole(Base):
+    """Своя роль сотрудников владельца (01.12.2026): «Массажист», «Старший администратор» — набор разделов.
+    Сотрудник с role_id получает разделы роли; правка роли сразу меняет разделы всех с этой ролью."""
+    __tablename__ = "team_roles"
+
+    id = Column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    owner_id = Column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    title = Column(String(80), nullable=False)
+    permissions = Column(JSONB, nullable=False, default=list)
+    created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
