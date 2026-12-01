@@ -17,6 +17,11 @@
   * «??», «!!», «?!», «!?» → один знак.
 Текст, который владелец пишет сам из инбокса (sent_by="owner"), не чистим — это его слова.
 Ссылки, номера телефонов, цены и переносы строк не трогаем.
+
+Салонам (Voksy Beauty, владелица Тай Сабай 01.12.2026: «ответы сухие, список услуг одним предложением,
+хочу абзацы, смайлики и прайс списком») — rich=True: нумерованные списки «1) …» остаются, маркеры
+«-», «*», «•» в начале строки становятся «• », смайлик в начале строки (значок пункта) остаётся у
+каждой строки, внутри текста — до трёх. Звёздочки, решётки, кавычки, тире между словами — так же убираем.
 """
 
 import re
@@ -41,9 +46,18 @@ _TZ_WORDS_RE = re.compile(
 _PRICE_LINE_RE = re.compile(r"^([^,:\n—–]{1,40}?)\s+[—–-]\s+(?=(?:от\s+)?\d)", re.IGNORECASE)
 
 
-def _clean_line(line: str) -> str:
+def _clean_line(line: str, rich: bool = False) -> str:
     s = line
     s = re.sub(r"^\s{0,3}#{1,6}\s+", "", s)                    # заголовки
+    if rich:
+        num = re.match(r"^\s*(\d{1,2})[.)]\s+", s)
+        s = re.sub(r"^\s*(?:[-•*·▪►✓✔]|\d{1,2}[.)])\s+", "", s)
+        body = _clean_line(s, rich=False) if s.strip() else s
+        if num:
+            return f"{num.group(1)}) {body}" if body else body
+        if re.match(r"^\s*[-•*·▪►✓✔]\s+", line) and body:
+            return f"• {body}"
+        return body
     s = re.sub(r"^\s*(?:[-•*·▪►✓✔]|\d{1,2}[.)])\s+", "", s)     # маркеры списков
     s = re.sub(r"\*\*(.+?)\*\*", r"\1", s)                       # **жирный**
     s = re.sub(r"__(.+?)__", r"\1", s)
@@ -69,7 +83,25 @@ def _clean_line(line: str) -> str:
     return s.strip()
 
 
-def clean_client_text(text: str) -> str:
+def rich_for(db, user_id) -> bool:
+    """Салон (Voksy Beauty): писать клиенту в оформлении — списки, абзацы, смайлики."""
+    try:
+        from backend.models.user import User
+        from backend.services.plan_catalog import is_beauty_user
+        user = db.query(User).filter(User.id == user_id).first()
+        return is_beauty_user(user)
+    except Exception:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        return False
+
+
+RICH_INLINE_EMOJI = 3
+
+
+def clean_client_text(text: str, rich: bool = False) -> str:
     """Почистить текст клиенту. Пустой/None возвращает как есть."""
     if not text:
         return text
@@ -81,17 +113,28 @@ def clean_client_text(text: str) -> str:
         return f"\x00{len(urls) - 1}\x00"
 
     body = _URL_RE.sub(_keep, text)
-    lines = [_clean_line(l) for l in body.splitlines()]
-    out = "\n".join(lines)
-    out = re.sub(r"\n{3,}", "\n\n", out).strip()
-    # Смайлы: оставляем только первый.
+    lines = [_clean_line(l, rich) for l in body.splitlines()]
     seen = [0]
+    limit = RICH_INLINE_EMOJI if rich else 1
 
     def _emoji(m):
         seen[0] += 1
-        return m.group(0) if seen[0] == 1 else ""
+        return m.group(0) if seen[0] <= limit else ""
 
-    out = _EMOJI_RE.sub(_emoji, out)
+    if rich:
+        # значок в начале строки («📅 Когда: …») — у каждой строки; внутри текста — до трёх
+        kept = []
+        for l in lines:
+            head = re.match(r"^((?:\d{1,2}\) |• )?)((?:" + _EMOJI_RE.pattern + r")\s*)", l)
+            if head:
+                kept.append(head.group(0) + _EMOJI_RE.sub(_emoji, l[head.end():]))
+            else:
+                kept.append(_EMOJI_RE.sub(_emoji, l))
+        out = "\n".join(kept)
+    else:
+        out = _EMOJI_RE.sub(_emoji, "\n".join(lines))
+    out = "\n".join(l.strip() for l in out.split("\n"))
+    out = re.sub(r"\n{3,}", "\n\n", out).strip()
     out = re.sub(r"[ \t]{2,}", " ", out)
     out = re.sub(r" +([,.!?])", r"\1", out)
     for i, u in enumerate(urls):

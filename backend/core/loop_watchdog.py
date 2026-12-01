@@ -54,7 +54,8 @@ def _short_stack(frame) -> str:
     return " → ".join(parts) or "(стек недоступен)"
 
 
-def _run(loop: asyncio.AbstractEventLoop, loop_thread: int) -> None:
+def _run(loop: asyncio.AbstractEventLoop, loop_thread: int, stall_sec: float = STALL_SEC,
+         label: str = "", record: bool = True) -> None:
     last_pong = [time.monotonic()]
 
     def pong() -> None:
@@ -71,7 +72,7 @@ def _run(loop: asyncio.AbstractEventLoop, loop_thread: int) -> None:
         time.sleep(PING_SEC)
         now = time.monotonic()
         lag = now - last_pong[0]
-        if lag > STALL_SEC:
+        if lag > stall_sec:
             if stall_start is None:
                 stall_start = last_pong[0]
                 stall_wall = time.time() - lag
@@ -85,10 +86,13 @@ def _run(loop: asyncio.AbstractEventLoop, loop_thread: int) -> None:
         elif stall_start is not None:
             duration = last_pong[0] - stall_start
             stack = samples.most_common(1)[0][0] if samples else "(стек не снят)"
-            item = {"at": stall_wall, "duration": duration, "stack": stack}
-            with _lock:
-                _stalls.append(item)
-            logger.warning(f"[LOOP-WATCHDOG] цикл событий замер на {duration:.2f} с: {stack}")
+            if record:
+                item = {"at": stall_wall, "duration": duration, "stack": stack}
+                with _lock:
+                    _stalls.append(item)
+                logger.warning(f"[LOOP-WATCHDOG] цикл событий замер на {duration:.2f} с: {stack}")
+            else:
+                logger.warning(f"[BG-WATCHDOG] фоновый поток «{label}» замер на {duration:.2f} с: {stack}")
             stall_start = None
 
 
@@ -104,6 +108,18 @@ def start(loop: Optional[asyncio.AbstractEventLoop] = None) -> None:
             return
         _started_for = id(loop)
     t = threading.Thread(target=_run, args=(loop, threading.get_ident()), name="loop-watchdog", daemon=True)
+    t.start()
+
+
+def watch_background(loop: asyncio.AbstractEventLoop, loop_thread: int, label: str,
+                     stall_sec: float = 2.0) -> None:
+    """
+    Сторож фонового цикла (core/background_loop): замирания дольше stall_sec — WARNING «[BG-WATCHDOG]» со стеком.
+    В журнал звонка не попадают. Зачем (30.11.2026): ответы WhatsApp/Telegram/Instagram ждали минутами,
+    потому что фоновый поток держал синхронный код других циклов; теперь по логам видно, какой.
+    """
+    t = threading.Thread(target=_run, args=(loop, loop_thread, stall_sec, label, False),
+                         name=f"bg-watchdog-{label}", daemon=True)
     t.start()
 
 

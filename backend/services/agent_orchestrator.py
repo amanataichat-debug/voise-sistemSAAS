@@ -1295,7 +1295,7 @@ class PostCallOrchestrator:
         # после работы или завтра?» в КАЖДОЕ сообщение, переспрашивал «удобно ли» после согласия и давил
         # на «я на работе / поговорю с менеджером». Теперь — принципы, как думать (chat_conscience.CHAT_MIND),
         # плюс разбор переписки кодом ниже и проверка текста перед отправкой (execute_tool).
-        from backend.services.chat_conscience import CHAT_MIND
+        from backend.services.chat_conscience import BEAUTY_CHAT_STYLE, CHAT_MIND
         chat_sales_rule = (
             CHAT_MIND
             + "\n   КАК ВЕСТИ ПЕРЕПИСКУ, ЧТОБЫ КЛИЕНТ ОТВЕТИЛ (главнее похожих пунктов инструкции):\n"
@@ -1336,6 +1336,31 @@ class PostCallOrchestrator:
             "   - Новому клиенту представься одной короткой строкой (имя, компания), без «я ИИ-ассистент».\n"
             "   - Клиент не ответил на твой вопрос, а задал свой — ответь на его вопрос, к анкете не возвращай."
         )
+        # Салоны (Voksy Beauty, 01.12.2026): «коротко, 1–3 строки, без списков и смайлов» писалось под
+        # продажу Voksy и делало ответы салона сухими. Салону — стиль администратора (BEAUTY_CHAT_STYLE).
+        try:
+            from backend.services.message_style import rich_for
+            beauty_owner = rich_for(db, agent_call.user_id)
+        except Exception:
+            beauty_owner = False
+        if beauty_owner:
+            for old in (
+                "   - КОРОТКО: 1–3 короткие строки. Не объясняй всё текстом, не перечисляй\n"
+                "     возможности списком, не рассказывай, как всё устроено. Подробности — на звонке\n"
+                "     или по ссылке. Хочет почитать — ссылка или файл, а не простыня в чате.\n",
+                "   - СТИЛЬ ЧЕЛОВЕКА: обычный текст, как пишут в мессенджере. Без кавычек, тире и\n"
+                "     чёрточек между словами, звёздочек, стрелок, списков и спецсимволов. Один\n"
+                "     вопросительный знак на сообщение, никаких «??» и «!!». Смайл максимум один и\n"
+                "     только если клиент сам их ставит.",
+                "   - Новому клиенту представься одной короткой строкой (имя, компания), без «я ИИ-ассистент».\n",
+            ):
+                chat_sales_rule = chat_sales_rule.replace(old, "   -" if old.startswith("   - СТИЛЬ") else "")
+            chat_sales_rule = (chat_sales_rule.replace("   - Длина и тон — как у собеседника: коротко написал — коротко ответь.\n", "")
+                               .replace("   - Оформление: без скобок, тире, звёздочек и решёток. Цены и тарифы — столбцом,\n"
+                                        "     каждая позиция с новой строки «Название: цена», например:\n"
+                                        "     Базовый: 1 990 сом в месяц\n"
+                                        "     Расширенный: 7 500 сом в месяц", "")
+                               + BEAUTY_CHAT_STYLE)
 
         # АНТИСПАМ (владелец 09.11.2026): «пишут не клиенты, а любопытные — какой API, какая модель,
         # какая база данных, какая архитектура; и тролли — „наберите 500 тысяч звонков в день“. Таким
@@ -2024,6 +2049,13 @@ AGENT_CONTACT_ID: {str(agent_contact.id)}{situation_text}
         post_call_input += build_time_block(round_to_minutes=0)
 
         tools = await build_postcall_tools(agent_config, db)
+        # Переписка: сначала ответ клиенту, карточку (память, этап, данные) обновит отложенный разбор
+        # после записи или когда переписка затихнет (services/chat_crm.py, 30.11.2026)
+        from backend.services import chat_crm
+        _crm_deferred = chat_crm.applies(call_direction)
+        if _crm_deferred:
+            tools = chat_crm.reply_only(tools)
+            post_call_input += chat_crm.REPLY_NOTE
         tool_calls_log: List[Dict[str, Any]] = []
 
         context = {
@@ -2249,6 +2281,9 @@ AGENT_CONTACT_ID: {str(agent_contact.id)}{situation_text}
             db.commit()
 
         finally:
+            if _crm_deferred:
+                chat_crm.mark_pending(db, agent_contact.id, (call_direction or "").lower(),
+                                      due=chat_crm.trigger_hit(tool_calls_log))
             # Списываем кредиты за фактически потраченные токены даже при ошибке
             # посреди цепочки tool calls (раздел 5.2, edge case 3).
             if total_prompt or total_completion:
