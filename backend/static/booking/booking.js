@@ -1109,6 +1109,11 @@
         '<div class="field" style="margin-top:10px"><label class="label" for="bk-ppinfo">Как внести предоплату <span class="muted">(для услуг с предоплатой)</span></label>' +
         '<textarea class="textarea" id="bk-ppinfo" rows="2" maxlength="500" placeholder="Например: перевод на Mbank +996 700 123 456 (Айпери С.) — пришлите чек в WhatsApp">' + esc(cfg.prepay_info || '') + '</textarea>' +
         '<div class="hint">Клиент увидит это после онлайн-записи, бот и голосовой агент скажут при записи.</div></div>' +
+        '<div class="st-grid2"><div class="field"><label class="label" for="bk-pprn">Получатель перевода <span class="muted">(как в банке)</span></label>' +
+        '<input class="input" id="bk-pprn" maxlength="120" value="' + esc(cfg.prepay_recipient_name || '') + '" placeholder="Например: Нурмайрам Т.Т"></div>' +
+        '<div class="field"><label class="label" for="bk-pprp">Номер получателя</label>' +
+        '<input class="input" id="bk-pprp" maxlength="40" inputmode="tel" value="' + esc(cfg.prepay_recipient_phone || '') + '" placeholder="0556 873 005"></div></div>' +
+        '<div class="hint">Бот сверяет с ними чек клиента: получатель, сумма, дата. Сошлось — запись подтверждена, чек в «Кассе». QR для оплаты положите в файлы бота с «QR» в названии.</div>' +
         '<button class="btn btn-primary" type="button" id="bk-save-r" style="margin-top:10px">Сохранить правила</button></div>' +
         '<div data-pane="l" hidden>' +
         '<p class="muted">Клиент сам выбирает услугу, мастера и время — запись появится у вас в календаре, а вам придёт уведомление.</p>' +
@@ -1146,7 +1151,8 @@
     S.$('#bk-save-r', d.el).addEventListener('click', function () {
       var body = { settings: { address: S.$('#bk-addr', d.el).value.trim(), title: S.$('#bk-title', d.el).value.trim(),
         reminders: S.$('#t-reminders', d.el).checked, thanks: S.$('#t-thanks', d.el).checked,
-        master_phones: S.$('#t-master_phones', d.el).checked, prepay_info: S.$('#bk-ppinfo', d.el).value.trim() } };
+        master_phones: S.$('#t-master_phones', d.el).checked, prepay_info: S.$('#bk-ppinfo', d.el).value.trim(),
+        prepay_recipient_name: S.$('#bk-pprn', d.el).value.trim(), prepay_recipient_phone: S.$('#bk-pprp', d.el).value.trim() } };
       S.$$('[data-set]', d.el).forEach(function (s) { body.settings[s.getAttribute('data-set')] = +s.value; });
       S.api('/api/booking/settings', { method: 'PUT', body: body }).then(function (r) { S.toast(r.ok ? 'Правила сохранены' : S.apiError(r), r.ok ? '' : 'error'); if (r.ok) st.data.page = r.data.page; });
     });
