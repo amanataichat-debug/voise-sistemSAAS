@@ -136,8 +136,8 @@ function renderWaAccountModal(){
       <div style="padding:10px 0;border-top:1px solid var(--border,#e2e8f0)">
         <div style="font-weight:600;font-size:13px;margin-bottom:6px">Кому отвечать</div>
         <select class="form-input" onchange="waAccSave({reply_scope: this.value})">
-          <option value="contacts" ${s.reply_scope !== 'all' ? 'selected' : ''}>Только контактам агента (рекомендуется)</option>
-          <option value="all" ${s.reply_scope === 'all' ? 'selected' : ''}>Всем, кто напишет (контакт создаётся сам)</option>
+          <option value="all" ${s.reply_scope === 'all' ? 'selected' : ''}>Всем, кто напишет (рекомендуется для рабочего номера)</option>
+          <option value="contacts" ${s.reply_scope !== 'all' ? 'selected' : ''}>Только контактам агента (новым ответит только из рекламы)</option>
         </select>
       </div>
       <div style="padding:10px 0;border-top:1px solid var(--border,#e2e8f0)">

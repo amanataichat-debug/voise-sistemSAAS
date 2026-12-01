@@ -74,7 +74,7 @@ def _status_dict(row: Optional[AgentWhatsAppAccount], qr: Optional[dict] = None)
     if row is None:
         base.update({
             "status": "not_connected", "phone_masked": None, "wa_name": None,
-            "auto_reply_enabled": True, "reply_scope": "contacts",
+            "auto_reply_enabled": True, "reply_scope": "all",
             "daily_new_chats_limit": 20, "last_error": None,
         })
     else:

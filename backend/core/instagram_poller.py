@@ -79,7 +79,14 @@ MAX_CONVERSATION_FETCH_PER_TICK = 10
 # Тред без watermark (первый раз видим): обрабатываем только сообщения свежее
 # этого окна, остальные — baseline. Поллер ходит каждые ~45 с, так что живые
 # новые сообщения в окно попадают всегда.
-NEW_CONVERSATION_LOOKBACK_MINUTES = 15
+NEW_CONVERSATION_LOOKBACK_MINUTES = 60   # было 15: опрос, вставший на 15+ мин, навсегда пропускал новых клиентов
+
+# Автоответ Instagram («Мгновенный ответ», ответы на частые вопросы рекламы) приходит от своего аккаунта —
+# раньше считался «владелец ответил сам» и ставил бота на паузу: клиент из рекламы получал автоответ и
+# больше ничего (01.12.2026). Автоответ = ушёл в первые AUTO_REPLY_SECONDS после сообщения клиента
+# или тот же текст уже уходил в другие диалоги (шаблон).
+AUTO_REPLY_SECONDS = 12
+AUTO_TEMPLATE_MIN_LEN = 20
 
 
 async def start_instagram_poller(check_interval: int = CHECK_INTERVAL_SECONDS):
@@ -300,6 +307,27 @@ def _parse_messages(messages) -> list:
     parsed = [m for m in parsed if m["mid"] and m["ts"]]
     parsed.sort(key=lambda m: m["ts"])
     return parsed
+
+
+def _auto_own(db, agent_config_id, conv_id, m, parsed) -> bool:
+    """Своё сообщение — автоответ Instagram, а не владелец (см. AUTO_REPLY_SECONDS)."""
+    prev_in = [x["ts"] for x in parsed if not x["own"] and x["ts"] <= m["ts"] + timedelta(seconds=2)]
+    if prev_in and (m["ts"] - max(prev_in)).total_seconds() <= AUTO_REPLY_SECONDS:
+        return True
+    text = (m.get("text") or "").strip()
+    if len(text) < AUTO_TEMPLATE_MIN_LEN:
+        return False
+    try:
+        from backend.models.agent_instagram import AgentInstagramMessage as M
+        others = (db.query(M.ig_conversation_id).filter(
+            M.agent_config_id == agent_config_id, M.direction == "outbound", M.sent_by.in_(("owner", "auto")),
+            M.body == text, M.ig_conversation_id != conv_id,
+            M.created_at >= datetime.utcnow() - timedelta(days=30)).distinct().limit(2).all())
+        return len(others) >= 2
+    except Exception as e:
+        db.rollback()
+        logger.warning(f"[IG-POLLER] auto-reply check: {e}")
+        return False
 
 
 def _is_own(m, own_ids, own_username) -> bool:
@@ -583,14 +611,17 @@ async def _process_conversation(db, connector, row, conv_id, parsed, own_ids, ow
     # Сохраняем сообщения ДО запуска оркестратора. Исходящие владельца (из
     # приложения Instagram) — в тред и пауза агента с этим клиентом.
     for m in outbound:
+        auto = _auto_own(db, connector.agent_config_id, conv_id, m, parsed)
         msg_row = ig.store_message(
             db, connector.agent_config_id, "outbound", _placeholder(m, processing=False),
             agent_contact_id=(contact.id if contact else None),
             ig_conversation_id=conv_id, ig_message_id=m["mid"], sent_at=m["ts"],
         )
         if msg_row is not None:
-            msg_row.sent_by = "owner"
-        if contact is not None:
+            msg_row.sent_by = "auto" if auto else "owner"
+        if auto:
+            logger.info(f"[IG-POLLER] conv {conv_id}: автоответ Instagram — бот не на паузе")
+        elif contact is not None:
             agent_pause.on_owner_message(
                 db, contact.id, agent_pause.owner_pause_minutes(connector), m["ts"],
             )

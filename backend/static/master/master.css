@@ -252,3 +252,54 @@
 .mc-pay > div.tot { border-top: 1px solid var(--vf-border); border-bottom: 0; }
 .mc-pay > div.tot span { color: var(--vf-text); font-weight: 700; }
 .mc-pay > div.tot b { font: 700 19px/1.2 var(--vf-font-display); }
+
+/* ── владелец смотрит «как видит мастер»: без меню владельца (01.12.2026) ── */
+.mc-previewing .vf-sidebar, .mc-previewing #sidebar-toggle, .mc-previewing .st-scrim,
+.mc-previewing .vf-voice-fab, .mc-previewing #vf-voice-fab { display: none !important; }
+.mc-previewing .vf-main { margin-left: 0; }
+
+/* ── свободное окно без кнопки (мастер не записывает сам) ── */
+.mc-gap.ro { cursor: default; }
+.mc-gap.ro:hover { border-color: var(--vf-border); background: none; }
+
+/* ── уведомления ── */
+.mc-push { display: flex; align-items: flex-start; gap: 12px; padding: 12px 12px 12px 14px; margin: 0 0 12px; border-radius: 14px;
+  background: var(--vf-accent-soft); }
+.mc-push > .ic { width: 20px; height: 20px; color: var(--vf-accent); flex: none; margin-top: 2px; }
+.mc-push > div { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.mc-push b { font-size: 14px; }
+.mc-push span { font-size: 12.5px; color: var(--vf-text-2); line-height: 1.4; }
+
+/* ── команда ── */
+.mc-team { display: flex; flex-direction: column; border: 1px solid var(--vf-border); border-radius: 16px; overflow: hidden; background: var(--vf-surface); }
+.mc-tm { display: flex; align-items: center; gap: 12px; padding: 11px 14px; border-top: 1px solid var(--vf-border); }
+.mc-tm:first-child { border-top: 0; }
+.mc-tm.me { background: var(--vf-accent-soft); }
+.mc-tm.off { opacity: .6; }
+.mc-tm .b { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.mc-tm .b b { font-weight: 600; font-size: 14.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mc-tm .b b small { font-weight: 500; font-size: 11.5px; color: var(--vf-accent); margin-left: 4px; }
+.mc-tm .b span { font-size: 12.5px; color: var(--vf-text-3); }
+.mc-tm-h { flex: none; font-weight: 650; font-size: 13.5px; font-variant-numeric: tabular-nums; color: var(--vf-text); }
+.mc-week { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 6px; }
+.mc-wk { display: flex; flex-direction: column; align-items: center; gap: 3px; padding: 9px 4px; border-radius: 12px; border: 1px solid var(--vf-border);
+  background: var(--vf-surface); text-align: center; min-width: 0; }
+.mc-wk span { font-size: 11.5px; color: var(--vf-text-3); text-transform: uppercase; }
+.mc-wk b { font-size: 12px; font-variant-numeric: tabular-nums; line-height: 1.25; word-break: break-word; }
+.mc-wk small { font-size: 10.5px; color: var(--vf-text-4); line-height: 1.2; }
+.mc-wk.off b { color: var(--vf-text-4); font-weight: 500; }
+.mc-wk.today { border-color: var(--vf-accent); }
+@media (max-width: 520px) {
+  .mc-week { grid-template-columns: 1fr; gap: 0; border: 1px solid var(--vf-border); border-radius: 14px; overflow: hidden; background: var(--vf-surface); }
+  .mc-wk { flex-direction: row; justify-content: space-between; border: 0; border-top: 1px solid var(--vf-border); border-radius: 0; padding: 10px 14px; }
+  .mc-wk:first-child { border-top: 0; }
+  .mc-wk.today { background: var(--vf-accent-soft); }
+  .mc-wk span { width: 64px; text-align: left; }
+  .mc-wk b { flex: 1; text-align: left; font-size: 13.5px; }
+}
+.mc-contacts { display: flex; flex-direction: column; border: 1px solid var(--vf-border); border-radius: 16px; overflow: hidden; background: var(--vf-surface); }
+.mc-ct { display: flex; align-items: center; gap: 12px; padding: 11px 14px; border-top: 1px solid var(--vf-border); }
+.mc-ct:first-child { border-top: 0; }
+.mc-ct .b { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.mc-ct .b b { font-weight: 600; font-size: 14.5px; }
+.mc-ct .b span { font-size: 12.5px; color: var(--vf-text-3); }

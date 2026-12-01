@@ -91,6 +91,13 @@ setup_logging()
 logger = get_logger(__name__)
 
 # Create and configure FastAPI application
+# Уведомления о записях на телефон мастеру, администраторам и владельцу (01.12.2026): события сессии БД
+try:
+    from backend.services import booking_alerts as _booking_alerts
+    _booking_alerts.install()
+except Exception as _e:  # не мешаем старту
+    logger.warning(f"booking alerts not installed: {_e}")
+
 app = FastAPI(
     title="WellcomeAI - SaaS Voice Assistant",
     description="API for managing personalized voice assistants based on OpenAI, Google Gemini and xAI Grok",
@@ -2079,6 +2086,11 @@ def ensure_booking_tables():
                                  CashPayment.__table__, MasterShift.__table__, PayrollAdjustment.__table__,
                                  PayrollPayout.__table__],
             checkfirst=True)
+        with engine.begin() as conn:   # 01.12.2026: push на телефон сотрудника (мастер видит свои новые записи)
+            from sqlalchemy import text as _t
+            conn.execute(_t("ALTER TABLE push_subscriptions ADD COLUMN IF NOT EXISTS team_member_id UUID"))
+            conn.execute(_t("CREATE INDEX IF NOT EXISTS ix_push_subscriptions_team_member_id "
+                            "ON push_subscriptions (team_member_id)"))
         ensure_master_card_columns()
         ensure_booking_guard()
         if "salon_reviews" not in existing:
@@ -2243,6 +2255,22 @@ def ensure_team_tables():
         if "team_members" not in existing:
             ModelsBase.metadata.create_all(bind=engine, tables=[TeamMember.__table__], checkfirst=True)
             logger.info("✅ Created team_members")
+        # 01.12.2026: вход мастера, созданный при имени «Мастер 2», так и звался «Мастер 2» после
+        # переименования мастера в журнале — на «Сотрудниках» не узнать, кто это. Служебное имя входа
+        # берём у привязанного мастера (идемпотентно; новое переименование синхронизирует booking API).
+        if "booking_resources" in existing:
+            from sqlalchemy import text as _t
+            with engine.begin() as conn:
+                cols = {r[0] for r in conn.execute(_t(
+                    "SELECT column_name FROM information_schema.columns WHERE table_name = 'booking_resources'"))}
+                if "team_member_id" in cols:
+                    n = conn.execute(_t(
+                        "UPDATE team_members tm SET name = left(br.name, 120) FROM booking_resources br "
+                        "WHERE br.team_member_id = tm.id AND tm.name ~* '^\\s*(мастер|master|сотрудник|массажист)\\s*[-№#]?\\s*[0-9]*\\s*$' "
+                        "AND br.name !~* '^\\s*(мастер|master|сотрудник|массажист)\\s*[-№#]?\\s*[0-9]*\\s*$' "
+                        "AND coalesce(btrim(br.name), '') <> ''")).rowcount
+                    if n:
+                        logger.info(f"✅ team_members: {n} входов мастеров получили имя мастера из журнала")
     except Exception as e:
         logger.error(f"❌ ensure_team_tables: {e}")
 
@@ -2396,14 +2424,14 @@ def ensure_chat_v2_columns():
         ],
         "agent_whatsapp_accounts": [
             "ADD COLUMN IF NOT EXISTS owner_pause_minutes INTEGER NOT NULL DEFAULT 30",
-            "ADD COLUMN IF NOT EXISTS reply_delay_seconds INTEGER NOT NULL DEFAULT 15",
+            "ADD COLUMN IF NOT EXISTS reply_delay_seconds INTEGER NOT NULL DEFAULT 5",
             "ADD COLUMN IF NOT EXISTS voice_reply_mode VARCHAR(16) NOT NULL DEFAULT 'on_voice'",
         ],
         "agent_telegram_accounts": [
             "ADD COLUMN IF NOT EXISTS qr_url TEXT",
             "ADD COLUMN IF NOT EXISTS qr_expires_at TIMESTAMP",
             "ADD COLUMN IF NOT EXISTS owner_pause_minutes INTEGER NOT NULL DEFAULT 30",
-            "ADD COLUMN IF NOT EXISTS reply_delay_seconds INTEGER NOT NULL DEFAULT 15",
+            "ADD COLUMN IF NOT EXISTS reply_delay_seconds INTEGER NOT NULL DEFAULT 5",
             "ADD COLUMN IF NOT EXISTS voice_reply_mode VARCHAR(16) NOT NULL DEFAULT 'on_voice'",
         ],
         "agent_configs": [
@@ -2428,7 +2456,7 @@ def ensure_chat_v2_columns():
         "agent_connectors": [
             "ADD COLUMN IF NOT EXISTS owner_pause_minutes INTEGER NOT NULL DEFAULT 30",
             "ADD COLUMN IF NOT EXISTS last_error VARCHAR(500)",
-            "ADD COLUMN IF NOT EXISTS reply_delay_seconds INTEGER NOT NULL DEFAULT 15",
+            "ADD COLUMN IF NOT EXISTS reply_delay_seconds INTEGER NOT NULL DEFAULT 5",
         ],
         "agent_telegram_messages": ["ADD COLUMN IF NOT EXISTS sent_by VARCHAR(16)"],
         "agent_whatsapp_messages": ["ADD COLUMN IF NOT EXISTS sent_by VARCHAR(16)"],
@@ -2461,6 +2489,31 @@ def ensure_chat_v2_columns():
                 logger.error(f"❌ ensure_chat_v2_columns: {table}.{col}: {e}")
     if added:
         logger.info(f"✅ ensure_chat_v2_columns: added {added} column(s)")
+    _reply_delay_5_once(existing)
+
+
+def _reply_delay_5_once(existing) -> None:
+    """01.12.2026: «Отвечать через» по умолчанию 5 с вместо 15 (владелец: первый ответ клиенту — за ~10 с).
+    Один раз (метка в voksy_data_fixes) переводим строки со старым значением по умолчанию 15 на 5; кто
+    потом сам выберет 15 — так и останется. Новые строки — DEFAULT 5."""
+    from sqlalchemy import text
+    try:
+        with engine.begin() as conn:
+            conn.execute(text("SET LOCAL lock_timeout = '15s'"))
+            conn.execute(text("CREATE TABLE IF NOT EXISTS voksy_data_fixes (key VARCHAR(64) PRIMARY KEY, "
+                              "done_at TIMESTAMPTZ NOT NULL DEFAULT now())"))
+            first = conn.execute(text("INSERT INTO voksy_data_fixes (key) VALUES ('0112_reply_delay_5') "
+                                      "ON CONFLICT (key) DO NOTHING RETURNING key")).first()
+            if first is None:
+                return
+            n = 0
+            for t in ("agent_whatsapp_accounts", "agent_telegram_accounts", "agent_connectors"):
+                if t in existing:
+                    conn.execute(text(f'ALTER TABLE "{t}" ALTER COLUMN reply_delay_seconds SET DEFAULT 5'))
+                    n += conn.execute(text(f'UPDATE "{t}" SET reply_delay_seconds = 5 WHERE reply_delay_seconds = 15')).rowcount
+        logger.info(f"✅ reply_delay_seconds 15 → 5: {n} подключений")
+    except Exception as e:
+        logger.error(f"❌ reply_delay 5 migration: {e}")
 
 
 def ensure_knowledge_v2_tables():

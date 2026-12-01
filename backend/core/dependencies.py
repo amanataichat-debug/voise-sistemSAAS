@@ -76,6 +76,10 @@ def get_current_user(
         user._staff_member_id = None
         user._staff = None
         staff = STAFF.get()
+        try:   # кто действует в этой сессии БД — уведомления о записях не будят того, кто записал сам
+            db.info["actor"] = ("staff", staff["id"]) if staff else ("owner", str(user.id))
+        except Exception:
+            pass
         if staff:
             from backend.services import team_service
             snap = team_service.snapshot(staff["id"])  # уже в потоке: кэш воркера или база

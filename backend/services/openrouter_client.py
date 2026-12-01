@@ -78,6 +78,24 @@ def _log_usage(model: str, usage: Optional[Dict[str, Any]]) -> None:
 
 
 RETRY_DELAYS = (1.5, 4.0)
+
+# 01.12.2026, «бот в WhatsApp отвечает минутами»: разбор переписки — несколько вызовов модели подряд, и каждый
+# открывал новое TLS-соединение, а OpenRouter выбирал провайдера по цене. Теперь вызовы с инструментами идут
+# к самому быстрому провайдеру модели (provider.sort, OPENROUTER_PROVIDER_SORT=latency; пусто — как раньше),
+# соединение держится тёплым (один клиент httpx на event loop).
+import os as _os
+import weakref as _weakref
+PROVIDER_SORT = (_os.getenv("OPENROUTER_PROVIDER_SORT", "latency") or "").strip().lower()
+_CLIENTS: "_weakref.WeakKeyDictionary" = _weakref.WeakKeyDictionary()
+
+
+def _shared_client() -> httpx.AsyncClient:
+    loop = asyncio.get_running_loop()
+    c = _CLIENTS.get(loop)
+    if c is None or c.is_closed:
+        c = httpx.AsyncClient(timeout=90.0, limits=httpx.Limits(max_keepalive_connections=20, keepalive_expiry=120))
+        _CLIENTS[loop] = c
+    return c
 RETRY_STATUSES = {408, 409, 425, 429, 500, 502, 503, 504, 520, 522, 524}
 
 
@@ -128,6 +146,8 @@ class OpenRouterClient:
         if tools:
             payload["tools"] = tools
             payload["tool_choice"] = tool_choice
+        if tools and PROVIDER_SORT in ("latency", "throughput", "price") and not _is_anthropic_model(model):
+            payload["provider"] = {"sort": PROVIDER_SORT}
         if extra_payload:
             payload.update(extra_payload)
 
@@ -138,8 +158,7 @@ class OpenRouterClient:
             if attempt:
                 await asyncio.sleep(RETRY_DELAYS[attempt - 1])
             try:
-                async with httpx.AsyncClient(timeout=timeout) as client:
-                    response = await client.post(OPENROUTER_API_URL, json=payload, headers=headers)
+                response = await _shared_client().post(OPENROUTER_API_URL, json=payload, headers=headers, timeout=timeout)
                 if response.status_code in RETRY_STATUSES:
                     last_error = httpx.HTTPStatusError(f"OpenRouter {response.status_code}",
                                                        request=response.request, response=response)

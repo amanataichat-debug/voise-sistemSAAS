@@ -836,14 +836,14 @@
   function scopeText(c) {
     if (!c.auto_reply_enabled) return ' · <span style="color:var(--vf-warning)">автоответ выключен</span>';
     return c.reply_scope === 'all' ? ' · отвечает всем, кто пишет'
-      : ' · <span style="color:var(--vf-warning)">отвечает только клиентам из CRM, новым не ответит</span>';
+      : ' · <span style="color:var(--vf-warning)">отвечает только клиентам из CRM и рекламы, остальным новым не ответит</span>';
   }
 
   // Шаг после подключения: кому отвечать. Без явного выбора новые клиенты остались бы без ответа
   function scopeStep(box, path, onDone) {
     box.innerHTML = '<div style="text-align:left;width:100%"><b>Кому отвечать боту?</b>' +
       '<label class="st-opt"><input type="radio" name="sc" value="all"><span><b>Всем, кто пишет</b><small>Каждый новый человек сразу попадёт в CRM, и бот ему ответит. Подходит для рабочего номера.</small></span></label>' +
-      '<label class="st-opt"><input type="radio" name="sc" value="contacts"><span><b>Только клиентам из CRM</b><small>Знакомым и друзьям бот не ответит. Новых клиентов нужно добавлять вручную.</small></span></label>' +
+      '<label class="st-opt"><input type="radio" name="sc" value="contacts"><span><b>Только клиентам из CRM</b><small>Знакомым и друзьям бот не ответит. Новым ответит, только если они пришли из рекламы; остальных — добавляйте сами, о каждом придёт сообщение.</small></span></label>' +
       '<button class="btn btn-primary" id="sc-go" type="button" disabled style="margin-top:10px">Сохранить</button></div>';
     var go = S.$('#sc-go', box);
     S.$$('input[name="sc"]', box).forEach(function (r) { r.addEventListener('change', function () { go.disabled = false; }); });
@@ -891,7 +891,7 @@
   function settingsDialog(name, path, cur, hasScope, isIg, kind) {
     cur = cur || {};
     var pause = cur.owner_pause_minutes != null ? Number(cur.owner_pause_minutes) : 30;
-    var delay = cur.reply_delay_seconds != null ? Number(cur.reply_delay_seconds) : 15;
+    var delay = cur.reply_delay_seconds != null ? Number(cur.reply_delay_seconds) : 5;
     var d = S.dialog({
       title: name + ': настройки', size: 'sm',
       body: (CH_WARN[kind] ? '<div class="note note-warning" style="margin-bottom:14px">' + CH_WARN[kind] + '</div>' : '') +

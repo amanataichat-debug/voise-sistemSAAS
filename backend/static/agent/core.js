@@ -297,7 +297,7 @@ const VOICE_REPLY_OPTIONS = [['on_voice','В ответ на голосовое 
 
 function messengerSettingsHtml(s, saveFn, pollNote){
   const pause = (s && s.owner_pause_minutes != null) ? Number(s.owner_pause_minutes) : 30;
-  const delay = (s && s.reply_delay_seconds != null) ? Number(s.reply_delay_seconds) : 15;
+  const delay = (s && s.reply_delay_seconds != null) ? Number(s.reply_delay_seconds) : 5;
   return `
       <div style="padding:10px 0;border-top:1px solid var(--border,#e2e8f0)">
         <div style="font-weight:600;font-size:13px;margin-bottom:6px">Если вы написали клиенту сами — агент молчит</div>

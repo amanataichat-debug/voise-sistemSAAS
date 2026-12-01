@@ -134,6 +134,7 @@
         '<button type="button" class="btn btn-primary" id="tm-add2">' + icon('user-plus') + '<span>Добавить сотрудника</span></button></div>';
     } else {
       html += '<div class="tm-list">' + members.map(memberCard).join('') + '</div>';
+      html += noLoginMasters();
       html += '<div class="tm-note"><b>Как сотрудник войдёт:</b> откройте ему ' + esc(location.host) + ' → «Войти», email и пароль из окна доступа. ' +
         'Ответы сотрудника клиентам подписаны его именем в чатах. ' +
         (d.free ? '' : inc ? 'Места входят в тариф: пока тариф оплачен, сотрудники работают без доплаты. Закончится тариф — доступ сотрудников приостановится до продления, вам придёт сообщение.'
@@ -143,6 +144,9 @@
     var add = document.getElementById('tm-add'), add2 = document.getElementById('tm-add2');
     if (add) add.addEventListener('click', function () { editor(null); });
     if (add2) add2.addEventListener('click', function () { editor(null); });
+    Array.prototype.forEach.call(root.querySelectorAll('[data-give-login]'), function (b) {
+      b.addEventListener('click', function () { editor(null, { master_id: b.getAttribute('data-give-login') }); });
+    });
     Array.prototype.forEach.call(root.querySelectorAll('[data-more]'), function (b) {
       b.addEventListener('click', function () { moreMenu(b, find(b.getAttribute('data-more'))); });
     });
@@ -152,9 +156,77 @@
     Array.prototype.forEach.call(root.querySelectorAll('[data-edit]'), function (b) {
       b.addEventListener('click', function () { editor(find(b.getAttribute('data-edit'))); });
     });
+    Array.prototype.forEach.call(root.querySelectorAll('[data-pick-master]'), function (b) {
+      b.addEventListener('click', function () { pickMaster(find(b.getAttribute('data-pick-master'))); });
+    });
   }
 
   function find(id) { return (st.data.members || []).filter(function (m) { return m.id === id; })[0]; }
+
+  // Мастер журнала, чьи записи видит этот вход (один вход — один мастер). «Свой журнал» без мастера —
+  // сотрудник войдёт и увидит «вход не привязан»: показываем это прямо в карточке с кнопкой «Выбрать».
+  // Мастера журнала, у которых нет своего входа: «Сотрудники» и «Записи → Мастера» теперь сходятся
+  function noLoginMasters() {
+    var d = st.data;
+    if (!d.booking_on) return '';
+    var list = (d.masters || []).filter(function (x) { return x.is_active && !x.team_member_id; });
+    if (!list.length) return '';
+    return '<div class="tm-nologin"><div class="tm-nologin-h">' + icon('calendar') + '<div><b>Мастера в журнале без своего входа</b>' +
+      '<span>Они не видят свои записи на телефоне и не получают уведомления о новых записях.</span></div></div>' +
+      list.map(function (x) {
+        return '<div class="tm-nologin-r"><span class="tm-ava sm" style="background:' + esc(x.color || colorOf(x.name)) + '">' + esc(initials(x.name)) + '</span>' +
+          '<b>' + esc(x.name) + '</b><button type="button" class="btn btn-sm" data-give-login="' + esc(x.id) + '"' + (d.can_add ? '' : ' disabled') + '>' +
+          icon('key-round') + '<span>Дать вход</span></button></div>';
+      }).join('') + '</div>';
+  }
+
+  function masterLine(m) {
+    if (!st.data.booking_on) return '';
+    var own = (m.permissions || []).indexOf('booking_own') >= 0;
+    if (m.master) {
+      return '<div class="tm-master">' + icon('calendar') + '<span>Мастер в журнале: <b>' + esc(m.master.name) + '</b>' +
+        (m.master.is_active ? '' : ' · карточка выключена') + '</span>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-pick-master="' + esc(m.id) + '">Сменить</button></div>';
+    }
+    if (!own) return '';
+    return '<div class="tm-master warn">' + icon('triangle-alert') + '<span><b>Не привязан к мастеру.</b> Войдёт, но не увидит записи — выберите, кто он в журнале.</span>' +
+      '<button type="button" class="btn btn-primary btn-sm" data-pick-master="' + esc(m.id) + '">Выбрать мастера</button></div>';
+  }
+
+  function masterOptions(m) {
+    var list = st.data.masters || [];
+    return '<option value="">' + (list.length ? '— не мастер —' : 'Мастеров ещё нет — добавьте в «Записи → Мастера»') + '</option>' +
+      list.map(function (x) {
+        var busy = x.team_member_id && (!m || x.team_member_id !== m.id) ? find(x.team_member_id) : null;
+        return '<option value="' + esc(x.id) + '"' + (m && m.master && m.master.id === x.id ? ' selected' : '') + '>' +
+          esc(x.name) + (x.is_active ? '' : ' (выключен)') + (busy ? ' — сейчас вход: ' + esc(busy.name) : '') + '</option>';
+      }).join('');
+  }
+
+  function pickMaster(m) {
+    if (!m) return;
+    var dlg = dialog(
+      '<div class="vf-dialog-head"><div><h3>Кто ' + esc(m.name) + ' в журнале?</h3>' +
+      '<div class="muted" style="font-size:13px;margin-top:4px">Сотрудник увидит записи и график этого мастера. Один вход — один мастер.</div></div>' +
+      '<button type="button" class="btn btn-ghost btn-icon btn-sm" data-close aria-label="Закрыть">' + icon('x') + '</button></div>' +
+      '<div class="vf-dialog-body"><div class="field"><label class="label" for="tm-pm">Мастер</label>' +
+      '<select class="select-native" id="tm-pm">' + masterOptions(m) + '</select></div>' +
+      '<div id="tm-pm-err" class="hint" style="color:var(--vf-danger)" hidden></div></div>' +
+      '<div class="vf-dialog-foot"><button type="button" class="btn" data-close>Отмена</button>' +
+      '<button type="button" class="btn btn-primary" id="tm-pm-save">Сохранить</button></div>', 'vf-dialog-sm');
+    dlg.el.querySelector('#tm-pm-save').addEventListener('click', function () {
+      var b = this;
+      b.disabled = true;
+      call('PATCH', '/' + m.id, { master_id: dlg.el.querySelector('#tm-pm').value || '' }).then(function (res) {
+        b.disabled = false;
+        if (!res.ok) { var e = dlg.el.querySelector('#tm-pm-err'); e.textContent = errOf(res).text; e.hidden = false; return; }
+        dlg.close();
+        if (res.data.team) st.data = res.data.team; else replaceMember(res.data.member);
+        draw();
+        toast(res.data.member && res.data.member.master ? 'Готово: ' + res.data.member.name + ' видит журнал мастера ' + res.data.member.master.name : 'Вход отвязан от мастера', 'success');
+      });
+    });
+  }
 
   function memberCard(m) {
     var reason = { unpaid: 'не оплачено', plan: 'закончился тариф', limit: 'сверх лимита тарифа', owner: 'вручную' }[m.status_reason] || 'вручную';
@@ -174,6 +246,7 @@
       '<div class="tm-perms">' + (m.permissions || []).map(function (k) {
         return '<span class="tm-perm">' + icon(PERM_ICONS[k] || 'check') + esc(permTitle(k)) + '</span>';
       }).join('') + '</div>' +
+      masterLine(m) +
       (meta.length ? '<div class="tm-meta">' + meta.map(function (x) { return '<span>' + x + '</span>'; }).join('') + '</div>' : '') +
       '</div>' +
       '<div class="tm-actions">' +
@@ -209,9 +282,10 @@
     return { el: bd, close: function () { m.close('done'); } };
   }
 
-  function editor(m) {
+  function editor(m, pre) {
     var d = st.data;
     var isNew = !m;
+    pre = pre || {};
     var perms = (d.permissions || []).filter(function (p) { return p.available || (m && (m.permissions || []).indexOf(p.key) >= 0); });
     var chosen = {};
     (m ? m.permissions : ['inbox', 'crm']).forEach(function (k) { chosen[k] = true; });
@@ -246,7 +320,12 @@
       '</div>' +
       (isNew ? '<div class="field"><label class="label" for="tm-pw">Пароль</label><div class="tm-pw"><input class="input" id="tm-pw" maxlength="64" placeholder="Придумаем сами, если оставить пустым">' +
         '<button type="button" class="btn" id="tm-gen">' + icon('refresh-cw') + '<span>Придумать</span></button></div>' +
-        '<div class="hint">Не короче 6 символов. Пароль покажем один раз после добавления.</div></div>' : '') +
+        '<div class="hint">Не короче 6 символов. Пароль покажем один раз после добавления.</div>' +
+        '<label class="tm-check"><input type="checkbox" id="tm-mail" checked><span>Отправить вход сотруднику на почту</span></label></div>'
+        : '<div class="field"><label class="label">Пароль</label><div><button type="button" class="btn btn-sm" id="tm-newpw">' + icon('key-round') + '<span>Задать новый пароль</span></button></div></div>') +
+      (d.booking_on ? '<div class="field" id="tm-master-f"><label class="label" for="tm-master">Мастер в журнале записи</label>' +
+        '<select class="select-native" id="tm-master">' + masterOptions(m) + '</select>' +
+        '<div class="hint">Для роли «Мастер»: сотрудник увидит записи и график этого мастера. Администратору — «не мастер».</div></div>' : '') +
       '<div class="label" style="margin:2px 0 8px">Что откроем сотруднику</div>' +
       (presets.length ? '<div class="tm-presets">' + presets.map(function (p) {
         return '<button type="button" class="tm-preset" data-preset="' + p.id + '">' + esc(p.title) + '</button>';
@@ -276,9 +355,11 @@
         b.classList.toggle('on', !!same);
       });
     }
+    var touched = false;            // владелец сам трогал разделы — выбор мастера их не перезаписывает
     Array.prototype.forEach.call(el.querySelectorAll('.tm-pcard'), function (c) {
       c.addEventListener('click', function (e) {
         e.preventDefault();
+        touched = true;
         var k = c.getAttribute('data-perm');
         chosen[k] = !chosen[k];
         sync();
@@ -288,6 +369,7 @@
       b.addEventListener('click', function () {
         var p = presets.filter(function (x) { return x.id === b.getAttribute('data-preset'); })[0];
         if (!p) return;
+        touched = true;
         chosen = {};
         p.perms.forEach(function (k) { chosen[k] = true; });
         var role = el.querySelector('#tm-role');
@@ -297,14 +379,25 @@
     });
     sync();
     var gen = el.querySelector('#tm-gen');
-    if (gen) gen.addEventListener('click', function () {
-      var a = 'abcdefghjkmnpqrstuvwxyz', n = '23456789', s = '';
-      var rnd = function (max) { var u = new Uint32Array(1); (window.crypto || window.msCrypto).getRandomValues(u); return u[0] % max; };
-      for (var i = 0; i < 4; i++) s += a[rnd(a.length)];
-      s += '-';
-      for (var j = 0; j < 4; j++) s += n[rnd(n.length)];
-      el.querySelector('#tm-pw').value = s;
+    if (gen) gen.addEventListener('click', function () { el.querySelector('#tm-pw').value = genPassword(); });
+    var npw = el.querySelector('#tm-newpw');
+    if (npw) npw.addEventListener('click', function () { dlg.close(); newPassword(m); });
+    var msel = el.querySelector('#tm-master');
+    if (msel) msel.addEventListener('change', function () {
+      // выбрали мастера: пустое или служебное имя («Мастер 2») — берём имя мастера, роль — «Мастер»
+      var x = (d.masters || []).filter(function (r) { return r.id === msel.value; })[0];
+      var nm = el.querySelector('#tm-name');
+      if (x && (!nm.value.trim() || /^\s*(мастер|сотрудник|массажист)\s*\d*\s*$/i.test(nm.value))) nm.value = x.name;
+      if (x && isNew && !touched) { chosen = { booking_own: true }; sync(); }       // новый мастер — роль «Мастер»
+      else if (x && !chosen.booking_own && !chosen.booking) { chosen.booking_own = true; sync(); }
+      var role = el.querySelector('#tm-role');
+      if (x && role && !role.value.trim()) role.value = 'Мастер';
     });
+    if (pre.master_id && el.querySelector('#tm-master')) {     // «Дать вход» мастеру из списка без входа
+      el.querySelector('#tm-master').value = pre.master_id;
+      el.querySelector('#tm-master').dispatchEvent(new Event('change'));
+      setTimeout(function () { var em = el.querySelector('#tm-email'); if (em) em.focus(); }, 80);
+    }
     var form = el.querySelector('#tm-form');
     form.addEventListener('submit', function (e) { e.preventDefault(); save(); });
     el.querySelector('#tm-save').addEventListener('click', save);
@@ -322,10 +415,17 @@
       if (!body.name) { showErr('Укажите имя сотрудника'); el.querySelector('#tm-name').focus(); return; }
       if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(body.email)) { showErr('Проверьте email — по нему сотрудник будет входить'); el.querySelector('#tm-email').focus(); return; }
       if (!permsOut.length) { showErr('Отметьте хотя бы один раздел'); return; }
+      if (msel) {
+        body.master_id = msel.value || '';
+        if (chosen.booking_own && !body.master_id && (d.masters || []).length) {
+          showErr('Выберите мастера в журнале — без него «Свой журнал» пустой'); msel.focus(); return;
+        }
+      }
       if (isNew) {
         var pw = el.querySelector('#tm-pw').value.trim();
         if (pw && pw.length < 6) { showErr('Пароль — не короче 6 символов'); el.querySelector('#tm-pw').focus(); return; }
         if (pw) body.password = pw;
+        body.send_email = !!(el.querySelector('#tm-mail') || {}).checked;
       }
       var btn = el.querySelector('#tm-save');
       btn.disabled = true;
@@ -343,7 +443,7 @@
         if (res.data.team) st.data = res.data.team; else replaceMember(res.data.member);
         if (window.VoksiAISidebar && window.VoksiAISidebar.refreshWallet) window.VoksiAISidebar.refreshWallet();
         draw();
-        if (isNew) credentials(res.data.member, res.data.password, true);
+        if (isNew) credentials(res.data.member, res.data.password, true, res.data.email);
         else toast('Сохранено: доступ сотрудника обновлён', 'success');
       });
     }
@@ -376,7 +476,7 @@
   }
 
   // ── доступ: показать пароль один раз, скопировать, отправить в WhatsApp ──
-  function credentials(m, password, created) {
+  function credentials(m, password, created, mail) {
     var site = location.origin;
     var text = 'Здравствуйте, ' + m.name + '! Ваш вход в кабинет Voksy AI:\n' +
       site + ' → «Войти»\nEmail: ' + m.email + '\nПароль: ' + password + '\nПароль можно сменить после входа (меню → «Сменить пароль»).';
@@ -394,10 +494,13 @@
       '<div class="tm-cred"><span class="k">Email</span><span class="v">' + esc(m.email) + '</span><button type="button" class="btn btn-ghost btn-icon btn-sm" data-copy="' + esc(m.email) + '" aria-label="Скопировать email">' + icon('copy') + '</button></div>' +
       '<div class="tm-cred"><span class="k">Пароль</span><span class="v mono">' + esc(password) + '</span><button type="button" class="btn btn-ghost btn-icon btn-sm" data-copy="' + esc(password) + '" aria-label="Скопировать пароль">' + icon('copy') + '</button></div>' +
       '</div>' +
+      (mail ? '<div class="tm-mailres ' + (mail.sent ? 'ok' : 'err') + '">' + icon(mail.sent ? 'circle-check' : 'circle-alert') +
+        '<span>' + (mail.sent ? 'Письмо со входом отправлено на ' + esc(m.email) + '. Если его нет — пусть проверит «Спам».' : esc(mail.message || 'Письмо не ушло')) + '</span></div>' : '') +
       (created ? '<div class="tm-note">Сотрудник увидит только: ' + esc((m.permissions || []).map(permTitle).join(', ')) + '. Его ответы клиентам будут подписаны именем «' + esc(m.name) + '».</div>' : '') +
       '</div>' +
       '<div class="vf-dialog-foot" style="flex-wrap:wrap">' +
       '<button type="button" class="btn" id="tm-copy-all">' + icon('copy') + '<span>Скопировать всё</span></button>' +
+      (mail && mail.sent ? '' : '<button type="button" class="btn" id="tm-send-mail">' + icon('mail') + '<span>Отправить на почту</span></button>') +
       (wa ? '<a class="btn tm-wa" href="' + esc(wa) + '" target="_blank" rel="noopener">' + icon('message-circle') + '<span>Отправить в WhatsApp</span></a>' : '') +
       '<button type="button" class="btn btn-primary" data-close>Готово</button></div>', 'vf-dialog-sm');
     function copy(t) {
@@ -407,6 +510,15 @@
     }
     Array.prototype.forEach.call(dlg.el.querySelectorAll('[data-copy]'), function (b) { b.addEventListener('click', function () { copy(b.getAttribute('data-copy')); }); });
     dlg.el.querySelector('#tm-copy-all').addEventListener('click', function () { copy(text); });
+    var sm = dlg.el.querySelector('#tm-send-mail');
+    if (sm) sm.addEventListener('click', function () {
+      sm.disabled = true;
+      call('POST', '/' + m.id + '/send-access', { password: password }).then(function (res) {
+        if (!res.ok) { sm.disabled = false; toast(errOf(res).text, 'error'); return; }
+        sm.querySelector('span').textContent = 'Отправлено';
+        toast('Письмо со входом отправлено на ' + m.email, 'success');
+      });
+    });
   }
   function fallbackCopy(t) {
     var ta = document.createElement('textarea'); ta.value = t; ta.style.position = 'fixed'; ta.style.opacity = '0';
@@ -417,16 +529,46 @@
 
   // ── действия ──────────────────────────────────────────────────────────
   function newPassword(m) {
-    VF.confirm({ title: 'Новый пароль для ' + m.name + '?', message: 'Придумаем новый пароль. Старый перестанет подходить: сотрудник выйдет из кабинета на всех устройствах.',
-      confirmText: 'Сменить пароль', icon: 'key-round' }).then(function (ok) {
-      if (!ok) return;
-      call('POST', '/' + m.id + '/password', {}).then(function (res) {
-        if (!res.ok) { toast(errOf(res).text, 'error'); return; }
-        replaceMember(res.data.member);
+    var dlg = dialog(
+      '<div class="vf-dialog-head"><div><h3>Новый пароль для ' + esc(m.name) + '</h3>' +
+      '<div class="muted" style="font-size:13px;margin-top:4px">Старый перестанет подходить: сотрудник выйдет на всех устройствах и войдёт с новым.</div></div>' +
+      '<button type="button" class="btn btn-ghost btn-icon btn-sm" data-close aria-label="Закрыть">' + icon('x') + '</button></div>' +
+      '<div class="vf-dialog-body"><div class="field"><label class="label" for="tm-np">Пароль</label>' +
+      '<div class="tm-pw"><input class="input" id="tm-np" maxlength="64" autocomplete="new-password" placeholder="Придумаем сами, если оставить пустым">' +
+      '<button type="button" class="btn" id="tm-np-gen">' + icon('refresh-cw') + '<span>Придумать</span></button></div>' +
+      '<div class="hint">Не короче 6 символов.</div></div>' +
+      '<label class="tm-check"><input type="checkbox" id="tm-np-mail" checked><span>Отправить сотруднику на почту ' + esc(m.email) + '</span></label>' +
+      '<div id="tm-np-err" class="hint" style="color:var(--vf-danger);font-size:13px" hidden></div></div>' +
+      '<div class="vf-dialog-foot"><button type="button" class="btn" data-close>Отмена</button>' +
+      '<button type="button" class="btn btn-primary" id="tm-np-save">' + icon('key-round') + '<span>Сменить пароль</span></button></div>', 'vf-dialog-sm');
+    var el = dlg.el;
+    el.querySelector('#tm-np-gen').addEventListener('click', function () { el.querySelector('#tm-np').value = genPassword(); });
+    el.querySelector('#tm-np-save').addEventListener('click', function () {
+      var b = this, pw = el.querySelector('#tm-np').value.trim(), err = el.querySelector('#tm-np-err');
+      if (pw && pw.length < 6) { err.textContent = 'Пароль — не короче 6 символов'; err.hidden = false; return; }
+      b.disabled = true;
+      var body = { send_email: el.querySelector('#tm-np-mail').checked };
+      if (pw) body.password = pw;
+      call('POST', '/' + m.id + '/password', body).then(function (res) {
+        b.disabled = false;
+        if (!res.ok) { err.textContent = errOf(res).text; err.hidden = false; return; }
+        dlg.close();
+        var keep = find(m.id);
+        var nm = Object.assign({}, res.data.member, { master: keep ? keep.master : null });
+        replaceMember(nm);
         draw();
-        credentials(res.data.member, res.data.password, false);
+        credentials(nm, res.data.password, false, res.data.email);
       });
     });
+  }
+
+  function genPassword() {
+    var a = 'abcdefghjkmnpqrstuvwxyz', n = '23456789', s = '';
+    var rnd = function (max) { var u = new Uint32Array(1); (window.crypto || window.msCrypto).getRandomValues(u); return u[0] % max; };
+    for (var i = 0; i < 4; i++) s += a[rnd(a.length)];
+    s += '-';
+    for (var j = 0; j < 4; j++) s += n[rnd(n.length)];
+    return s;
   }
 
   function deactivate(m) {

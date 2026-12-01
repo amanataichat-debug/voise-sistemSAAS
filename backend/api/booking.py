@@ -453,10 +453,16 @@ def booking_resource_update(resource_id: str, body: ResourceIn, current_user: Us
     if body.is_active is True and not r.is_active:
         _check_master_limit(db, current_user)   # снова включить мастера — в пределах тарифа
     before = _res_state(db, current_user.id, r)
+    old_name = r.name
     try:
         _apply_resource(r, body)
     except bs.BookingError as e:
         _err(e)
+    try:   # переименовали мастера — вход сотрудника «Мастер 2» на «Сотрудниках» получает то же имя
+        from backend.services import team_service as ts
+        ts.sync_master_name(db, current_user.id, r, old_name)
+    except Exception as e:
+        logger.warning("master name sync: %s", e)
     bs.notify_changed(db, current_user.id)
     _log_resource(db, current_user, r, before)
     db.commit()
@@ -614,6 +620,8 @@ def booking_resource_login_link(resource_id: str, body: LoginLinkIn, current_use
 class LoginCreateIn(BaseModel):
     email: str = Field(..., max_length=255)
     password: Optional[str] = Field(None, max_length=128)
+    name: Optional[str] = Field(None, max_length=120)     # имя из карточки (могли переименовать, не сохранив)
+    phone: Optional[str] = Field(None, max_length=40)
 
 
 @router.post("/resources/{resource_id}/login")
@@ -622,13 +630,15 @@ def booking_resource_login_create(resource_id: str, body: LoginCreateIn, current
     """Вход мастера одной кнопкой: сотрудник «Мастер» с разделом «Свой журнал», сразу привязан."""
     ensure_owner(current_user, "Вход для мастера")
     from backend.core.dependencies import ensure_not_impersonating
-    ensure_not_impersonating(current_user, "Оплата места сотрудника")
     from backend.services import team_service as ts
+    if ts.seats_cost_money(db, current_user):     # Beauty: места в тарифе — поддержке можно помочь салону
+        ensure_not_impersonating(current_user, "Оплата места сотрудника")
     r = _resource_or_404(db, current_user.id, resource_id)
     rid = r.id
     try:
-        member, password = ts.create_member(db, current_user, name=r.name, email=body.email, password=body.password,
-                                            phone=r.phone, role_title="Мастер", permissions=["booking_own"])
+        member, password = ts.create_member(db, current_user, name=(body.name or "").strip() or r.name, email=body.email,
+                                            password=body.password, phone=(body.phone or "").strip() or r.phone,
+                                            role_title="Мастер", permissions=["booking_own"])
     except ts.TeamError as e:
         raise HTTPException(status_code=e.status, detail={"error": e.code, "message": e.message, **e.extra})
     r = _resource_or_404(db, current_user.id, str(rid))
@@ -675,7 +685,8 @@ def booking_settings(body: SettingsIn, current_user: User = Depends(get_current_
 _SETTINGS_LOG = {"step_min": "шаг сетки, мин", "buffer_min": "перерыв между записями, мин",
                  "lead_min": "не раньше чем за, мин", "horizon_days": "запись вперёд, дней", "reminders": "напоминания",
                  "thanks": "«спасибо» после визита", "address": "адрес", "title": "название",
-                 "master_phones": "мастера видят телефоны", "prepay_info": "как внести предоплату",
+                 "master_phones": "мастера видят телефоны", "master_can_book": "мастер записывает к себе",
+                 "prepay_info": "как внести предоплату",
                  "cancel_hours": "отмена ботом не позже чем за, ч", "enabled": "онлайн-запись", "slug": "адрес ссылки"}
 
 
@@ -1352,10 +1363,24 @@ class MasterBookingIn(BaseModel):
     note: Optional[str] = Field(None, max_length=2000)
 
 
+@router.get("/me/team")
+def master_team(date: Optional[str] = None, days: int = Query(7, ge=1, le=14), resource_id: Optional[str] = None,
+                current_user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> Dict[str, Any]:
+    """Команда для кабинета мастера: кто работает по дням (часы, отпуск, число записей — без клиентов),
+    свой график на неделю и кому звонить (администраторы и владелец)."""
+    r = _me_resource(db, current_user, resource_id)
+    try:
+        return mc.team(db, current_user, r, date, days)
+    except bs.BookingError as e:
+        _err(e)
+
+
 @router.post("/me/bookings")
 def master_booking_create(body: MasterBookingIn, resource_id: Optional[str] = None,
                           current_user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> Dict[str, Any]:
     r = _me_resource(db, current_user, resource_id)
+    if is_staff(current_user) and not bs.settings_of(bs.get_page(db, current_user, create=False)).get("master_can_book", True):
+        raise HTTPException(status_code=403, detail="Записывает администратор — попросите его записать клиента")
     if not (body.client_name or body.contact_id):
         raise HTTPException(status_code=400, detail="Укажите имя клиента")
     try:

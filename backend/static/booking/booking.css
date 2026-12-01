@@ -709,3 +709,11 @@ body.bk-dragging, body.bk-dragging * { user-select: none; -webkit-user-select: n
   .bk-att-l::-webkit-scrollbar { display: none; }
   .bk-att-t { font-size: 12.5px; }
 }
+
+/* окно «Вход мастера готов» (01.12.2026) */
+.me-creds { border: 1px solid var(--vf-border); border-radius: 12px; overflow: hidden; }
+.me-creds > div { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 11px 14px; font-size: 14px; }
+.me-creds > div + div { border-top: 1px solid var(--vf-border); }
+.me-creds span { color: var(--vf-text-3); }
+.me-creds b { word-break: break-all; text-align: right; }
+.me-creds .mono { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 16px; letter-spacing: .5px; }

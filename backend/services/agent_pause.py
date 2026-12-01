@@ -37,7 +37,7 @@ DEFAULT_OWNER_PAUSE_MINUTES = 30
 
 # «Отвечать через N секунд после последнего сообщения клиента».
 REPLY_DELAY_CHOICES = (5, 10, 15, 20, 30, 60)
-DEFAULT_REPLY_DELAY_SECONDS = 15
+DEFAULT_REPLY_DELAY_SECONDS = 5     # 01.12.2026: было 15 — первый ответ клиенту за ~10 с
 
 # spam — антиспам (services/spam_guard.py): бот отключён в чате навсегда, человек не клиент.
 REASONS = ("owner_message", "manual", "command", "spam")

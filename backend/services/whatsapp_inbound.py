@@ -33,8 +33,17 @@ from backend.services import whatsapp_service as wa
 logger = get_logger(__name__)
 
 # Пауза перед ответом: клиент часто пишет серией коротких сообщений. Значение
-# по умолчанию; у каждого номера своя настройка reply_delay_seconds.
-DEBOUNCE_SECONDS = 15
+# по умолчанию; у каждого номера своя настройка reply_delay_seconds (с 01.12.2026 — 5 с: владелец
+# хочет первый ответ за ~10 секунд, а не через минуты).
+DEBOUNCE_SECONDS = 5
+
+# Автоответ WhatsApp Business («Приветствие», «Нет на месте», приветствие рекламы Click-to-WhatsApp)
+# приходит с телефона владельца как fromMe — раньше это считалось «владелец ответил сам» и ставило бота
+# на паузу 30 минут: новый клиент из рекламы получал приветствие и больше ничего (01.12.2026).
+# Автоответ = ушёл в первые AUTO_REPLY_SECONDS после сообщения клиента (человек так быстро не прочитает
+# и не напишет) или тот же текст уже уходил с телефона в другие чаты (шаблон).
+AUTO_REPLY_SECONDS = 12
+AUTO_TEMPLATE_MIN_LEN = 20
 
 # Причины закрытия, после которых нужен новый QR (вышли с телефона/бан).
 LOGGED_OUT_CODES = {401, 403, 402, 406}
@@ -110,6 +119,65 @@ def _new_contact(db, account, chat):
     return contact
 
 
+def looks_automatic(db, account, chat, msg: dict) -> bool:
+    """Сообщение «с телефона владельца» — на самом деле автоответ WhatsApp Business / рекламы."""
+    from backend.models.agent_whatsapp import AgentWhatsAppMessage as M
+    ts = msg.get("ts")
+    try:
+        last_in = (db.query(M.sent_at, M.created_at).filter(M.chat_id == chat.id, M.direction == "inbound")
+                   .order_by(M.created_at.desc()).first())
+        if last_in is not None and ts is not None:
+            base = last_in[0] or last_in[1]
+            if base is not None:
+                if getattr(base, "tzinfo", None) is not None:
+                    base = base.replace(tzinfo=None)
+                delta = (ts - base).total_seconds()
+                if -2 <= delta <= AUTO_REPLY_SECONDS:
+                    return True
+        text = (msg.get("text") or "").strip()
+        if len(text) >= AUTO_TEMPLATE_MIN_LEN:
+            others = (db.query(M.chat_id).filter(M.account_id == account.id, M.direction == "outbound",
+                                                 M.sent_by.in_(("owner", "auto")), M.body == text,
+                                                 M.chat_id != chat.id,
+                                                 M.created_at >= datetime.utcnow() - timedelta(days=30))
+                      .distinct().limit(2).all())
+            if len(others) >= 2:
+                return True
+    except Exception as e:
+        db.rollback()
+        logger.warning(f"[WA-IN] auto-reply check: {e}")
+    return False
+
+
+def _notify_unknown_sender(account_id: str, chat_id: str) -> None:
+    """Новый номер написал, а бот молчит (режим «только знакомым») — владельцу одно сообщение на чат."""
+    async def run():
+        from backend.models.agent_config import AgentConfig
+        from backend.models.agent_whatsapp import AgentWhatsAppAccount, AgentWhatsAppChat
+        from backend.services.owner_notifications import _send
+        db = SessionLocal()
+        try:
+            acc = db.query(AgentWhatsAppAccount).filter(AgentWhatsAppAccount.id == account_id).first()
+            chat = db.query(AgentWhatsAppChat).filter(AgentWhatsAppChat.id == chat_id).first()
+            agent = db.query(AgentConfig).filter(AgentConfig.id == acc.agent_config_id).first() if acc else None
+            if not (acc and chat and agent):
+                return
+            who = ("+" + chat.phone) if chat.phone else (chat.push_name or "новый номер")
+            await _send(agent, db, f"💬 В WhatsApp написал новый человек ({who}{', ' + chat.push_name if chat.push_name and chat.phone else ''}). "
+                                   "Бот не ответил: в настройках WhatsApp выбрано «Отвечать только знакомым». "
+                                   "Ответьте сами в Инбоксе («Без карточки») или включите ответы всем новым.")
+        except Exception as e:
+            logger.warning(f"[WA-IN] unknown sender notice: {e}")
+        finally:
+            db.close()
+    try:
+        task = asyncio.get_running_loop().create_task(run())
+        _TASKS.add(task)
+        task.add_done_callback(_TASKS.discard)
+    except RuntimeError:
+        pass
+
+
 def _claim_agent_echo(db, chat, wa_message_id: str) -> bool:
     """
     Эхо отправки агента, у которой шлюз не вернул id сообщения: недавняя
@@ -165,6 +233,7 @@ async def _on_message(account_id: str, item: dict) -> None:
             AgentWhatsAppChat.account_id == account.id,
             AgentWhatsAppChat.remote_jid == msg["remote_jid"],
         ).first()
+        new_chat = chat is None
         if chat is None:
             chat = AgentWhatsAppChat(
                 account_id=account.id,
@@ -189,6 +258,16 @@ async def _on_message(account_id: str, item: dict) -> None:
             if _claim_agent_echo(db, chat, msg["id"]):
                 db.commit()
                 return
+            if looks_automatic(db, account, chat, msg):
+                # автоответ WhatsApp Business / рекламы: в историю, но бот НЕ встаёт на паузу
+                wa.store_message(
+                    db, account, "outbound", _placeholder(msg, processing=False),
+                    chat=chat, agent_contact_id=chat.agent_contact_id,
+                    wa_message_id=msg["id"], sent_at=msg["ts"],
+                ).sent_by = "auto"
+                db.commit()
+                logger.info(f"[WA-IN] auto-reply of the business app in chat {chat.id} — bot not paused")
+                return
             if chat.agent_contact_id is None and (account.reply_scope or "contacts") == "all":
                 # Владелец сам начал чат: клиент заведён сразу, чтобы его ответ
                 # не подхватил агент в обход паузы.
@@ -205,7 +284,9 @@ async def _on_message(account_id: str, item: dict) -> None:
             return
 
         contact_id = chat.agent_contact_id
-        if contact_id is None and (account.reply_scope or "contacts") == "all":
+        # Клиент из рекламы Click-to-WhatsApp — всегда клиент: отвечаем и в режиме «только знакомым»
+        # (раньше такие лиды молча оставались без ответа).
+        if contact_id is None and ((account.reply_scope or "contacts") == "all" or msg.get("ad")):
             contact_id = _new_contact(db, account, chat).id
             chat.agent_contact_id = contact_id
 
@@ -217,6 +298,15 @@ async def _on_message(account_id: str, item: dict) -> None:
         db.commit()
 
         now = datetime.utcnow()
+        # Живое сообщение пришло — номер точно подключён. Пропущенный webhook «open» (деплой, сбой шлюза)
+        # раньше оставлял статус не «connected» навсегда, и бот молча сохранял сообщения без ответа.
+        if not account.is_connected() and msg["ts"] >= now - timedelta(minutes=3):
+            logger.warning(f"[WA-IN] account {account.id} status={account.status}, but a live message came — connected")
+            account.status = "connected"
+            account.last_error = None
+            if account.connected_at is None:
+                account.connected_at = now - timedelta(minutes=5)
+            db.commit()
         # До первого подключения номера (история из телефона) — не отвечаем.
         baseline = account.connected_at or account.created_at
         stale = msg["ts"] < now - STALE_AFTER or (
@@ -226,6 +316,10 @@ async def _on_message(account_id: str, item: dict) -> None:
             if msg.get("media"):
                 row.body = _placeholder(msg, processing=False)
                 db.commit()
+            if contact_id is None and new_chat and not stale and account.auto_reply_enabled:
+                _notify_unknown_sender(str(account.id), str(chat.id))
+            elif not stale and not account.is_connected():
+                logger.warning(f"[WA-IN] account {account.id} status={account.status}: message stored, no reply")
             return
 
         task_args = (str(account.id), str(chat.id), str(contact_id), str(row.id), msg,
@@ -241,9 +335,11 @@ async def _on_message(account_id: str, item: dict) -> None:
 async def _process_and_dispatch(account_id: str, chat_id: str, contact_id: str,
                                 msg_row_id: str, msg: dict,
                                 delay_seconds: int = DEBOUNCE_SECONDS) -> None:
+    # голосовое / фото распознаются ПАРАЛЛЕЛЬНО с паузой «клиент ещё пишет», а не перед ней
     if msg.get("media"):
-        await _process_media(account_id, contact_id, msg_row_id, msg)
-    await asyncio.sleep(delay_seconds)
+        await asyncio.gather(_process_media(account_id, contact_id, msg_row_id, msg), asyncio.sleep(delay_seconds))
+    else:
+        await asyncio.sleep(delay_seconds)
     await _dispatch_if_latest(account_id, chat_id, contact_id, msg_row_id)
 
 
@@ -467,9 +563,83 @@ def _unanswered_chats(now: datetime) -> list:
         db.close()
 
 
+# Разбор начался, но оборвался (деплой посреди разбора, сбой модели): чат помечен «передан», а ответа нет —
+# такие сообщения подметание раньше не видело, клиент оставался без ответа навсегда (01.12.2026).
+LOST_RUN_AFTER = timedelta(minutes=3)
+_RETRIED: set = set()
+
+
+def _lost_runs(now: datetime) -> list:
+    """Чаты, где разбор последнего сообщения клиента начался и не закончился (строка разбора «calling»
+    дольше LOST_RUN_AFTER или её нет вовсе) и ответа после сообщения нет. Повтор — один раз на сообщение:
+    last_dispatched_at откатывается к последнему ответу, сам разбор — dispatch_chat."""
+    from sqlalchemy import func
+    from backend.models.agent_call import AgentCall
+    from backend.models.agent_contact import AgentContact
+    from backend.models.agent_whatsapp import AgentWhatsAppAccount, AgentWhatsAppChat, AgentWhatsAppMessage as M
+    db = SessionLocal()
+    out = []
+    try:
+        last_in = (db.query(M.chat_id.label("chat_id"), func.max(M.created_at).label("last_at"))
+                   .filter(M.direction == "inbound", M.created_at > now - SWEEP_WINDOW,
+                           M.created_at < now - LOST_RUN_AFTER)
+                   .group_by(M.chat_id).subquery())
+        rows = (db.query(AgentWhatsAppChat, AgentWhatsAppAccount, last_in.c.last_at)
+                .join(last_in, last_in.c.chat_id == AgentWhatsAppChat.id)
+                .join(AgentWhatsAppAccount, AgentWhatsAppAccount.id == AgentWhatsAppChat.account_id)
+                .filter(AgentWhatsAppChat.agent_contact_id.isnot(None),
+                        AgentWhatsAppAccount.auto_reply_enabled.is_(True),
+                        AgentWhatsAppChat.last_dispatched_at.isnot(None),
+                        AgentWhatsAppChat.last_dispatched_at >= last_in.c.last_at)
+                .all())
+        for chat, account, last_at in rows:
+            key = (str(chat.id), last_at.isoformat())
+            if key in _RETRIED or not account.is_connected():
+                continue
+            answered = db.query(M.id).filter(M.chat_id == chat.id, M.direction == "outbound",
+                                             M.created_at > last_at).first()
+            if answered is not None:
+                continue
+            contact = db.query(AgentContact).filter(AgentContact.id == chat.agent_contact_id).first()
+            if contact is None or agent_pause.is_paused(contact):
+                continue
+            run = (db.query(AgentCall).filter(AgentCall.agent_contact_id == contact.id,
+                                              AgentCall.created_at >= last_at - timedelta(seconds=5))
+                   .order_by(AgentCall.created_at.desc()).first())
+            if run is not None and (run.status != "calling" or (run.started_at or run.created_at) > now - LOST_RUN_AFTER):
+                continue      # разбор закончился (модель сама решила не отвечать) или ещё идёт
+            _RETRIED.add(key)
+            if len(_RETRIED) > 5000:
+                _RETRIED.clear()
+            if run is not None:
+                run.status = "error"
+                log = dict(run.postcall_log or {})
+                log["error"] = "interrupted"
+                run.postcall_log = log
+            prev_out = db.query(func.max(M.created_at)).filter(M.chat_id == chat.id, M.direction == "outbound",
+                                                               M.created_at < last_at).scalar()
+            chat.last_dispatched_at = prev_out if prev_out is not None else last_at - timedelta(hours=24)
+            db.commit()
+            out.append((str(account.id), str(chat.id), str(chat.agent_contact_id)))
+        return out
+    except Exception as e:
+        db.rollback()
+        logger.warning(f"[WA-IN] lost runs check failed: {e}")
+        return out
+    finally:
+        db.close()
+
+
 async def sweep_unanswered() -> int:
     """Один проход подметания. Возвращает число запущенных разборов."""
     started = 0
+    for account_id, chat_id, contact_id in await asyncio.to_thread(_lost_runs, datetime.utcnow()):
+        try:
+            if await dispatch_chat(account_id, chat_id, contact_id):
+                started += 1
+                logger.warning(f"[WA-IN] sweep: разбор чата {chat_id} оборвался — запущен повторно")
+        except Exception as e:
+            logger.error(f"[WA-IN] sweep lost chat {chat_id} failed: {e}", exc_info=True)
     for account_id, chat_id, contact_id in await asyncio.to_thread(_unanswered_chats, datetime.utcnow()):
         try:
             if await dispatch_chat(account_id, chat_id, contact_id):

@@ -77,6 +77,7 @@ ACTION_TITLES = {
     "settings.update": "Правила записи",
     "page.update": "Страница салона", "page.media": "Фото страницы", "chat.update": "Чат на сайте",
     "team.create": "Новый сотрудник", "team.update": "Сотрудник изменён", "team.password": "Пароль сотрудника",
+    "team.access_email": "Доступ отправлен на почту",
     "team.deactivate": "Сотрудник выключен", "team.activate": "Сотрудник включён", "team.delete": "Сотрудник удалён",
     "expense.create": "Новый расход", "expense.update": "Расход изменён", "expense.delete": "Расход удалён",
     "payroll.update": "Оплата мастера", "payroll.shift": "Выход мастера", "payroll.adjust": "Аванс, штраф или премия",

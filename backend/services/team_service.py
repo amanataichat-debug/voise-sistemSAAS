@@ -108,6 +108,8 @@ STAFF_RULES = [
     _rule("GET", r"^/api/business/profile/?$"),
     _rule("GET", r"^/api/agent/list/?$"),
     _rule("GET POST", r"^/api/team/me(/password)?/?$"),
+    _rule("GET", r"^/api/push/key/?$"),                                     # уведомления на телефон сотрудника
+    _rule("POST", r"^/api/push/(subscribe|unsubscribe|test)/?$"),
     # — чаты —
     _rule("GET POST PUT DELETE", r"^/api/inbox(/.*)?$", "inbox"),
     # — клиенты (CRM): карточки, этапы, задачи, звонки агента —
@@ -164,7 +166,7 @@ STAFF_RULES = [
     _rule("POST", r"^/api/booking/services(/categories/(rename|order))?/?$", "booking_setup", "catalog"),
     _rule("PATCH DELETE", r"^/api/booking/services/[^/]+/?$", "booking_setup", "catalog"),
     # — кабинет мастера: только своё (какой мастер — по привязке входа, api/booking.py → _me_resource) —
-    _rule("GET", r"^/api/booking/me(/clients|/slots)?/?$", "booking_own"),
+    _rule("GET", r"^/api/booking/me(/clients|/slots|/team)?/?$", "booking_own"),
     _rule("POST", r"^/api/booking/me/(bookings|media)/?$", "booking_own"),
     _rule("PATCH", r"^/api/booking/me/(bookings/[^/]+|profile)/?$", "booking_own"),
     _rule("DELETE", r"^/api/booking/me/media/[^/]+/?$", "booking_own"),
@@ -654,14 +656,121 @@ def list_members(db: Session, owner_id) -> List[Any]:
             .order_by(TeamMember.created_at.asc()).all())
 
 
+# ───────────────────────────── мастер журнала ↔ вход сотрудника ─────────────────────────────
+# Один вход — один мастер (booking_resources.team_member_id). Владелец видит связку на «Сотрудниках»
+# и выбирает мастера прямо там (раньше — только в карточке мастера, и «Мастер 2» на «Сотрудниках»
+# не сходился с «Нурсултаном» в журнале).
+
+GENERIC_NAME_RE = re.compile(r"^\s*(мастер|master|сотрудник|массажист|massage)\s*[-№#]?\s*\d*\s*$", re.I)
+
+
+def is_generic_name(name: Optional[str]) -> bool:
+    return bool(GENERIC_NAME_RE.match(name or ""))
+
+
+def masters_of(db: Session, owner_id) -> List[Dict[str, Any]]:
+    """Мастера журнала владельца (для выбора на «Сотрудниках»): id, имя, к какому входу привязан."""
+    try:
+        from backend.models.booking import BookingResource
+        rows = (db.query(BookingResource).filter(BookingResource.user_id == owner_id)
+                .order_by(BookingResource.is_active.desc(), BookingResource.created_at).all())
+    except Exception as e:
+        db.rollback()
+        logger.warning(f"[TEAM] masters of {owner_id}: {e}")
+        return []
+    out = []
+    for r in rows:
+        out.append({"id": str(r.id), "name": r.name, "is_active": bool(r.is_active),
+                    "color": getattr(r, "color", None),
+                    "team_member_id": str(r.team_member_id) if getattr(r, "team_member_id", None) else None})
+    return out
+
+
+def link_master(db: Session, owner, member, master_id) -> Optional[Any]:
+    """Привязать вход сотрудника к мастеру журнала (master_id пусто — отвязать). Без commit.
+    Имя сотрудника «Мастер 2» (служебное) заменяется именем мастера. Вернёт мастера или None."""
+    from backend.models.booking import BookingResource
+    q = db.query(BookingResource).filter(BookingResource.user_id == owner.id)
+    current = q.filter(BookingResource.team_member_id == member.id).all()
+    if not master_id:
+        for r in current:
+            r.team_member_id = None
+            _log_master(db, owner, r, f"{r.name}: вход {member.name} ({member.email}) отвязан")
+        return None
+    try:
+        rid = uuid.UUID(str(master_id))
+    except (ValueError, TypeError):
+        raise TeamError("master_not_found", "Мастер не найден — обновите страницу", 404)
+    r = q.filter(BookingResource.id == rid).first()
+    if r is None:
+        raise TeamError("master_not_found", "Мастер не найден — обновите страницу", 404)
+    if r.team_member_id == member.id and len(current) == 1:
+        return r
+    for x in current:
+        if x.id != r.id:
+            x.team_member_id = None
+    r.team_member_id = member.id
+    if is_generic_name(member.name) and r.name and not is_generic_name(r.name):
+        member.name = r.name[:120]
+    _log_master(db, owner, r, f"{r.name}: вход привязан к сотруднику {member.name} ({member.email})")
+    return r
+
+
+def _log_master(db: Session, owner, r, summary: str) -> None:
+    from backend.services import activity
+    activity.log(db, owner.id, "master.login", "master", summary, object_id=r.id, user=owner)
+
+
+def _master_exists(db: Session, owner_id, master_id) -> None:
+    from backend.models.booking import BookingResource
+    try:
+        rid = uuid.UUID(str(master_id))
+    except (ValueError, TypeError):
+        raise TeamError("master_not_found", "Мастер не найден — обновите страницу", 404)
+    if db.query(BookingResource.id).filter(BookingResource.user_id == owner_id, BookingResource.id == rid).first() is None:
+        raise TeamError("master_not_found", "Мастер не найден — обновите страницу", 404)
+
+
+def sync_master_name(db: Session, owner_id, resource, old_name: Optional[str]) -> None:
+    """Мастера переименовали — привязанный вход с тем же (или служебным) именем получает новое. Без commit."""
+    mid = getattr(resource, "team_member_id", None)
+    new = (getattr(resource, "name", None) or "").strip()
+    if not mid or not new or new == (old_name or "").strip():
+        return
+    from backend.models.team import TeamMember
+    m = db.query(TeamMember).filter(TeamMember.id == mid, TeamMember.owner_id == owner_id).first()
+    if m is None:
+        return
+    if (m.name or "").strip() == (old_name or "").strip() or is_generic_name(m.name):
+        m.name = new[:120]
+        invalidate(m.id)
+
+
+def seats_cost_money(db: Session, owner) -> bool:
+    """Списывает ли добавление сотрудника деньги с кошелька (старые тарифы). У Voksy Beauty места в тарифе,
+    у админа — бесплатно: тогда поддержка может заводить сотрудников и при входе в кабинет клиента."""
+    if owner_is_free(owner):
+        return False
+    return included_terms(db, owner) is None
+
+
 def team_summary(db: Session, owner) -> Dict[str, Any]:
     now = _now()
     members = list_members(db, owner.id)
     active = [m for m in members if m.is_active]
     free = owner_is_free(owner)
     terms = None if free else included_terms(db, owner)
+    booking_on = any(p.get("key") == "booking_own" and p.get("available") for p in available_permissions(owner))
+    masters = masters_of(db, owner.id) if booking_on else []
+    by_member = {x["team_member_id"]: x for x in masters if x["team_member_id"]}
+    member_rows = []
+    for m in members:
+        d = member_dict(m, now)
+        x = by_member.get(str(m.id))
+        d["master"] = {"id": x["id"], "name": x["name"], "is_active": x["is_active"]} if x else None
+        member_rows.append(d)
     out = {
-        "members": [member_dict(m, now) for m in members],
+        "members": member_rows, "masters": masters, "booking_on": booking_on,
         "seat_som": TEAM_SEAT_SOM, "seat_days": TEAM_SEAT_DAYS, "max_members": TEAM_MAX_MEMBERS,
         "active_count": len(active), "monthly_som": 0 if free else TEAM_SEAT_SOM * len(active),
         "can_add": len(members) < TEAM_MAX_MEMBERS, "free": free, "plan_ok": owner_plan_ok(owner) or free,
@@ -757,7 +866,7 @@ def _log(db: Session, owner, action: str, summary: str, member_id=None, changes=
 
 def create_member(db: Session, owner, *, name: str, email: str, password: Optional[str] = None,
                   phone: Optional[str] = None, role_title: Optional[str] = None,
-                  permissions=None) -> Tuple[Any, str]:
+                  permissions=None, master_id=None) -> Tuple[Any, str]:
     """Добавить сотрудника и оплатить место. Возвращает (сотрудник, пароль — показать один раз)."""
     from backend.core.security import hash_password
     from backend.models.team import TeamMember
@@ -770,6 +879,8 @@ def create_member(db: Session, owner, *, name: str, email: str, password: Option
     clean_name = _clean_name(name)
     key = _check_email(db, email)
     pw = _check_password(password) if password else generate_password()
+    if master_id:
+        _master_exists(db, owner.id, master_id)
     terms = None if free else included_terms(db, owner)
     members = list_members(db, owner.id)
     if terms is not None:
@@ -795,16 +906,25 @@ def create_member(db: Session, owner, *, name: str, email: str, password: Option
     db.refresh(m)
     _log(db, owner, "team.create", f"{m.name} ({m.email})" + (f" · {m.role_title}" if m.role_title else "")
          + f" · разделы: {_perm_titles(perms)}", m.id)
+    if master_id:
+        link_master(db, owner, m, master_id)     # мастер проверен до создания — ошибки здесь не будет
     db.commit()
     logger.info(f"[TEAM] owner {owner.id} added member {m.id} ({key}), perms={perms}")
     return m, pw
 
 
+_KEEP = object()
+
+
 def update_member(db: Session, owner, member_id, *, name=None, phone=None, role_title=None,
-                  permissions=None, email=None):
+                  permissions=None, email=None, master_id=_KEEP):
     m = _get_member(db, owner.id, member_id)
     before = {"name": m.name, "phone": m.phone, "role": m.role_title, "email": m.email,
               "permissions": _perm_titles(m.permissions)}
+    if master_id is not _KEEP:
+        link_master(db, owner, m, master_id)
+        if name is not None and _clean_name(name) == before["name"]:
+            name = None          # имя не меняли руками — оставляем то, что дала привязка («Мастер 2» → имя мастера)
     if name is not None:
         m.name = _clean_name(name)
     if phone is not None:
@@ -845,6 +965,66 @@ def set_password(db: Session, owner, member_id, password: Optional[str] = None) 
     db.refresh(m)
     invalidate(m.id)
     return m, pw
+
+
+def _host() -> str:
+    try:
+        from backend.core.config import settings
+        return (getattr(settings, "HOST_URL", "") or "").rstrip("/") or "https://voksyai.online"
+    except Exception:
+        return "https://voksyai.online"
+
+
+def access_email(owner, m, password: str) -> Tuple[str, str]:
+    """(тема, HTML) письма сотруднику: где войти, email, пароль, приложение на телефон."""
+    import html as _h
+    from urllib.parse import quote
+    host = _host()
+    company = getattr(owner, "company_name", None) or owner_label(owner)
+    login = f"{host}/static/login.html?email={quote(m.email)}"
+    master = "booking_own" in clean_permissions(m.permissions)
+    what = ("Там ваши записи на сегодня и вперёд, график команды и новые записи к вам."
+            if master else "Там открыты разделы, которые выбрал владелец.")
+    e = _h.escape
+    subject = f"Ваш вход в кабинет {company} — Voksy AI"
+    body = f"""<!DOCTYPE html><html lang="ru"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="margin:0;padding:0;background:#f5f7fb;font-family:Arial,sans-serif;color:#0f172a">
+<div style="max-width:560px;margin:0 auto;padding:32px 18px">
+<h1 style="color:#2a5ce8;font-size:24px;margin:0 0 18px">Voksy AI</h1>
+<div style="background:#fff;border-radius:14px;padding:28px;border:1px solid #e5e9f2">
+<h2 style="font-size:20px;margin:0 0 10px">Здравствуйте, {e(m.name)}!</h2>
+<p style="font-size:15px;line-height:1.55;color:#334155;margin:0 0 18px">«{e(company)}» открыл вам вход в рабочий кабинет. {what}</p>
+<table style="width:100%;border-collapse:collapse;font-size:15px;margin:0 0 20px">
+<tr><td style="padding:10px 0;color:#64748b;width:90px">Email</td><td style="padding:10px 0;font-weight:bold">{e(m.email)}</td></tr>
+<tr><td style="padding:10px 0;color:#64748b;border-top:1px solid #eef1f6">Пароль</td><td style="padding:10px 0;font-weight:bold;font-family:'Courier New',monospace;font-size:17px;letter-spacing:1px;border-top:1px solid #eef1f6">{e(password)}</td></tr>
+</table>
+<a href="{e(login)}" style="display:inline-block;background:#2a5ce8;color:#fff;text-decoration:none;font-weight:bold;padding:13px 22px;border-radius:10px;font-size:15px">Войти в кабинет</a>
+<p style="font-size:14px;line-height:1.55;color:#64748b;margin:20px 0 0">На телефоне удобнее приложение: <a href="{e(host)}/app" style="color:#2a5ce8">{e(host.replace('https://', ''))}/app</a> — уведомления о новых записях придут прямо на телефон. Пароль можно сменить после входа: меню → «Сменить пароль».</p>
+</div>
+<p style="font-size:12px;color:#94a3b8;text-align:center;margin:18px 0 0">Письмо отправлено по просьбе владельца кабинета. Если вы не ждали его — просто удалите.</p>
+</div></body></html>"""
+    return subject, body
+
+
+def send_access_email(db: Session, owner, member_id, password: str) -> Any:
+    """Отправить сотруднику письмо с входом. Пароль проверяется по хэшу — отправить можно только настоящий
+    (тот, что только что показали владельцу). Ошибка почты → TeamError с понятным текстом."""
+    from backend.core.security import verify_password
+    m = _get_member(db, owner.id, member_id)
+    if not password or not verify_password(password, m.password_hash):
+        raise TeamError("stale_password", "Этот пароль уже не действует — нажмите «Новый пароль» и отправьте его", 409)
+    subject, body = access_email(owner, m, password)
+    try:
+        from backend.services.email_service import EmailService
+        EmailService._send_email_smtp(m.email, subject, body)
+    except Exception as e:
+        logger.error(f"[TEAM] access email to {m.email} failed: {getattr(e, 'detail', e)}")
+        raise TeamError("email_failed", "Письмо не ушло: почта платформы сейчас не отвечает. Отправьте доступ "
+                                        "в WhatsApp или скопируйте и передайте сотруднику.", 502)
+    _log(db, owner, "team.access_email", f"{m.name}: доступ отправлен на {m.email}", m.id)
+    db.commit()
+    logger.info(f"[TEAM] access email sent to member {m.id}")
+    return m
 
 
 def deactivate(db: Session, owner, member_id, reason: str = "owner"):

@@ -119,6 +119,41 @@
     if (!found) d.resources.push(r);
   }
 
+  // Окно «Вход мастера готов»: email и пароль (показываем один раз), скопировать, WhatsApp, письмо на почту.
+  // (До 01.12.2026 функции не было — вход создавался, а пароль владелец так и не видел.)
+  function showPassword(member, password, phone) {
+    var site = location.origin;
+    var text = 'Здравствуйте, ' + (member.name || '') + '! Ваш вход в кабинет мастера:\n' + site + '/static/login.html\nEmail: ' +
+      member.email + '\nПароль: ' + password + '\nНа телефоне удобнее приложение: ' + site + '/app';
+    var digits = String(phone || member.phone || '').replace(/\D/g, '');
+    if (digits.length === 10 && digits[0] === '0') digits = '996' + digits.slice(1);
+    var wa = digits.length >= 11 ? 'https://wa.me/' + digits + '?text=' + encodeURIComponent(text) : '';
+    var dlg = S.dialog({
+      title: 'Вход для ' + (member.name || 'мастера') + ' готов', size: 'sm',
+      body: '<p class="muted" style="margin:0 0 12px">Пароль показываем один раз — отправьте его мастеру.</p>' +
+        '<div class="me-creds">' +
+        '<div><span>Email</span><b>' + esc(member.email) + '</b></div>' +
+        '<div><span>Пароль</span><b class="mono">' + esc(password) + '</b></div></div>',
+      foot: '<button class="btn" type="button" data-cp>' + icon('copy') + '<span>Скопировать</span></button>' +
+        (member.id ? '<button class="btn" type="button" data-mail>' + icon('mail') + '<span>На почту</span></button>' : '') +
+        (wa ? '<a class="btn" target="_blank" rel="noopener" href="' + esc(wa) + '">' + icon('message-circle') + '<span>WhatsApp</span></a>' : '') +
+        '<button class="btn btn-primary" type="button" data-ok>Готово</button>'
+    });
+    S.$('[data-ok]', dlg.el).addEventListener('click', function () { dlg.close(); });
+    S.$('[data-cp]', dlg.el).addEventListener('click', function () {
+      var done = function () { S.toast('Скопировано'); };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(text).then(done, done); else done();
+    });
+    var ml = S.$('[data-mail]', dlg.el);
+    if (ml) ml.addEventListener('click', function () {
+      ml.disabled = true;
+      S.api('/api/team/' + member.id + '/send-access', { method: 'POST', body: { password: password } }).then(function (res) {
+        if (!res.ok) { ml.disabled = false; S.toast(S.apiError(res), 'error'); return; }
+        S.toast('Письмо со входом отправлено на ' + member.email);
+      });
+    });
+  }
+
   function limitToast(res) {
     if (window.VF && VF.toast) {
       VF.toast(S.apiError(res), { type: 'error', duration: 10000, actionLabel: 'Сменить тариф',
@@ -483,15 +518,17 @@
         var em = S.$('#me-em', el).value.trim(), pw = S.$('#me-pw', el).value.trim();
         if (!/^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test(em)) { S.toast('Проверьте email мастера', 'error'); S.$('#me-em', el).focus(); return; }
         mk.disabled = true;
-        S.api('/api/booking/resources/' + r.id + '/login', { method: 'POST', body: { email: em, password: pw || null } }).then(function (res) {
+        // имя и телефон — из черновика карточки: мастера часто переименовывают («Мастер 2» → «Нурсултан») до «Сохранить»
+        S.api('/api/booking/resources/' + r.id + '/login', { method: 'POST', body: { email: em, password: pw || null,
+          name: String(r.name || '').trim() || null, phone: String(r.phone || '').trim() || null } }).then(function (res) {
           mk.disabled = false;
           if (!res.ok && res.status === 402) { limitToast(res); return; }
           if (!res.ok) { S.toast(S.apiError(res), 'error'); return; }
           d.logins = res.data.logins;
           r.team_member_id = res.data.resource.team_member_id;
           replace(Object.assign({}, byId(r.id) || {}, { team_member_id: r.team_member_id }));
-          showPassword(em, res.data.password, r.name);
           render('l');
+          showPassword(res.data.member || { email: em, name: r.name }, res.data.password, r.phone);
         });
       });
     }

@@ -165,26 +165,38 @@ def push_key(current_user: User = Depends(get_current_user), db: Session = Depen
     return {"key": push_service.public_key(db)}
 
 
+def _member(user: User):
+    """id сотрудника, если подписывается его телефон (мастер, администратор), иначе None — владелец."""
+    return getattr(user, "_staff_member_id", None)
+
+
 @push_router.post("/subscribe")
 def push_subscribe(request: Request, data: Dict[str, Any] = Body(...), current_user: User = Depends(get_current_user),
                    db: Session = Depends(get_db)) -> Dict[str, Any]:
-    ensure_owner(current_user, "Уведомления владельца")
+    """Владелец — отчёты, одобрения, новые записи; сотрудник (01.12.2026) — свои записи: мастеру — к нему,
+    администратору — все новые."""
+    mid = _member(current_user)
     if not push_service.subscribe(db, current_user.id, data.get("subscription") or data,
-                                  request.headers.get("user-agent")):
+                                  request.headers.get("user-agent"), member_id=mid):
         raise HTTPException(status_code=400, detail="Браузер прислал неполную подписку — попробуйте ещё раз")
-    return {"ok": True, "devices": push_service.count(db, current_user.id)}
+    return {"ok": True, "devices": push_service.count(db, current_user.id, mid)}
 
 
 @push_router.post("/unsubscribe")
 def push_unsubscribe(data: Dict[str, Any] = Body(...), current_user: User = Depends(get_current_user),
                      db: Session = Depends(get_db)) -> Dict[str, Any]:
-    push_service.unsubscribe(db, current_user.id, str(data.get("endpoint") or ""))
-    return {"ok": True, "devices": push_service.count(db, current_user.id)}
+    mid = _member(current_user)
+    push_service.unsubscribe(db, current_user.id, str(data.get("endpoint") or ""), mid)
+    return {"ok": True, "devices": push_service.count(db, current_user.id, mid)}
 
 
 @push_router.post("/test")
 def push_test(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> Dict[str, Any]:
-    ensure_owner(current_user, "Уведомления владельца")
-    n = push_service.send_to_user_sync(db, current_user.id, "Voksy AI", "Уведомления работают: утренний отчёт "
-                                       "придёт сюда же.", "/static/manager.html#reports", tag="test")
+    mid = _member(current_user)
+    if mid:
+        n = push_service.send_to_user_sync(db, current_user.id, "Voksy AI", "Уведомления работают: новые записи "
+                                           "к вам придут сюда же.", "/static/master.html", tag="test", member_id=mid)
+    else:
+        n = push_service.send_to_user_sync(db, current_user.id, "Voksy AI", "Уведомления работают: утренний отчёт "
+                                           "придёт сюда же.", "/static/manager.html#reports", tag="test")
     return {"ok": n > 0, "sent": n}

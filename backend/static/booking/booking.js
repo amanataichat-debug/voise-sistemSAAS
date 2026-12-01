@@ -1106,6 +1106,7 @@
         tgl('reminders', 'Напоминать клиенту', 'В WhatsApp или Telegram за сутки и за 2 часа до визита', cfg.reminders) +
         tgl('thanks', '«Спасибо» после визита', 'Через час после визита — короткое сообщение и приглашение снова', cfg.thanks) +
         tgl('master_phones', 'Мастера видят телефоны клиентов', 'В своём кабинете. Выключено — мастер видит только имя: так клиентская база остаётся у салона', cfg.master_phones) +
+        tgl('master_can_book', 'Мастер сам записывает клиентов к себе', 'Кнопка «Записать» в кабинете мастера. Выключено — записывает только администратор', cfg.master_can_book !== false) +
         '<div class="field" style="margin-top:10px"><label class="label" for="bk-ppinfo">Как внести предоплату <span class="muted">(для услуг с предоплатой)</span></label>' +
         '<textarea class="textarea" id="bk-ppinfo" rows="2" maxlength="500" placeholder="Например: перевод на Mbank +996 700 123 456 (Айпери С.) — пришлите чек в WhatsApp">' + esc(cfg.prepay_info || '') + '</textarea>' +
         '<div class="hint">Клиент увидит это после онлайн-записи, бот и голосовой агент скажут при записи.</div></div>' +
@@ -1146,7 +1147,7 @@
     S.$('#bk-save-r', d.el).addEventListener('click', function () {
       var body = { settings: { address: S.$('#bk-addr', d.el).value.trim(), title: S.$('#bk-title', d.el).value.trim(),
         reminders: S.$('#t-reminders', d.el).checked, thanks: S.$('#t-thanks', d.el).checked,
-        master_phones: S.$('#t-master_phones', d.el).checked, prepay_info: S.$('#bk-ppinfo', d.el).value.trim() } };
+        master_phones: S.$('#t-master_phones', d.el).checked, master_can_book: S.$('#t-master_can_book', d.el).checked, prepay_info: S.$('#bk-ppinfo', d.el).value.trim() } };
       S.$$('[data-set]', d.el).forEach(function (s) { body.settings[s.getAttribute('data-set')] = +s.value; });
       S.api('/api/booking/settings', { method: 'PUT', body: body }).then(function (r) { S.toast(r.ok ? 'Правила сохранены' : S.apiError(r), r.ok ? '' : 'error'); if (r.ok) st.data.page = r.data.page; });
     });

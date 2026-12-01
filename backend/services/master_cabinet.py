@@ -257,6 +257,7 @@ def overview(db: Session, owner, r: BookingResource, day=None, days: int = 7) ->
         "master": bs.resource_to_dict(r),
         "company": getattr(owner, "company_name", None) or "",
         "show_phones": show_phone,
+        "can_book": cfg.get("master_can_book", True) is not False,
         "bookings": [booking_view(x, show_phone) for x in rows],
         "services": services,
         "earnings": earnings(db, r, owner=owner),
@@ -270,3 +271,68 @@ def check_own_booking(db: Session, owner_id, r: BookingResource, booking_id) -> 
     if b.resource_id is None or str(b.resource_id) != str(r.id):
         raise bs.BookingError("Это запись другого мастера")
     return b
+
+
+# ───────────────────────────── команда (01.12.2026) ─────────────────────────────
+# Мастер видит, кто работает в какой день (часы, отпуск, сколько записей — без клиентов), свой график
+# на неделю и кому звонить: администраторы салона и владелец. Клиентские данные других мастеров не отдаются.
+
+AWAY_TITLES = {"vacation": "отпуск", "sick": "больничный", "training": "обучение"}
+
+
+def _hm(dt: datetime) -> str:
+    loc = bs.to_local(dt)
+    return f"{loc.hour:02d}:{loc.minute:02d}"
+
+
+def team(db: Session, owner, r: BookingResource, day=None, days: int = 7) -> Dict[str, Any]:
+    from backend.models.team import TeamMember
+    from backend.services.team_service import clean_permissions, owner_label
+    from backend.services.salon_media import url_of
+    start_day = bs.parse_day(day) if day is not None else bs.to_local(bs.now_utc()).date()
+    days = max(1, min(int(days or 7), 14))
+    a = bs.day_bounds(start_day)[0]
+    b = a + timedelta(days=days)
+    masters = bs.resources(db, owner.id)
+    counts: Dict[tuple, int] = {}
+    for x in bs.list_bookings(db, owner.id, a, b, include_cancelled=False):
+        if x.resource_id:
+            k = (str(x.resource_id), bs.to_local(x.start_at).date().isoformat())
+            counts[k] = counts.get(k, 0) + 1
+    blocks = bs.list_blocks(db, owner.id, a, b)
+    out_days = []
+    for i in range(days):
+        d = start_day + timedelta(days=i)
+        rows = []
+        for x in masters:
+            iv = bs._work_intervals(x, d)
+            hours = f"{_hm(iv[0][0])}–{_hm(iv[-1][1])}" if iv else None
+            away = None
+            for k in blocks:
+                if k.kind not in AWAY_TITLES or (k.resource_id and k.resource_id != x.id):
+                    continue
+                if iv and k.start_at < iv[-1][1] and k.end_at > iv[0][0]:
+                    away = AWAY_TITLES[k.kind]
+                    break
+            rows.append({"id": str(x.id), "name": x.name, "role": x.role, "color": x.color,
+                         "photo_url": url_of(x.photo_id), "initials": bs.initials(x.name), "me": x.id == r.id,
+                         "hours": hours, "off": not iv, "away": away,
+                         "bookings": counts.get((str(x.id), d.isoformat()), 0)})
+        rows.sort(key=lambda m: (m["off"] or bool(m["away"]), not m["me"], m["hours"] or "99", m["name"] or ""))
+        out_days.append({"date": d.isoformat(), "masters": rows,
+                         "working": sum(1 for m in rows if not m["off"] and not m["away"])})
+    contacts = [{"name": owner_label(owner), "role": "Владелец", "phone": getattr(owner, "phone", None)}]
+    for m in (db.query(TeamMember).filter(TeamMember.owner_id == owner.id, TeamMember.is_active.is_(True))
+              .order_by(TeamMember.created_at).all()):
+        perms = clean_permissions(m.permissions)
+        if m.id == getattr(r, "team_member_id", None) or not ({"booking", "booking_setup"} & set(perms)):
+            continue
+        contacts.append({"name": m.name, "role": m.role_title or "Администратор", "phone": m.phone})
+    week = []
+    for i in range(7):
+        d = start_day + timedelta(days=i)
+        iv = bs._work_intervals(r, d)
+        week.append({"date": d.isoformat(), "hours": f"{_hm(iv[0][0])}–{_hm(iv[-1][1])}" if iv else None,
+                     "breaks": [f"{_hm(iv[j][1])}–{_hm(iv[j + 1][0])}" for j in range(len(iv) - 1)]})
+    return {"date": start_day.isoformat(), "days": out_days, "contacts": contacts, "my_week": week,
+            "schedule_text": bs.schedule_text(r.schedule)}

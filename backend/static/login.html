@@ -363,6 +363,9 @@
       // ── вход
       var lastEmail = ls('last_login_email');
       if (lastEmail) $('l-email').value = lastEmail;
+      // ссылка из письма «Ваш вход» сотруднику: email уже подставлен, остаётся пароль
+      var qEmail = params.get('email');
+      if (qEmail && /^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/.test(qEmail)) { $('l-email').value = qEmail; setTimeout(function () { try { $('l-pass').focus(); } catch (e) { /* ignore */ } }, 300); }
       $('f-login').addEventListener('submit', function (e) {
         e.preventDefault(); alertIn('login');
         var email = $('l-email').value.trim(), pass = $('l-pass').value;

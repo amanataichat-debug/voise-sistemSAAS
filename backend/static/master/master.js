@@ -8,6 +8,11 @@
  *   Клиенты    — кто был и будет у мастера, история визитов, «Записать снова»;
  *   Доход      — заработок сегодня / за неделю / за месяц (% с визитов + оклад) и статистика за 30 дней;
  *   Профиль    — фото, «о себе», свои работы (портфолио) — их видят клиенты на странице салона.
+ *   Команда    — (01.12.2026) кто работает в какой день (часы, отпуск, сколько записей — без клиентов),
+ *                свой график на неделю, кому звонить (администраторы, владелец). /api/booking/me/team.
+ * Уведомления на телефон (Web Push) — новая запись к мастеру и отмена его записи (services/booking_alerts.py):
+ * карточка «Включите уведомления» сверху расписания. «Записать» прячется, если владелец выключил
+ * «Мастер сам записывает клиентов» (booking settings master_can_book).
  * Колокольчик — новые записи и отмены за неделю. Владелец открывает ?resource_id= — «как видит мастер».
  * API: /api/booking/me* (services/master_cabinet.py). Отменить запись или увидеть чужие мастер не может.
  */
@@ -23,8 +28,9 @@
   var DKEYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
   var STATUS = { booked: 'Записан', confirmed: 'Подтвердил', arrived: 'Пришёл', completed: 'Завершён', no_show: 'Не пришёл', cancelled: 'Отменена' };
   function visited(s) { return s === 'arrived' || s === 'completed'; }
-  var TABS = [['day', 'Расписание', 'calendar'], ['clients', 'Клиенты', 'users'], ['money', 'Доход', 'wallet'], ['me', 'Профиль', 'user-round']];
-  var st = { tab: 'day', day: null, win: null, data: null, clients: null, q: '', rid: null, err: null };
+  var TABS = [['day', 'Записи', 'calendar'], ['team', 'Команда', 'users'], ['clients', 'Клиенты', 'contact-round'], ['money', 'Доход', 'wallet'], ['me', 'Профиль', 'user-round']];
+  var NAV = ['day', 'team', 'money', 'me'];       // телефон: 4 вкладки + «Записать»; клиенты — из профиля
+  var st = { tab: 'day', day: null, win: null, data: null, clients: null, q: '', rid: null, err: null, team: null, teamDay: null };
   var root;
 
   // ── даты ──
@@ -121,8 +127,10 @@
     if (!st.data) return;
     var m = master();
     S.$('#mc-title').textContent = st.data.preview && !S.staff() ? 'Кабинет мастера' : 'Мой день';
+    // владелец смотрит «как видит мастер»: меню владельца (касса, финансы, кошелёк) прячем — мастер его не видит
+    document.body.classList.toggle('mc-previewing', !!(st.data.preview && !S.staff()));
     drawActions();
-    var html = (st.data.preview && !S.staff() ? '<div class="mc-preview">' + icon('eye') + '<span>Так <b>' + esc(m.name) + '</b> видит свой кабинет на телефоне.</span>' +
+    var html = (st.data.preview && !S.staff() ? '<div class="mc-preview">' + icon('eye') + '<span>Так <b>' + esc(m.name) + '</b> видит свой кабинет. Меню, касса и деньги салона мастеру не видны.</span>' +
       '<a class="btn btn-sm" href="/static/booking.html?view=masters">К мастерам</a></div>' : '') +
       hero() +
       '<div class="mc-tabs" role="tablist">' + TABS.map(function (t) {
@@ -172,9 +180,10 @@
     var unread = feed.filter(function (f) { return new Date(f.at).getTime() > seenAt; }).length;
     box.innerHTML = '<button class="btn btn-ghost btn-icon mc-bell" type="button" id="mc-bell" aria-label="Новое">' + icon('bell') +
       (unread ? '<i>' + (unread > 9 ? '9+' : unread) + '</i>' : '') + '</button>' +
-      '<button class="btn btn-primary btn-sm mc-desk" type="button" id="mc-new">' + icon('plus') + '<span>Записать</span></button>';
+      (canBook() ? '<button class="btn btn-primary btn-sm mc-desk" type="button" id="mc-new">' + icon('plus') + '<span>Записать</span></button>' : '');
     S.$('#mc-bell').addEventListener('click', openFeed);
-    S.$('#mc-new').addEventListener('click', function () { newBooking({}); });
+    var nb = S.$('#mc-new');
+    if (nb) nb.addEventListener('click', function () { newBooking({}); });
   }
 
   // своя нижняя панель на телефоне (общая панель кабинета здесь не нужна)
@@ -190,9 +199,10 @@
         if (e.target.closest('[data-fab]')) newBooking({});
       });
     }
-    bar.innerHTML = TABS.slice(0, 2).map(navBtn).join('') +
-      '<button type="button" class="mc-fab" data-fab aria-label="Записать клиента">' + icon('plus') + '</button>' +
-      TABS.slice(2).map(navBtn).join('');
+    var nav = TABS.filter(function (t) { return NAV.indexOf(t[0]) >= 0; });
+    bar.innerHTML = nav.slice(0, 2).map(navBtn).join('') +
+      (canBook() ? '<button type="button" class="mc-fab" data-fab aria-label="Записать клиента">' + icon('plus') + '</button>' : '') +
+      nav.slice(2).map(navBtn).join('');
     function navBtn(t) {
       return '<button type="button" data-tab="' + t[0] + '" class="' + (st.tab === t[0] ? 'on' : '') + '">' + icon(t[2]) + '<span>' + t[1] + '</span></button>';
     }
@@ -208,10 +218,12 @@
     var tabs = S.$('.mc-tabs', root);
     if (tabs && tabs.getBoundingClientRect().top < 0) tabs.scrollIntoView({ block: 'start' });
   }
+  function canBook() { return !st.data || st.data.can_book !== false; }
   function drawPane() {
     var p = S.$('#mc-pane', root);
     if (!p) return;
-    if (st.tab === 'day') p.innerHTML = paneDay();
+    if (st.tab === 'day') p.innerHTML = pushCard() + paneDay();
+    else if (st.tab === 'team') { p.innerHTML = paneTeam(); if (!st.team) loadTeam(); }
     else if (st.tab === 'clients') { p.innerHTML = paneClients(); if (!st.clients) loadClients(); }
     else if (st.tab === 'money') p.innerHTML = paneMoney();
     else p.innerHTML = paneMe();
@@ -266,13 +278,14 @@
     items.sort(function (a, b) { return a.t - b.t || (a.gap ? 1 : -1); });
     if (!items.length) {
       return '<div class="mc-empty sm">' + icon('calendar') + '<p>' + (isOff(k) ? 'Выходной день. Отдыхайте!' : k < today() ? 'В этот день записей не было.' : 'Записей пока нет.') + '</p>' +
-        (k >= today() ? '<button class="btn btn-sm" type="button" data-newday>' + icon('plus') + '<span>Записать клиента</span></button>' : '') + '</div>';
+        (k >= today() && canBook() ? '<button class="btn btn-sm" type="button" data-newday>' + icon('plus') + '<span>Записать клиента</span></button>' : '') + '</div>';
     }
     var nowLine = k === today() ? nowMin : -1, placed = false;
     return items.map(function (it) {
       var line = '';
       if (nowLine >= 0 && !placed && it.t >= nowLine) { placed = true; line = '<div class="mc-now"><span>' + fmtMin(nowLine) + '</span></div>'; }
       if (it.gap) {
+        if (!canBook()) return line + '<div class="mc-gap ro"><span class="t">' + fmtMin(it.gap[0]) + '</span><span class="g">Свободно ' + fmtMin(it.gap[0]) + '–' + fmtMin(it.gap[1]) + ' · ' + durText(it.gap[1] - it.gap[0]) + '</span></div>';
         return line + '<button type="button" class="mc-gap" data-gap="' + fmtMin(it.gap[0]) + '">' +
           '<span class="t">' + fmtMin(it.gap[0]) + '</span><span class="g">Свободно ' + fmtMin(it.gap[0]) + '–' + fmtMin(it.gap[1]) + ' · ' + durText(it.gap[1] - it.gap[0]) + '</span>' +
           '<span class="add">' + icon('plus') + '</span></button>';
@@ -395,8 +408,127 @@
       }).join('') + '</div>' : '<button type="button" class="mc-drop" data-addwork>' + icon('image') + '<b>Покажите свои работы</b><span>Фото маникюра, стрижек, окрашивания — клиенты чаще записываются к мастеру с портфолио.</span></button>') +
       '<div class="mc-prog" id="mc-prog" hidden></div>' +
       '<div class="mc-acc">' +
+      '<button class="btn" type="button" data-goclients>' + icon('contact-round') + '<span>Мои клиенты</span></button>' +
+      (staff && pushState() !== 'on' && pushState() !== 'no' ? '<button class="btn" type="button" data-push-on>' + icon('bell') + '<span>Уведомления о записях</span></button>' : '') +
       (staff ? '<button class="btn" type="button" data-pw>' + icon('key-round') + '<span>Сменить пароль</span></button>' : '') +
       (staff ? '<button class="btn btn-ghost" type="button" data-out style="color:var(--vf-danger)">' + icon('log-out') + '<span>Выйти</span></button>' : '') + '</div>';
+  }
+
+  // ── команда: кто работает, мой график, кому звонить ──
+  function loadTeam() {
+    var d0 = today();
+    return S.api(q('/api/booking/me/team?date=' + d0 + '&days=7')).then(function (r) {
+      st.team = r.ok ? r.data : { error: S.apiError(r) };
+      if (!st.teamDay) st.teamDay = d0;
+      if (st.tab === 'team') drawPane();
+    });
+  }
+  function paneTeam() {
+    var t = st.team;
+    if (!t) return '<div class="skeleton" style="height:56px;border-radius:14px;margin-bottom:8px"></div><div class="skeleton" style="height:200px;border-radius:14px"></div>';
+    if (t.error) return '<div class="mc-empty sm">' + icon('circle-alert') + '<p>' + esc(t.error) + '</p></div>';
+    var day = (t.days || []).filter(function (x) { return x.date === st.teamDay; })[0] || (t.days || [])[0];
+    if (!day) return '';
+    var strip = (t.days || []).map(function (x) {
+      var d = parseKey(x.date);
+      return '<button type="button" class="mc-dpill' + (x.date === day.date ? ' on' : '') + (x.date === today() ? ' today' : '') + '" data-tday="' + x.date + '">' +
+        '<span class="w">' + WD[weekday(x.date)] + '</span><span class="d">' + d.getUTCDate() + '</span><span class="c">' + (x.working || '—') + '</span></button>';
+    }).join('');
+    var rows = (day.masters || []).map(function (m) {
+      var st2 = m.away ? '<span class="chip no_show">' + esc(m.away) + '</span>' : m.off ? '<span class="chip">выходной</span>'
+        : '<span class="mc-tm-h">' + esc(m.hours) + '</span>';
+      return '<div class="mc-tm' + (m.off || m.away ? ' off' : '') + (m.me ? ' me' : '') + '">' + ava(m, 40) +
+        '<div class="b"><b>' + esc(m.name) + (m.me ? ' <small>это вы</small>' : '') + '</b><span>' + esc(m.role || 'Мастер') +
+        (!m.off && !m.away ? ' · ' + (m.bookings ? plural(m.bookings, 'запись', 'записи', 'записей') : 'записей нет') : '') + '</span></div>' + st2 + '</div>';
+    }).join('');
+    var week = (t.my_week || []).map(function (w) {
+      return '<div class="mc-wk' + (w.hours ? '' : ' off') + (w.date === today() ? ' today' : '') + '"><span>' + WD[weekday(w.date)] + ' ' + parseKey(w.date).getUTCDate() + '</span><b>' +
+        (w.hours ? esc(w.hours) : 'выходной') + '</b>' + (w.breaks && w.breaks.length ? '<small>перерыв ' + esc(w.breaks.join(', ')) + '</small>' : '') + '</div>';
+    }).join('');
+    var contacts = (t.contacts || []).map(function (c) {
+      return '<div class="mc-ct"><span class="mc-ini">' + esc(ini(c.name)) + '</span><div class="b"><b>' + esc(c.name) + '</b><span>' + esc(c.role || '') + '</span></div>' +
+        (c.phone ? '<a class="btn btn-sm" href="tel:' + esc(c.phone) + '">' + icon('phone') + '<span>Позвонить</span></a>' : '') + '</div>';
+    }).join('');
+    return '<div class="mc-strip">' + strip + '</div>' +
+      '<div class="mc-dayh"><div><b>' + esc(dayLong(day.date)) + '</b><span>Работают ' + day.working + ' из ' + (day.masters || []).length + '</span></div></div>' +
+      '<div class="mc-team">' + rows + '</div>' +
+      '<div class="mc-sec-h"><div><b>Мой график на неделю</b></div></div><div class="mc-week">' + week + '</div>' +
+      '<div class="hint" style="margin:6px 2px 14px">График ставит администратор. Нужен выходной или другие часы — напишите ему.</div>' +
+      (contacts ? '<div class="mc-sec-h"><div><b>Администрация</b></div></div><div class="mc-contacts">' + contacts + '</div>' : '');
+  }
+
+  // ── уведомления на телефон (Web Push): новая запись к мастеру, отмена ──
+  function pushState() {
+    if (!S.staff()) return 'owner';
+    if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) {
+      var ios = /iPhone|iPad|iPod/.test(navigator.userAgent || '');
+      var standalone = (window.matchMedia && matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+      return ios && !standalone ? 'ios' : 'no';
+    }
+    if (Notification.permission === 'granted' && st.pushOn) return 'on';
+    if (Notification.permission === 'denied') return 'denied';
+    return Notification.permission === 'granted' ? 'granted' : 'off';
+  }
+  function pushCard() {
+    var s0 = pushState();
+    if (s0 === 'owner' || s0 === 'on' || s0 === 'no' || s0 === 'granted') return '';
+    var hid = 0;
+    try { hid = +localStorage.getItem('mc_push_hide') || 0; } catch (e) { /* ignore */ }
+    if (hid && Date.now() - hid < 3 * 864e5) return '';
+    var txt = s0 === 'ios' ? 'На iPhone: «Поделиться» → «На экран Домой», откройте Voksy AI с экрана — и включите уведомления.'
+      : s0 === 'denied' ? 'Уведомления запрещены в настройках телефона для этого сайта — разрешите их, и новые записи будут приходить сразу.'
+      : 'Новая запись или отмена — сразу на экран телефона, даже когда приложение закрыто.';
+    return '<div class="mc-push">' + icon('bell') + '<div><b>Уведомления о новых записях</b><span>' + txt + '</span></div>' +
+      (s0 === 'off' ? '<button class="btn btn-primary btn-sm" type="button" data-push-on>Включить</button>' : '') +
+      '<button class="btn btn-ghost btn-icon btn-sm" type="button" data-push-x aria-label="Скрыть">' + icon('x') + '</button></div>';
+  }
+  function b64ToBytes(b64) {
+    var pad = '='.repeat((4 - b64.length % 4) % 4), raw = atob((b64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
+    var out = new Uint8Array(raw.length);
+    for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    return out;
+  }
+  function enablePush(btn) {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window)) { S.toast('Этот браузер не умеет уведомления', 'error'); return; }
+    if (btn) btn.disabled = true;
+    Notification.requestPermission().then(function (perm) {
+      if (perm !== 'granted') throw new Error('Разрешите уведомления для Voksy AI в настройках телефона');
+      return navigator.serviceWorker.register('/static/sw.js', { scope: '/static/' }).then(function () { return navigator.serviceWorker.ready; });
+    }).then(function (reg) {
+      return S.api('/api/push/key').then(function (r) {
+        if (!r.ok) throw new Error(S.apiError(r));
+        return reg.pushManager.getSubscription().then(function (old) {
+          return old || reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(r.data.key) });
+        });
+      });
+    }).then(function (sub) {
+      return S.api('/api/push/subscribe', { method: 'POST', body: { subscription: sub.toJSON() } });
+    }).then(function (r) {
+      if (!r.ok) throw new Error(S.apiError(r));
+      st.pushOn = true;
+      S.toast('Готово: новые записи будут приходить на этот телефон');
+      S.api('/api/push/test', { method: 'POST' });
+      drawPane();
+    }).catch(function (e) {
+      if (btn) btn.disabled = false;
+      S.toast((e && e.message) || 'Не получилось включить уведомления', 'error');
+    });
+  }
+  // уже подписан этот телефон? (разрешение есть и подписка жива) — карточку не показываем
+  function checkPush() {
+    if (!S.staff() || !('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return;
+    if (Notification.permission !== 'granted') return;
+    navigator.serviceWorker.getRegistration('/static/').then(function (reg) {
+      if (!reg) return null;
+      return reg.pushManager.getSubscription();
+    }).then(function (sub) {
+      if (sub) {
+        st.pushOn = true;
+        // подписка могла остаться от входа владельца на этом телефоне — переписываем на сотрудника
+        S.api('/api/push/subscribe', { method: 'POST', body: { subscription: sub.toJSON() } });
+      }
+      if (st.data && st.tab === 'day') drawPane();
+    }).catch(function () { /* ignore */ });
   }
 
   // ── события на панели ──
@@ -506,6 +638,7 @@
 
   // ── записать к себе / перенести ──
   function newBooking(pre) {
+    if (!canBook()) { S.toast('Записывает администратор — попросите его записать клиента'); return; }
     pre = pre || {};
     var move = pre.move || null;
     var services = (st.data && st.data.services) || [];
@@ -626,6 +759,11 @@
     if (bk) { openBooking(bk.getAttribute('data-bk')); return; }
     var gap = t.closest('[data-gap]');
     if (gap) { newBooking({ time: gap.getAttribute('data-gap') }); return; }
+    var td = t.closest('[data-tday]');
+    if (td) { st.teamDay = td.getAttribute('data-tday'); drawPane(); return; }
+    if (t.closest('[data-push-on]')) { enablePush(t.closest('[data-push-on]')); return; }
+    if (t.closest('[data-push-x]')) { try { localStorage.setItem('mc_push_hide', String(Date.now())); } catch (e) { /* ignore */ } drawPane(); return; }
+    if (t.closest('[data-goclients]')) { setTab('clients'); return; }
     if (t.closest('[data-newday]')) { newBooking({}); return; }
     var cl = t.closest('[data-cl]');
     if (cl) { var c = filteredClients()[+cl.getAttribute('data-cl')]; if (c) openClient(c); }
@@ -647,9 +785,10 @@
     root.addEventListener('click', onClick);
     root.addEventListener('keydown', function (e) { if (e.key === 'Enter' && e.target.matches('[data-bk]')) openBooking(e.target.getAttribute('data-bk')); });
     load();
+    checkPush();
     // Изменения журнала (администратор перенёс, бот записал) приходят сразу — поток /api/booking/stream
     var pending = false;
-    function refresh() { if (document.hidden || document.querySelector('.vf-backdrop')) { pending = true; return; } pending = false; load(); }
+    function refresh() { if (document.hidden || document.querySelector('.vf-backdrop')) { pending = true; return; } pending = false; st.team = null; load(); }
     var live = S.live ? S.live('/api/booking/stream', function (ev) { if (ev === 'changed' || ev === 'resync') refresh(); }) : null;
     var lastPoll = Date.now();
     setInterval(function () {

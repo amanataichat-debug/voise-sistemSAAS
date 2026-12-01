@@ -69,31 +69,39 @@ def public_key(db: Session) -> str:
     return keys(db)["public"]
 
 
-def subscribe(db: Session, user_id, sub: Dict[str, Any], user_agent: Optional[str] = None) -> bool:
-    """Сохранить подписку браузера (endpoint уникален: тот же телефон другим входом — переезжает)."""
+def subscribe(db: Session, user_id, sub: Dict[str, Any], user_agent: Optional[str] = None,
+              member_id=None) -> bool:
+    """Сохранить подписку браузера (endpoint уникален: тот же телефон другим входом — переезжает).
+    member_id — телефон сотрудника (мастера): ему приходят только его уведомления, не владельца."""
     endpoint = str((sub or {}).get("endpoint") or "").strip()
     k = (sub or {}).get("keys") or {}
     p256dh, auth = str(k.get("p256dh") or "").strip(), str(k.get("auth") or "").strip()
     if not endpoint.startswith("https://") or not p256dh or not auth or len(endpoint) > 2000:
         return False
     db.execute(text("""
-        INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, user_agent, created_at)
-        VALUES (gen_random_uuid(), :uid, :ep, :p, :a, :ua, now())
-        ON CONFLICT (endpoint) DO UPDATE SET user_id = :uid, p256dh = :p, auth = :a, user_agent = :ua
-    """), {"uid": str(user_id), "ep": endpoint, "p": p256dh[:200], "a": auth[:100], "ua": (user_agent or "")[:300]})
+        INSERT INTO push_subscriptions (id, user_id, endpoint, p256dh, auth, user_agent, created_at, team_member_id)
+        VALUES (gen_random_uuid(), :uid, :ep, :p, :a, :ua, now(), :mid)
+        ON CONFLICT (endpoint) DO UPDATE SET user_id = :uid, p256dh = :p, auth = :a, user_agent = :ua,
+                                             team_member_id = :mid
+    """), {"uid": str(user_id), "ep": endpoint, "p": p256dh[:200], "a": auth[:100], "ua": (user_agent or "")[:300],
+          "mid": str(member_id) if member_id else None})
     db.commit()
     return True
 
 
-def unsubscribe(db: Session, user_id, endpoint: str) -> None:
-    db.execute(text("DELETE FROM push_subscriptions WHERE user_id = :uid AND endpoint = :ep"),
-               {"uid": str(user_id), "ep": endpoint})
+def _who(member_id) -> str:
+    return "team_member_id = :mid" if member_id else "team_member_id IS NULL"
+
+
+def unsubscribe(db: Session, user_id, endpoint: str, member_id=None) -> None:
+    db.execute(text(f"DELETE FROM push_subscriptions WHERE user_id = :uid AND endpoint = :ep AND {_who(member_id)}"),
+               {"uid": str(user_id), "ep": endpoint, "mid": str(member_id) if member_id else None})
     db.commit()
 
 
-def count(db: Session, user_id) -> int:
-    return int(db.execute(text("SELECT count(*) FROM push_subscriptions WHERE user_id = :uid"),
-                          {"uid": str(user_id)}).scalar() or 0)
+def count(db: Session, user_id, member_id=None) -> int:
+    return int(db.execute(text(f"SELECT count(*) FROM push_subscriptions WHERE user_id = :uid AND {_who(member_id)}"),
+                          {"uid": str(user_id), "mid": str(member_id) if member_id else None}).scalar() or 0)
 
 
 def _claims() -> Dict[str, str]:
@@ -102,16 +110,17 @@ def _claims() -> Dict[str, str]:
 
 
 def send_to_user_sync(db: Session, user_id, title: str, body: str, url: str = "/static/dashboard.html",
-                      tag: Optional[str] = None) -> int:
-    """Отправить уведомление на все устройства владельца. Возвращает, сколько ушло."""
+                      tag: Optional[str] = None, member_id=None) -> int:
+    """Отправить уведомление на все устройства владельца (member_id — на телефоны этого сотрудника).
+    Устройства сотрудников владельцу не принадлежат: отчёты и одобрения владельца туда не уходят."""
     try:
         from py_vapid import Vapid
         from pywebpush import WebPushException, webpush
     except Exception as e:      # библиотека не установлена — уведомления просто не уходят
         logger.warning(f"[PUSH] pywebpush unavailable: {e}")
         return 0
-    rows = db.execute(text("SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = :uid"),
-                      {"uid": str(user_id)}).fetchall()
+    rows = db.execute(text(f"SELECT id, endpoint, p256dh, auth FROM push_subscriptions WHERE user_id = :uid AND {_who(member_id)}"),
+                      {"uid": str(user_id), "mid": str(member_id) if member_id else None}).fetchall()
     if not rows:
         return 0
     k = keys(db)

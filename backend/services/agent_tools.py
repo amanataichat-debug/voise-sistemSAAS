@@ -1810,6 +1810,11 @@ def _today_outbound_streak(db: Session, model, agent_contact_id, extra_filters=(
     )
     last_inbound = base.filter(model.direction == "inbound").order_by(model.created_at.desc()).first()
     q = base.filter(model.direction == "outbound")
+    if hasattr(model, "sent_by"):
+        # считаем только сообщения бота: ответ владельца и автоответ WhatsApp Business («Приветствие»)
+        # не должны отнимать у бота право ответить новому клиенту (01.12.2026)
+        from sqlalchemy import or_
+        q = q.filter(or_(model.sent_by.is_(None), ~model.sent_by.in_(("owner", "auto"))))
     if last_inbound is not None:
         q = q.filter(model.created_at > last_inbound.created_at)
     return q.count()
@@ -2115,6 +2120,13 @@ async def fn_whatsapp_send_message(args: dict, user_id: str, agent_config, db: S
         )
         body = (f"📎 Отправлен файл «{file_row.filename}» [file_id={file_row.id}]"
                 + (f"\n{text}" if text else ""))
+    if (not result.get("ok") and voice is None and file_row is None and str(to).endswith("@lid")
+            and chat is not None and chat.phone and result.get("error") not in ("not_connected",)):
+        # Клиент из рекламы часто приходит с адресом @lid (скрытый номер). Шлюз мог не принять ответ на @lid —
+        # повтор на обычный номер, если он известен (01.12.2026).
+        alt = f"{whatsapp_service.phone_digits(chat.phone)}{whatsapp_service.USER_JID_SUFFIX}"
+        logger.warning(f"[WA-SEND] @lid send failed ({result.get('error')}), retry to phone jid")
+        result = await whatsapp_service.send_text(account.instance_name, alt, text, delay_ms=0)
     if not result.get("ok"):
         db.rollback()
         code = result.get("error") or "whatsapp_error"

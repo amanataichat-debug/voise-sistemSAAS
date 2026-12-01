@@ -84,7 +84,7 @@ class AgentConnector(Base):
     # (-1 — навсегда) и через сколько секунд после последнего сообщения
     # клиента отвечать.
     owner_pause_minutes = Column(Integer, default=30, server_default="30", nullable=False)
-    reply_delay_seconds = Column(Integer, default=15, server_default="15", nullable=False)
+    reply_delay_seconds = Column(Integer, default=5, server_default="5", nullable=False)
 
     created_at = Column(DateTime, default=datetime.utcnow, nullable=False)
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow, nullable=False)

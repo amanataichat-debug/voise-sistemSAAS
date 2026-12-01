@@ -74,6 +74,8 @@ class PushSubscription(Base):
     user_agent = Column(String(300), nullable=True)
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     last_ok_at = Column(DateTime(timezone=True), nullable=True)
+    # 01.12.2026: телефон сотрудника (мастер, администратор). NULL — устройство владельца.
+    team_member_id = Column(UUID(as_uuid=True), nullable=True, index=True)
 
 
 class WebPushKey(Base):

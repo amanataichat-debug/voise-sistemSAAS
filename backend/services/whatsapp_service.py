@@ -171,8 +171,9 @@ async def logout_and_delete(instance_name: str) -> None:
 # ============================================================================
 
 def typing_delay_ms(text: str) -> int:
-    """Пауза «печатает…» перед отправкой — как у живого человека."""
-    return max(1200, min(1200 + 35 * len(text or ""), 6000))
+    """Пауза «печатает…» перед отправкой — как у живого человека. С 01.12.2026 короче (0,8–2,5 с, было
+    1,2–6 с): первый ответ клиенту должен прийти за ~10 секунд."""
+    return max(800, min(800 + 15 * len(text or ""), 2500))
 
 
 def _sent_result(data) -> Dict[str, Any]:
@@ -367,6 +368,52 @@ def ad_referral_text(ad: Dict[str, str]) -> str:
     return "".join(parts)
 
 
+def _button_or_order_text(message: dict) -> str:
+    """Текст нажатой кнопки / выбранного пункта / заказа из каталога WhatsApp (или пусто)."""
+    def d(k):
+        v = message.get(k)
+        return v if isinstance(v, dict) else {}
+    for k in ("buttonsResponseMessage", "templateButtonReplyMessage"):
+        m = d(k)
+        t = m.get("selectedDisplayText") or m.get("selectedId") or (m.get("response") or {}).get("selectedDisplayText")
+        if t:
+            return str(t)
+    m = d("listResponseMessage")
+    if m:
+        return str(m.get("title") or (m.get("singleSelectReply") or {}).get("selectedRowId") or m.get("description") or "")
+    m = d("interactiveResponseMessage")
+    if m:
+        body = (m.get("body") or {}).get("text") if isinstance(m.get("body"), dict) else None
+        if body:
+            return str(body)
+        params = ((m.get("nativeFlowResponseMessage") or {}).get("paramsJson") or "")
+        try:
+            import json as _json
+            pj = _json.loads(params) if params else {}
+            t = pj.get("display_text") or pj.get("title") or pj.get("id")
+            if t:
+                return str(t)
+        except Exception:
+            pass
+        return "[нажата кнопка]"
+    m = d("orderMessage")
+    if m:
+        n = m.get("itemCount")
+        return ("🛒 Заказ из каталога WhatsApp" + (f": товаров {n}" if n else "")
+                + (f". {m.get('message')}" if m.get("message") else "")).strip()
+    m = d("productMessage")
+    if m:
+        p = m.get("product") or {}
+        return ("🛍 Товар из каталога: " + str(p.get("title") or p.get("productId") or "")).strip()
+    m = d("contactsArrayMessage")
+    if m:
+        return "👤 Контакты: " + ", ".join(str(c.get("displayName") or "") for c in (m.get("contacts") or [])[:5])
+    m = d("liveLocationMessage")
+    if m:
+        return f"📍 Геолокация: {m.get('degreesLatitude')}, {m.get('degreesLongitude')}"
+    return ""
+
+
 def parse_incoming(item: dict) -> Optional[Dict[str, Any]]:
     """
     Элемент messages.upsert → {id, remote_jid, phone, from_me, push_name, ts,
@@ -414,6 +461,10 @@ def parse_incoming(item: dict) -> Optional[Dict[str, Any]]:
         }
         break
 
+    if media is None and not text:
+        # Кнопки рекламы и быстрых ответов, корзина каталога WhatsApp (01.12.2026): раньше такие
+        # сообщения отбрасывались целиком — клиент нажал «Узнать цену» под рекламой, а бот молчал.
+        text = _button_or_order_text(message)
     if media is None and not text:
         if isinstance(message.get("locationMessage"), dict):
             loc = message["locationMessage"]
