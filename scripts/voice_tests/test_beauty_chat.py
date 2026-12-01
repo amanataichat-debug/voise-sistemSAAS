@@ -261,6 +261,20 @@ out3 = json.loads(asyncio.run(booking_tools.execute("check_prepay_receipt", {"fi
 check("тот же номер операции для другой записи → «уже присылали»", not out3.get("ok")
       and "уже присылали" in " ".join(out3.get("problems") or []), out3)
 
+# одно напоминание на компанию: три записи на одно время у одной карточки → одно сообщение
+from backend.services import automations  # noqa: E402
+from backend.models.automation import NotificationQueue  # noqa: E402
+grp_start = min(r.start_at for r in rows)
+n24 = automations.plan_bookings(db, grp_start - timedelta(hours=20))
+n2 = automations.plan_bookings(db, grp_start - timedelta(minutes=90))
+q = db.query(NotificationQueue).filter(NotificationQueue.contact_id == client.id).all()
+by_rule = {}
+for it in q:
+    by_rule[it.rule] = by_rule.get(it.rule, 0) + 1
+check("компания из трёх: одно напоминание накануне и одно в день визита", by_rule.get("reminder_24h") == 1
+      and by_rule.get("reminder_2h") == 1, by_rule)
+check("повторный план ничего не добавляет", automations.plan_bookings(db, grp_start - timedelta(minutes=80)) == 0)
+
 db.close()
 print(f"ПРОВАЛОВ: {failures}")
 sys.exit(1 if failures else 0)

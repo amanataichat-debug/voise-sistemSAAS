@@ -572,6 +572,8 @@ def _plan_one_booking(db, now, booking_id, rule, users, salons, masters, lims, s
     contact = db.query(AgentContact).filter(AgentContact.id == b.contact_id).first()
     if contact is None:
         return 0
+    if not _group_leader(db, b, rule):
+        return 0          # компания на одно время / визит — сообщение уходит одно, от первой записи
     lang = client_lang(db, contact.id, lims[uid]["lang"])
     if uid not in stcache:
         stcache[uid] = states(db, uid)
@@ -589,6 +591,31 @@ def _plan_one_booking(db, now, booking_id, rule, users, salons, masters, lims, s
         n += 1
     db.commit()
     return n
+
+
+def _group_leader(db: Session, b, rule: str) -> bool:
+    """Одно сообщение клиенту на одно время (салон Тай Сабай 01.12.2026: «агент шлёт клиенту много напоминаний
+    подряд»). Компания 2–3 гостей на одну карточку — это 2–3 записи на одно время, визит из нескольких услуг —
+    записи с общим visit_id; раньше подтверждение, оба напоминания и «спасибо» уходили по каждой записи.
+    Сообщение шлёт только первая запись группы (по началу, затем по id) — остальные тихо отмечены."""
+    if not b.contact_id:
+        return True
+    if rule == "no_show":
+        statuses = ("no_show",)
+    elif rule in ("thanks", "review"):
+        statuses = ("booked", "confirmed", "arrived", "completed")
+    else:
+        statuses = ("booked", "confirmed")
+    rows = db.execute(text("""
+        SELECT id, start_at FROM bookings
+        WHERE contact_id = :c AND user_id = :u AND id <> :id AND status = ANY(:st)
+          AND ((:v IS NOT NULL AND visit_id = :v) OR start_at = :s)
+    """), {"c": str(b.contact_id), "u": str(b.user_id), "id": str(b.id), "st": list(statuses),
+           # визит: «спасибо» и «не пришёл» уже идут от последней услуги одним ключом визита — там только время
+           "v": str(b.visit_id) if b.visit_id and rule in ("confirm", "reminder_24h", "reminder_2h") else None,
+           "s": b.start_at}).fetchall()
+    me = (b.start_at, str(b.id))
+    return all(me <= (r[1], str(r[0])) for r in rows)
 
 
 def _idem(rule, key_id, b) -> str:
