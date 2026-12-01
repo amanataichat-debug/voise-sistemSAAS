@@ -188,6 +188,32 @@ async def security_headers(request: Request, call_next):
     return response
 
 
+# Клиенты должны видеть только наш домен (01.12.2026): служебный адрес Render
+# (*.onrender.com) попадал к клиентам — после оплаты Finik (HOST_URL), из старых
+# ссылок — и кабинет открывался на нём. Страницы с такого адреса перекидываем
+# на PUBLIC_SITE_URL (по умолчанию https://voksyai.online). /api, /ws, /media
+# не трогаем: на служебный адрес ходят вебхуки Telegram, мост SIP, шлюзы.
+_CANONICAL_SKIP = ("/api/", "/ws/", "/media/", "/.well-known/", "/health", "/status", "/download/")
+
+
+def _canonical_base() -> str:
+    if os.getenv("CANONICAL_REDIRECT", "1") == "0":
+        return ""
+    return (os.getenv("PUBLIC_SITE_URL") or "https://voksyai.online").rstrip("/")
+
+
+@app.middleware("http")
+async def canonical_host_redirect(request: Request, call_next):
+    host = (request.headers.get("host") or "").split(":")[0].lower()
+    if request.method in ("GET", "HEAD") and host.endswith(".onrender.com"):
+        path = request.url.path
+        base = _canonical_base()
+        if base and not path.startswith(_CANONICAL_SKIP) and path not in ("/api", "/ws"):
+            target = base + path + (("?" + request.url.query) if request.url.query else "")
+            return RedirectResponse(target, status_code=301)
+    return await call_next(request)
+
+
 # Попытки входа / регистрации / сброса пароля / кода из письма: не больше N за окно с одного IP.
 # Счётчик в памяти воркера (их несколько) — это защита от перебора, а не точный лимит.
 _AUTH_LIMITS = {
