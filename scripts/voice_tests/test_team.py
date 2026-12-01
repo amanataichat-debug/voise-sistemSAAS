@@ -52,8 +52,11 @@ check("профиль и бот — любому сотруднику", A([], "G
 check("кошелёк закрыт всем", not any(A(ts.PERM_KEYS, m, "/api/wallet/" + p) for m, p in
                                      [("GET", "balance"), ("POST", "topup"), ("GET", "transactions")]))
 check("настройки бота закрыты", not A(ts.PERM_KEYS, "GET", "/api/agent/") and not A(ts.PERM_KEYS, "PUT", "/api/agent/"))
-check("сотрудники закрыты (кроме себя)", not A(ts.PERM_KEYS, "GET", "/api/team")
-      and not A(ts.PERM_KEYS, "POST", "/api/team") and A([], "POST", "/api/team/me/password"))
+_no_team = [k for k in ts.PERM_KEYS if k != "team"]
+check("сотрудники закрыты (кроме себя); список — только разделу «Сотрудники» (управляющий, 01.12.2026)",
+      not A(_no_team, "GET", "/api/team") and A(["team"], "GET", "/api/team")
+      and not A(ts.PERM_KEYS, "POST", "/api/team") and not A(ts.PERM_KEYS, "PATCH", "/api/team/x")
+      and A([], "POST", "/api/team/me/password"))
 check("админка, тарифы, ключи закрыты", not A(ts.PERM_KEYS, "GET", "/api/admin/clients")
       and not A(ts.PERM_KEYS, "POST", "/api/payments/create-payment") and not A(ts.PERM_KEYS, "GET", "/api/users/api-key")
       and not A(ts.PERM_KEYS, "PUT", "/api/users/me") and not A(ts.PERM_KEYS, "PUT", "/api/users/me/password"))
