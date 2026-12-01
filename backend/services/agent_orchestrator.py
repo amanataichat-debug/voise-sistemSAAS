@@ -2049,6 +2049,13 @@ AGENT_CONTACT_ID: {str(agent_contact.id)}{situation_text}
         post_call_input += build_time_block(round_to_minutes=0)
 
         tools = await build_postcall_tools(agent_config, db)
+        # Переписка: сначала ответ клиенту, карточку (память, этап, данные) обновит отложенный разбор
+        # после записи или когда переписка затихнет (services/chat_crm.py, 30.11.2026)
+        from backend.services import chat_crm
+        _crm_deferred = chat_crm.applies(call_direction)
+        if _crm_deferred:
+            tools = chat_crm.reply_only(tools)
+            post_call_input += chat_crm.REPLY_NOTE
         tool_calls_log: List[Dict[str, Any]] = []
 
         context = {
@@ -2274,6 +2281,9 @@ AGENT_CONTACT_ID: {str(agent_contact.id)}{situation_text}
             db.commit()
 
         finally:
+            if _crm_deferred:
+                chat_crm.mark_pending(db, agent_contact.id, (call_direction or "").lower(),
+                                      due=chat_crm.trigger_hit(tool_calls_log))
             # Списываем кредиты за фактически потраченные токены даже при ошибке
             # посреди цепочки tool calls (раздел 5.2, edge case 3).
             if total_prompt or total_completion:

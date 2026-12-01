@@ -20,38 +20,61 @@ asyncio.create_task (обработка входящих сообщений ор
 
 import asyncio
 import threading
-from typing import Awaitable, Callable, List, Optional
+from typing import Awaitable, Callable, Dict, List, Optional
 
 from backend.core.logging import get_logger
 
 logger = get_logger(__name__)
 
-_loop: Optional[asyncio.AbstractEventLoop] = None
+MAIN_LANE = "background-jobs"
+_loops: Dict[str, asyncio.AbstractEventLoop] = {}
 _lock = threading.Lock()
 
+# ───────────────────────────── отдельные потоки («полосы») ─────────────────────────────
+# 30.11.2026, владелец: «написал клиенту в WhatsApp — агент молчит 3 минуты, а должен через 15 секунд».
+# Все фоновые циклы (напоминания салонов раз в минуту, ИИ-управляющий, «клиент замолчал», воронка, проверки
+# подписок, планировщик звонков) и разбор входящих сообщений жили в ОДНОМ потоке. Плановые циклы делают
+# синхронные запросы к БД по всем салонам и агентам — пока они шли, таймер «ответить через 15 с» и сам разбор
+# оркестратора стояли. Теперь у каждого цикла, кроме переписки, свой поток со своим loop'ом (job_lane): разбор
+# сообщений WhatsApp (submit), Telegram (поллер/слушатель) — в MAIN_LANE, его ничто плановое не держит.
+# Instagram-поллер тоже в своём потоке (Composio без состояния). Telegram остаётся в MAIN_LANE: слушатель держит
+# живое соединение Telethon, и отправки из того же loop'а идут через него.
 
-def _ensure_loop() -> asyncio.AbstractEventLoop:
-    global _loop
+
+def _ensure_loop(name: str = MAIN_LANE) -> asyncio.AbstractEventLoop:
     with _lock:
-        if _loop is not None:
-            return _loop
+        loop = _loops.get(name)
+        if loop is not None:
+            return loop
         loop = asyncio.new_event_loop()
         ready = threading.Event()
+        ident: List[int] = []
 
         def run() -> None:
             asyncio.set_event_loop(loop)
+            ident.append(threading.get_ident())
             ready.set()
             loop.run_forever()
 
-        threading.Thread(target=run, name="background-jobs", daemon=True).start()
+        threading.Thread(target=run, name=name, daemon=True).start()
         ready.wait()
-        _loop = loop
-        return loop
+        _loops[name] = loop
+    try:
+        from backend.core import loop_watchdog
+        loop_watchdog.watch_background(loop, ident[0], name)
+    except Exception as e:
+        logger.warning(f"[BG-LOOP] watchdog for {name} not started: {e}")
+    return loop
+
+
+def job_lane(factory: Callable[[], Awaitable], lane: str) -> Callable[[], Awaitable]:
+    """Пометить фоновый цикл: запускать в своём потоке `lane`, а не в общем потоке переписки."""
+    factory._vx_lane = lane
+    return factory
 
 
 def start_background_jobs(jobs: List[Callable[[], Awaitable]]) -> None:
-    """Запустить корутины (фабрики без аргументов) в фоновом loop'е; падение одной не трогает другие."""
-    loop = _ensure_loop()
+    """Запустить корутины (фабрики без аргументов) в фоновых потоках; падение одной не трогает другие."""
 
     async def guarded(factory: Callable[[], Awaitable]) -> None:
         name = getattr(factory, "__name__", repr(factory))
@@ -63,8 +86,9 @@ def start_background_jobs(jobs: List[Callable[[], Awaitable]]) -> None:
             logger.error(f"[BG-LOOP] job {name} crashed: {e}", exc_info=True)
 
     for factory in jobs:
-        asyncio.run_coroutine_threadsafe(guarded(factory), loop)
-    logger.info(f"[BG-LOOP] {len(jobs)} background job(s) started in a separate thread")
+        lane = getattr(factory, "_vx_lane", None) or MAIN_LANE
+        asyncio.run_coroutine_threadsafe(guarded(factory), _ensure_loop(lane))
+    logger.info(f"[BG-LOOP] {len(jobs)} background job(s) started in {len(_loops)} thread(s)")
 
 
 def submit(coro) -> None:
@@ -102,10 +126,16 @@ LEADER_CHECK_SECONDS = 20
 _leader_conn = None
 _leader_flag = False
 _leader_task = None
+_leader_lock = threading.Lock()
 
 
 def _leader_try() -> bool:
     """Синхронно: взять или удержать блокировку на своём соединении (вызывается в потоке)."""
+    with _leader_lock:          # общие циклы теперь в разных потоках — одно соединение на воркер
+        return _leader_try_locked()
+
+
+def _leader_try_locked() -> bool:
     global _leader_conn, _leader_flag
     try:
         if _leader_conn is not None:
@@ -163,11 +193,12 @@ async def _leader_watch() -> None:
 
 
 def _ensure_leader_watch() -> None:
+    """Один наблюдатель главенства на воркер (в первом потоке, который его запросил)."""
     global _leader_task
-    loop = asyncio.get_event_loop()
-    if _leader_task is None or _leader_task.done() or getattr(_leader_task, "_vx_loop", None) is not loop:
+    with _leader_lock:
+        if _leader_task is not None and not _leader_task.done():
+            return
         _leader_task = asyncio.ensure_future(_leader_watch())
-        _leader_task._vx_loop = loop
 
 
 def leader_only(factory: Callable[[], Awaitable]) -> Callable[[], Awaitable]:
@@ -195,4 +226,5 @@ def leader_only(factory: Callable[[], Awaitable]) -> Callable[[], Awaitable]:
                 return
 
     run.__name__ = getattr(factory, "__name__", "job")
+    run._vx_lane = getattr(factory, "_vx_lane", None)
     return run

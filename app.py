@@ -653,20 +653,27 @@ def background_jobs():
     from backend.services.signup_notify import start_signup_notify_loop
     from backend.services.booking_notify import start_booking_reminders_loop
     from backend.services.team_service import start_team_seats_loop
-    from backend.core.background_loop import leader_only as one
-    # one(...) — общие циклы только в «главном» воркере (advisory-блокировка PostgreSQL), см. background_loop
+    from backend.services.chat_crm import start_loop as chat_crm_loop
+    from backend.core.background_loop import leader_only, job_lane
+
+    def one(factory, lane):
+        # общий цикл: только в «главном» воркере (advisory-блокировка PostgreSQL) и в СВОЁМ потоке —
+        # его синхронные запросы к БД не держат разбор входящих сообщений (30.11.2026, ответы через 3 минуты)
+        return leader_only(job_lane(factory, lane))
+
     return [
-        one(start_subscription_checker),                             # раз в час
-        lambda: start_task_scheduler(check_interval=30),             # задачи обзвона
-        one(start_subscription_blocker),                             # каждые 5 мин
-        start_telegram_user_poller,                                  # личный Telegram агента (TG_POLL_SECONDS)
-        start_instagram_poller,                                      # Instagram DM агента
-        one(start_weekly_jobs_loop),                                 # отчёты, ИИ-управляющий, касса, воронка, чистка
-        demo_voice.setup_demo_bot_on_startup,                        # демо-бот: вебхук и кнопка Mini App
-        one(wa_sweep_loop),                                          # WhatsApp: неотвеченные после деплоя
-        one(start_signup_notify_loop),                               # админу в Telegram: новая регистрация
-        one(start_booking_reminders_loop),                           # онлайн-запись: напоминания клиентам
-        one(start_team_seats_loop),                                  # сотрудники: продление мест с кошелька
+        one(start_subscription_checker, "bg-subscriptions"),         # раз в час
+        job_lane(lambda: start_task_scheduler(check_interval=30), "bg-scheduler"),  # задачи обзвона
+        one(start_subscription_blocker, "bg-subscriptions-block"),   # каждые 5 мин
+        start_telegram_user_poller,                                  # личный Telegram агента — поток переписки
+        job_lane(start_instagram_poller, "bg-instagram"),            # Instagram DM агента
+        one(start_weekly_jobs_loop, "bg-weekly"),                    # отчёты, ИИ-управляющий, касса, воронка, чистка
+        job_lane(demo_voice.setup_demo_bot_on_startup, "bg-demo"),   # демо-бот: вебхук и кнопка Mini App
+        one(wa_sweep_loop, "bg-wa-sweep"),                           # WhatsApp: неотвеченные после деплоя
+        one(start_signup_notify_loop, "bg-signup"),                  # админу в Telegram: новая регистрация
+        one(start_booking_reminders_loop, "bg-booking"),             # онлайн-запись: напоминания клиентам
+        one(start_team_seats_loop, "bg-team"),                       # сотрудники: продление мест с кошелька
+        one(chat_crm_loop, "bg-chat-crm"),                           # карточка клиента после переписки (не во время ответа)
     ]
 
 
