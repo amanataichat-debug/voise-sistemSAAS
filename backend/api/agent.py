@@ -1021,8 +1021,18 @@ def list_agents(
         "has_agent_access": current_user.has_agent_chat_access(),
         # full — автономный агент (Profi), reactive — Старт «только отвечает», None — нет доступа
         "agent_mode": current_user.agent_mode(),
+        # «Звонки WhatsApp» в кабинете: на пробном периоде их нет вовсе (только после оплаты)
+        "wa_calls": _wa_calls_visible(current_user),
         "agents": [_agent_to_dict(a) for a in agents],
     }
+
+
+def _wa_calls_visible(user) -> bool:
+    try:
+        from backend.services import wa_call_service
+        return wa_call_service.visible_for(user)
+    except Exception:
+        return False
 
 
 @router.get("/")

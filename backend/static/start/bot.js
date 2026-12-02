@@ -373,7 +373,7 @@
 
       '<div class="st-sub-h" style="margin-top:26px">Клиент замолчал в переписке</div>' +
       '<div class="field"><select class="select-native" id="i-silence">' + '<option value="0"' + (+(A.silence_call_minutes || 0) === 0 ? ' selected' : '') + '>Не звонить</option>' +'<option value="30"' + (+(A.silence_call_minutes || 0) === 30 ? ' selected' : '') + '>Через 30 минут</option>' +'<option value="60"' + (+(A.silence_call_minutes || 0) === 60 ? ' selected' : '') + '>Через 1 час</option>' +'<option value="120"' + (+(A.silence_call_minutes || 0) === 120 ? ' selected' : '') + '>Через 2 часа</option>' +'<option value="180"' + (+(A.silence_call_minutes || 0) === 180 ? ' selected' : '') + '>Через 3 часа</option>' + '</select>' +
-      '<div class="hint">Клиент писал, бот ответил, а клиент молчит — бот сам звонит ему: сначала в WhatsApp, не взял — на номер О!. Ответил — бот записывает на этом же звонке. Не взял — вам приходит сообщение в Telegram и в приложение. Звонки — только в часы звонков, один раз на каждое молчание.</div></div>' +
+      '<div class="hint">Клиент писал, бот ответил, а клиент молчит — бот сам звонит ему' + (S.waCalls ? ': сначала в WhatsApp, не взял — на номер О!' : ' на номер О!') + '. Ответил — бот записывает на этом же звонке. Не взял — вам приходит сообщение в Telegram и в приложение. Звонки — только в часы звонков, один раз на каждое молчание.</div></div>' +
       '<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px"><button class="btn btn-primary" id="i-save-silence" type="button">Сохранить</button></div>' +
 
       '<div class="st-sub-h" style="margin-top:26px">Инструкция для звонков</div>' +
@@ -807,7 +807,9 @@
     else if (wa.status === 'pending_qr') html += chRow('#25D366', 'message-circle', 'WhatsApp', 'Ждём сканирования QR-кода', btn('wa-on', 'Показать QR', 'btn-primary'));
     else if (wa.status === 'disconnected') html += chRow('#25D366', 'message-circle', 'WhatsApp', '<span style="color:var(--vf-warning)">Номер вышел из WhatsApp Web (отключили на телефоне или WhatsApp завершил сессию). Нужен новый QR-код</span>', btn('wa-on', 'Переподключить', 'btn-primary'));
     else html += chRow('#25D366', 'message-circle', 'WhatsApp', 'Бот отвечает клиентам на ваш номер WhatsApp', btn('wa-on', 'Подключить', 'btn-primary'));
-    // Звонки WhatsApp: агент берёт трубку (js/wa-calls.js рисует строку сам; не включены на сервере — строки нет)
+    // Звонки WhatsApp: агент берёт трубку (js/wa-calls.js рисует строку сам; не включены на сервере или
+    // пробный период — строки нет вовсе, только каналы переписки)
+    // (решает сервер: /api/agent/wa-calls → available; так строка не появится и при старом кэше страницы)
     html += '<div id="wa-calls-row"></div>';
     // Telegram личный
     if (!tg || !tg.configured) html += chRow('#229ED9', 'send', 'Telegram', 'Недоступно на сервере, напишите в поддержку', '');
@@ -823,7 +825,7 @@
     // Gmail и Google Календарь (через Composio, как у агента Profi)
     html += connRow('gmail', 'mail', '#EA4335', 'Gmail', 'Бот читает письма и отвечает клиентам с вашей почты', 'Подключить', ch.gmail);
     html += connRow('gcal', 'calendar', '#4285F4', 'Google Календарь', 'Бот смотрит свободное время и записывает клиентов в ваш календарь', 'Подключить', ch.gcal);
-    b.innerHTML = html + '<div class="st-note" style="margin-top:12px">Бот отвечает клиентам и может писать первым в WhatsApp и Telegram: по вашей команде в чате и в рамках суточного лимита новых чатов. В Instagram первым написать нельзя, только в диалог, который уже есть. Звонить клиентам первым и вести рассылки по расписанию бот на тарифе Старт не будет, но на звонки в WhatsApp отвечает, если подключить «Звонки WhatsApp».</div>';
+    b.innerHTML = html + '<div class="st-note" style="margin-top:12px">Бот отвечает клиентам и может писать первым в WhatsApp и Telegram: по вашей команде в чате и в рамках суточного лимита новых чатов. В Instagram первым написать нельзя, только в диалог, который уже есть. Звонить клиентам первым и вести рассылки по расписанию бот на тарифе Старт не будет' + (S.waCalls ? ', но на звонки в WhatsApp отвечает, если подключить «Звонки WhatsApp»' : '') + '.</div>';
 
     if (window.VoksyWaCalls) VoksyWaCalls.mount('#wa-calls-row', { agentId: function () { return S.agentId || null; } });
     on('wa-on', openWa); on('wa-set', function () { settingsDialog('WhatsApp', '/whatsapp/settings', ch.wa, true, false, 'wa'); }); on('wa-off', function () { disconnect('WhatsApp', '/whatsapp'); });
