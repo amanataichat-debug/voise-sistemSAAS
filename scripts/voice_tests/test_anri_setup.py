@@ -141,8 +141,11 @@ else:
                body="Старт 7 500, Profi 12 500", in_prompt=True, is_active=True)
     keep = E(user_id=owner.id, agent_config_id=ag.id, kind="qa", title="Где вы находитесь?", body="Бишкек, офис в центре.",
              in_prompt=True, is_active=True)
-    db.add_all([stale, same_q, keep]); db.commit()
-    ag_id, stale_id, same_id, keep_id, card_id = ag.id, stale.id, same_q.id, keep.id, card.id
+    # прежний ответ нашего пакета, которого в новом пакете уже нет (склеен в другой) — должен выключиться
+    old_pack = E(user_id=owner.id, agent_config_id=ag.id, kind="qa", title="Сколько стоит минута звонка?",
+                 body="старый ответ пакета", in_prompt=True, is_active=True, attributes={"_source": sas.SOURCE_TAG})
+    db.add_all([stale, same_q, keep, old_pack]); db.commit()
+    ag_id, stale_id, same_id, keep_id, card_id, old_id = ag.id, stale.id, same_q.id, keep.id, card.id, old_pack.id
     db.close()
 
     def run(*args):
@@ -155,13 +158,16 @@ else:
     db = SessionLocal()
     n_qa = db.query(E).filter(E.agent_config_id == ag_id, E.kind == "qa").count()
     check("просмотр: ничего не записал, показал устаревшие цены в базе и в поле агента",
-          code == 0 and n_qa == 2 and "12500" in out and "doc_what_we_offer" in out and "добавить" in out, out[-600:])
+          code == 0 and n_qa == 3 and db.get(E, old_id).is_active is True and "(будут выключены): 1" in out and "12500" in out and "doc_what_we_offer" in out and "добавить" in out, out[-600:])
     db.close()
 
     code, out = run("--apply", "--disable-stale", "--prompts")
     db = SessionLocal()
     rows = db.query(E).filter(E.agent_config_id == ag_id, E.kind == "qa").all()
-    tagged = [r for r in rows if (r.attributes or {}).get("_source") == sas.SOURCE_TAG]
+    tagged = [r for r in rows if (r.attributes or {}).get("_source") == sas.SOURCE_TAG and r.id != old_id]
+    check("--apply: прежний ответ пакета, которого больше нет, выключен (не висит рядом с новым)",
+          db.get(E, old_id).is_active is False and "выключено прежних ответов пакета 1" in out)
+    rows = [r for r in rows if r.id != old_id]
     check("--apply: все факты загружены, запись владельца с тем же вопросом обновлена без дубля",
           code == 0 and len(tagged) == len(entries) and len(rows) == len(entries) + 1
           and db.get(E, same_id).body == next(e["body"] for e in entries if e["title"] == "Сколько стоит? Какие у вас тарифы?"),
