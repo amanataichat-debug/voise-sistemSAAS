@@ -414,11 +414,41 @@ def _trial_end(user) -> Optional[datetime]:
         pass
     try:
         if user.agent_trial_active() and user.agent_trial_started_at:
-            ends.append(_aware(user.agent_trial_started_at) + timedelta(days=user.AGENT_TRIAL_DAYS))
+            ends.append(_aware(user.agent_trial_started_at) + timedelta(days=user.trial_days()))
     except Exception:
         pass
     ends = [e for e in ends if e]
     return max(ends) if ends else None
+
+
+TRIAL_PLAN_CODES = ("free", "referral_trial")
+
+
+def extend_beauty_trial(user) -> bool:
+    """
+    Салон пробует 7 дней (решение владельца 02.12.2026), остальные ниши — 3. Нишу клиент выбирает уже ПОСЛЕ
+    регистрации, когда пробный период на 3 дня включён, — поэтому при выборе ниши Beauty срок дотягивается до
+    7 дней от начала пробного периода. Только пробный тариф (не оплаченный), только продлевает, и не тому, у кого
+    7 дней с начала уже прошли. Без commit. True — срок продлён.
+    """
+    if not is_beauty_niche(getattr(user, "business_niche", None)):
+        return False
+    try:
+        plan = user.subscription_plan_rel
+    except Exception:
+        return False
+    if plan is None or plan.code not in TRIAL_PLAN_CODES:
+        return False
+    start, end = _aware(user.subscription_start_date), _aware(user.subscription_end_date)
+    if not start or not end:
+        return False
+    days = int(getattr(user, "BEAUTY_TRIAL_DAYS", 7) or 7)
+    new_end = start + timedelta(days=days)
+    if new_end <= end or new_end <= _now():
+        return False
+    user.subscription_end_date = new_end
+    logger.info(f"[PLANS] салон {getattr(user, 'id', '?')}: пробный период {days} дней — до {new_end:%Y-%m-%d %H:%M} UTC")
+    return True
 
 
 def staff_terms(db, user) -> Optional[Dict[str, Any]]:

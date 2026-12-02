@@ -689,8 +689,32 @@ owner.subscription_plan_id = trial.id
 db.commit()
 r = cl.post("/api/agent/wa-calls/connect" + A2, headers=H)
 st = cl.get("/api/agent/wa-calls" + A2, headers=H).json()
-check("кабинет: пробный период — подключить нельзя (402), строка зовёт к тарифам",
-      r.status_code == 402 and st.get("plan_ok") is False, (r.status_code, st.get("plan_ok")))
+check("кабинет: пробный период — подключить нельзя (402)", r.status_code == 402, r.status_code)
+check("кабинет: пробный период — «Звонков WhatsApp» нет вовсе (available=false, строка не рисуется)",
+      st.get("available") is False and st.get("plan_ok") is False, (st.get("available"), st.get("plan_ok")))
+lst = cl.get("/api/agent/list", headers=H).json()
+check("кабинет: пробный период — /api/agent/list без звонков WhatsApp (wa_calls=false)", lst.get("wa_calls") is False,
+      lst.get("wa_calls"))
+check("кабинет: пробный период — текст отказа про оплату", "после оплаты" in str(r.json().get("message")
+                                                                         or r.json().get("detail") or ""), r.text)
+owner.subscription_plan_id = b_start.id
+db.commit()
+st = cl.get("/api/agent/wa-calls" + A2, headers=H).json()
+check("кабинет: оплаченный Beauty Start (без звонков) — строка есть и зовёт на тариф со звонками",
+      st.get("available") is True and st.get("plan_ok") is False, (st.get("available"), st.get("plan_ok")))
+_end = owner.subscription_end_date
+owner.subscription_plan_id = start.id
+owner.subscription_end_date = datetime.now(timezone.utc) - timedelta(days=1)
+db.commit()
+check("кабинет: тариф Старт истёк — строки нет", cl.get("/api/agent/wa-calls" + A2, headers=H).json()
+      .get("available") is False)
+owner.subscription_end_date = _end
+db.commit()
+st = cl.get("/api/agent/wa-calls" + A2, headers=H).json()
+check("кабинет: оплаченный Старт — строка есть, подключать можно", st.get("available") is True and st.get("plan_ok"),
+      (st.get("available"), st.get("plan_ok")))
+check("кабинет: оплаченный Старт — /api/agent/list wa_calls=true",
+      cl.get("/api/agent/list", headers=H).json().get("wa_calls") is True)
 owner.subscription_plan_id = profi.id
 db.commit()
 st = cl.delete("/api/agent/wa-calls" + A2, headers=H).json()

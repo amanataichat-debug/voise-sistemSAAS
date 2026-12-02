@@ -118,6 +118,40 @@ def plan_allows(owner) -> bool:
         return False
 
 
+TRIAL_PLAN_CODES = ("free", "referral_trial")
+
+
+def paid_plan_active(owner) -> bool:
+    """Оплаченный тариф действует: не пробный (free / referral_trial), срок не истёк, без ручной блокировки.
+    Админ — всегда да."""
+    if owner is None or getattr(owner, "agent_subscription_blocked", False):
+        return False
+    if getattr(owner, "is_admin", False):
+        return True
+    try:
+        plan = owner.subscription_plan_rel
+        end = owner.subscription_end_date
+        if plan is None or not end or plan.code in TRIAL_PLAN_CODES:
+            return False
+        if end.tzinfo is None:
+            end = end.replace(tzinfo=timezone.utc)
+        return end > datetime.now(timezone.utc)
+    except Exception:
+        return False
+
+
+def visible_for(owner) -> bool:
+    """
+    Показывать ли «Звонки WhatsApp» в кабинете (02.12.2026, решение владельца). Пробный период (не оплатил,
+    взял тест) — функции нет вовсе: ни строки с QR, ни предложения тарифа, только каналы переписки
+    (WhatsApp, Telegram, Instagram). После оплаты — строка есть; на оплаченном тарифе без звонков
+    (не из WA_CALLS_PLANS) — строка с «доступно на тарифах …».
+    """
+    if owner is None or not settings.WA_CALL_GATEWAY_TOKEN or not feature_enabled_for(getattr(owner, "id", None)):
+        return False
+    return paid_plan_active(owner)
+
+
 def can_call_out(owner) -> bool:
     """Звонить клиентам самому через WhatsApp — инициатива, только режим full (Profi, Beauty Pro)."""
     try:

@@ -27,6 +27,11 @@ import setup_anri_sales as sas
 failures = 0
 
 
+def sas_base_first_line():
+    from backend.services.agent_prompts import VOICE_AGENT_PROMPT_BASE
+    return VOICE_AGENT_PROMPT_BASE.strip().splitlines()[0]
+
+
 def check(name, cond, extra=""):
     global failures
     print(("PASS " if cond else "FAIL ") + name + (f"  [{extra}]" if extra else ""))
@@ -76,6 +81,23 @@ check("Блок 1 Анри: короткий (≤ 3,5 тыс.), без сцен�
 check("Блок 1 Анри: разговорный кыргызский без книжных слов", not any(w in _b1 for w in ("албетте", "сунуштайм", "өтүнмө")))
 check("Блок 1 Анри: языка нет — русский и бишкекский кыргызский держит платформа",
       "Кыргызча сүйлөгөндө" not in _b1 and "Язык — самое важное" not in _b1)
+check("Блок 1 Анри (02.12.2026): продавец — боль, сразу решение, салону своя система на владельца и мастеров",
+      "ты продавец" in _b1 and "Услышал боль" in _b1 and "одна на владельца и всех мастеров" in _b1
+      and "только тарифы Beauty" in _b1 and "Администратор нужен для настройки, а не для ответов" in _b1)
+_byt = {e["title"]: e["body"] for e in entries}
+check("база (02.12.2026): пробный период — салону 7 дней, остальным 3, звонки WhatsApp — после оплаты",
+      "7 дней" in _byt["Есть пробный период? Можно попробовать бесплатно?"]
+      and "3 дня" in _byt["Есть пробный период? Можно попробовать бесплатно?"]
+      and "после оплаты" in _byt["Есть пробный период? Можно попробовать бесплатно?"])
+check("база (02.12.2026): есть ответы про рекламу, звонки, запись, фото и КП, мастера, владельца, тариф салону",
+      all(t in _byt for t in ("Клиенты пишут с рекламы и пропадают. Агент поможет?", "Агент сам звонит клиентам?",
+                              "Агент отвечает на звонки?", "Агент может записать клиента на услугу?",
+                              "Агент отправляет фото, видео, прайс, КП и документы?",
+                              "Что видит мастер? У мастеров свой вход?", "Что видит владелец салона? Есть аналитика?",
+                              "Какой тариф выбрать салону?")))
+from backend.models.user import User as _U
+check("база ↔ код: салону 7 дней, остальным 3 (User.BEAUTY_TRIAL_DAYS / AGENT_TRIAL_DAYS)",
+      _U.BEAUTY_TRIAL_DAYS == 7 and _U.AGENT_TRIAL_DAYS == 3)
 _fp = sas.extract_first_phrase(_voice_doc)
 check("первая фраза входящего: представляется по имени и компании, без «чем могу помочь»",
       "Анри" in _fp and "Вокси Эй-Ай" in _fp and "чем могу помочь" not in _fp.lower(), _fp)
@@ -119,8 +141,11 @@ else:
                body="Старт 7 500, Profi 12 500", in_prompt=True, is_active=True)
     keep = E(user_id=owner.id, agent_config_id=ag.id, kind="qa", title="Где вы находитесь?", body="Бишкек, офис в центре.",
              in_prompt=True, is_active=True)
-    db.add_all([stale, same_q, keep]); db.commit()
-    ag_id, stale_id, same_id, keep_id, card_id = ag.id, stale.id, same_q.id, keep.id, card.id
+    # прежний ответ нашего пакета, которого в новом пакете уже нет (склеен в другой) — должен выключиться
+    old_pack = E(user_id=owner.id, agent_config_id=ag.id, kind="qa", title="Сколько стоит минута звонка?",
+                 body="старый ответ пакета", in_prompt=True, is_active=True, attributes={"_source": sas.SOURCE_TAG})
+    db.add_all([stale, same_q, keep, old_pack]); db.commit()
+    ag_id, stale_id, same_id, keep_id, card_id, old_id = ag.id, stale.id, same_q.id, keep.id, card.id, old_pack.id
     db.close()
 
     def run(*args):
@@ -133,16 +158,20 @@ else:
     db = SessionLocal()
     n_qa = db.query(E).filter(E.agent_config_id == ag_id, E.kind == "qa").count()
     check("просмотр: ничего не записал, показал устаревшие цены в базе и в поле агента",
-          code == 0 and n_qa == 2 and "12500" in out and "doc_what_we_offer" in out and "добавить" in out, out[-600:])
+          code == 0 and n_qa == 3 and db.get(E, old_id).is_active is True and "(будут выключены): 1" in out and "12500" in out and "doc_what_we_offer" in out and "добавить" in out, out[-600:])
     db.close()
 
     code, out = run("--apply", "--disable-stale", "--prompts")
     db = SessionLocal()
     rows = db.query(E).filter(E.agent_config_id == ag_id, E.kind == "qa").all()
-    tagged = [r for r in rows if (r.attributes or {}).get("_source") == sas.SOURCE_TAG]
+    tagged = [r for r in rows if (r.attributes or {}).get("_source") == sas.SOURCE_TAG and r.id != old_id]
+    check("--apply: прежний ответ пакета, которого больше нет, выключен (не висит рядом с новым)",
+          db.get(E, old_id).is_active is False and "выключено прежних ответов пакета 1" in out)
+    rows = [r for r in rows if r.id != old_id]
     check("--apply: все факты загружены, запись владельца с тем же вопросом обновлена без дубля",
           code == 0 and len(tagged) == len(entries) and len(rows) == len(entries) + 1
-          and db.get(E, same_id).body == entries[0]["body"], (len(rows), len(tagged)))
+          and db.get(E, same_id).body == next(e["body"] for e in entries if e["title"] == "Сколько стоит? Какие у вас тарифы?"),
+          (len(rows), len(tagged)))
     check("--disable-stale: «Profi 12 500» выключена, чужая запись без цен — нет, исправленная фактом — включена",
           db.get(E, stale_id).is_active is False and db.get(E, keep_id).is_active is True
           and db.get(E, same_id).is_active is True)
@@ -152,18 +181,25 @@ else:
     c2 = db.get(ElevenAssistantConfig, card_id)
     check("--prompts: инструкции звонков и переписки записаны, карточка голоса пересобрана",
           a2.voice_additional_instructions == _b1 and a2.additional_instructions.startswith("# Кто ты")
-          and _b1 in c2.system_prompt and c2.system_prompt.startswith("Ты — голосовой AI-агент"))
+          and _b1 in c2.system_prompt
+          and c2.system_prompt.startswith(sas_base_first_line()))
     _bk = [ln for ln in out.splitlines() if "Прежние тексты сохранены" in ln]
     _bk_data = json.load(open(_bk[0].split(": ", 1)[1].strip(), encoding="utf-8")) if _bk else {}
     check("--prompts: прежние тексты сохранены в копию", _bk_data.get("additional_instructions") == "Старый промпт оркестратора",
           _bk)
     prompt, stats = avc.build_call_system_prompt(db, c2, a2, call_context="Исходящий звонок Марату", max_chars=24000)
-    check("промпт звонка: начинается с фактов «наизусть», в нём минуты и «разовой платы нет», без 12 500",
-          prompt.startswith(f"# {avc.KNOWLEDGE_HEADING}") and "5,47" in prompt and "Разовой платы за подключение нет" in prompt
-          and "12 500" not in prompt and prompt.index(avc.KNOWLEDGE_HEADING) < prompt.index("Ты — Анри"), stats)
-    _missing = [e["title"] for e in entries if e["title"] not in prompt]
-    check("промпт звонка: ВСЕ факты пакета в разделе «наизусть», ни один не ушёл в поиск (пауза)",
-          not _missing, _missing[:3])
+    # 27.11.2026: первым идёт раздел «ЦЕЛЬ ЗВОНКА», за ним — факты «наизусть», потом правила и Блок 1
+    check("промпт звонка: цель, затем факты «наизусть» (раньше Блока 1), минуты и «разовой платы нет», без 12 500",
+          prompt.startswith(f"# {avc.GOAL_HEADING}") and "5,47" in prompt and "Разовой платы за подключение нет" in prompt
+          and "12 500" not in prompt
+          and prompt.index(avc.GOAL_HEADING) < prompt.index(avc.KNOWLEDGE_HEADING) < prompt.index("Ты — Анри"), stats)
+    # 02.12.2026: проверяем ОТВЕТЫ, а не заголовки — заголовок не влезшего факта тоже есть в промпте («Есть ещё в базе»),
+    # а на звонке салона так и вышло: 9 фактов про Beauty были только заголовками, агент говорил «сейчас уточню»
+    _missing = [e["title"] for e in entries if e["body"] not in prompt]
+    check("промпт звонка: ответы ВСЕХ фактов пакета в разделе «наизусть», ни один не ушёл в поиск (пауза)",
+          not _missing and "Есть ещё в базе" not in prompt, (_missing[:3], stats))
+    check("промпт звонка влезает в лимит голосового слоя 24000 с запасом под историю клиента",
+          len(prompt) <= 24000 - avc.CONTEXT_FLOOR, len(prompt))
     db.close()
 
     code, out = run("--apply")

@@ -95,7 +95,8 @@ def _messenger_phone(db: Session, agent: AgentConfig) -> Optional[str]:
 
 
 def _state(db: Session, user: User, agent: AgentConfig) -> dict:
-    available = bool(settings.WA_CALL_GATEWAY_TOKEN) and wcs.feature_enabled_for(user.id)
+    # пробный период — функции нет вовсе (строка в кабинете не рисуется), после оплаты — есть
+    available = wcs.visible_for(user)
     plan_ok = wcs.plan_allows(user)
     acc = wcs.account_for_agent(db, agent.id)
     _, _, _, voice_problem = (wcs._resolve_voice(db, acc) if acc is not None
@@ -128,6 +129,9 @@ def _guard(user: User) -> None:
     if not (bool(settings.WA_CALL_GATEWAY_TOKEN) and wcs.feature_enabled_for(user.id)):
         raise HTTPException(status_code=403, detail="Звонки WhatsApp пока не включены для вашего кабинета — "
                                                     "напишите в поддержку")
+    if not wcs.paid_plan_active(user):
+        raise HTTPException(status_code=402, detail="Звонки WhatsApp доступны после оплаты тарифа "
+                                                    f"({wcs.plans_text()}). На пробном периоде — только переписка")
     if not wcs.plan_allows(user):
         raise HTTPException(status_code=402, detail=f"Звонки WhatsApp — на тарифах {wcs.plans_text()}")
 

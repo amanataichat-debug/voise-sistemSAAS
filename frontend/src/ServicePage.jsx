@@ -115,7 +115,7 @@ function ServicePage({ lang, slug }) {
                 <Icon name="phone" /> {PHONE_DISPLAY}
               </a>
             </div>
-            <div className="sp-note">{ui.cta_note}</div>
+            <div className="sp-note">{SERVICES[slug].beautyPrices ? ui.cta_note_beauty : ui.cta_note}</div>
           </div>
         </section>
 

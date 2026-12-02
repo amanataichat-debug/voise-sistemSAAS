@@ -26,7 +26,7 @@ from backend.core.logging import get_logger
 
 logger = get_logger(__name__)
 
-MAX_QA_QUESTIONS = 30        # сколько вопросов-ответов проверяем поиском (по порядку в базе)
+MAX_QA_QUESTIONS = 40        # сколько вопросов-ответов проверяем поиском (по порядку в базе; у Анри 34 — 02.12.2026)
 MAX_SECTION_QUESTIONS = 4
 MAX_PRODUCT_QUESTIONS = 4
 CONCURRENCY = 6              # поиски параллельно: 40 запросов ≈ 3–8 с вместо 30–40

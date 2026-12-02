@@ -161,6 +161,7 @@ async def fake_send(agent, db_, text_):
 
 wi._process_and_dispatch = fake_dispatch
 owner_notifications._send = fake_send
+wi.UNKNOWN_NOTICE_DELAY = 0   # 02.12.2026: «бот не ответил» ждёт автоприветствие рекламы (12 с)
 
 
 async def feed(it):

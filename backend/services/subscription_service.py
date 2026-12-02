@@ -98,6 +98,13 @@ class SubscriptionService:
                 trial_days = 3  # 📝 3 дня для обычных пользователей
                 logger.info(f"📝 Regular user. Standard trial: 3 days, 1 assistant")
             
+            # Салон (ниша Beauty уже выбрана) — 7 дней (02.12.2026); обычно ниша выбирается позже,
+            # тогда срок дотягивает plan_catalog.extend_beauty_trial при выборе ниши.
+            try:
+                trial_days = max(trial_days, user.trial_days())
+            except Exception:
+                pass
+
             # ✅ Получаем план из БД
             trial_plan = db.query(SubscriptionPlan).filter(
                 SubscriptionPlan.code == plan_code

@@ -411,6 +411,7 @@
   // Раньше было три запроса подряд (/users/me → /list → /), теперь один, а при повторном заходе
   // страница стартует сразу из кэша, а запрос только проверяет, что ничего не изменилось.
   S.agent = null;       // null — бот ещё не создан
+  S.waCalls = false;    // показывать ли «Звонки WhatsApp» (только оплаченный тариф)
   S.boot = function (opts) {
     opts = opts || {};
     var preview = /[?&]preview=1/.test(location.search);
@@ -423,6 +424,7 @@
       var list = (d && d.agents) || [];
       S.agent = list.filter(function (a) { return a.id === wantedAgent; })[0] || list[0] || null;
       S.mode = (d && d.agent_mode) || '';
+      S.waCalls = !!(d && d.wa_calls);   // «Звонки WhatsApp»: на пробном периоде их нет вовсе
       // у Profi агентов может быть несколько: запросы страницы — к выбранному
       S.agentId = S.mode === 'full' && S.agent ? S.agent.id : null;
     }

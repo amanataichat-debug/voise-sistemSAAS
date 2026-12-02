@@ -188,7 +188,12 @@ def report(db, agent, knowledge: dict) -> dict:
     for r in rows:
         if r.kind == "qa":
             by_title.setdefault(_norm(r.title), r)
-    plan = {"insert": [], "update": [], "same": [], "stale": stale}
+    # 02.12.2026: пакет переписан, часть вопросов склеена или переименована («Сколько стоит минута звонка?» вошёл в
+    # «Есть ли расходы кроме тарифа?…»). Наши прежние записи (метка _source), которых в пакете больше нет, выключаем —
+    # иначе старый ответ (например, «пробный период 3 дня» для салона) висел бы рядом с новым. Записи владельца не трогаем.
+    retired = [r for r in active if r.kind == "qa" and (r.attributes or {}).get("_source") == SOURCE_TAG
+               and _norm(r.title) not in pack_titles]
+    plan = {"insert": [], "update": [], "same": [], "stale": stale, "retired": retired}
     for i, item in enumerate(knowledge["entries"]):
         row = by_title.get(_norm(item["title"]))
         if row is None:
@@ -203,6 +208,10 @@ def report(db, agent, knowledge: dict) -> dict:
     for _, item, row in plan["update"]:
         mine = (row.attributes or {}).get("_source") == SOURCE_TAG
         print(f"    обновить{'' if mine else ' (запись владельца)'}: «{item['title']}»")
+    if retired:
+        print(f"  Прежние ответы пакета, которых больше нет (будут выключены): {len(retired)}")
+        for r in retired:
+            print(f"    - «{(r.title or '')[:70]}»")
 
     try:
         _, stats = avc.build_voice_knowledge_block(db, agent)
@@ -235,13 +244,16 @@ def apply(db, agent, knowledge: dict, plan: dict, disable_stale: bool) -> list:
         row.attributes = {**(row.attributes or {}), "_source": SOURCE_TAG, "version": knowledge.get("version")}
         row.vector_status = "pending"
         touched.append(row)
+    for r in plan.get("retired", []):
+        r.is_active = False
     disabled = 0
     if disable_stale:
         for r, _ in plan["stale"]:
             r.is_active = False
             disabled += 1
     db.commit()
-    print(f"\n✓ Знания: добавлено {len(plan['insert'])}, обновлено {len(plan['update'])}"
+    print(f"\n✓ Знания: добавлено {len(plan['insert'])}, обновлено {len(plan['update'])}, "
+          f"выключено прежних ответов пакета {len(plan.get('retired', []))}"
           + (f", выключено устаревших {disabled}" if disable_stale else ""))
     if plan["stale"] and not disable_stale:
         print("  Устаревшие записи оставлены как есть: выключите их в кабинете или запустите с --disable-stale.")

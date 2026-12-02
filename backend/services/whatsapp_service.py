@@ -330,12 +330,28 @@ def _ad_source(source_url: str, source_app: str) -> str:
     return "Instagram/Facebook"
 
 
+def _ctwa_entry(ctx: dict) -> bool:
+    """Чат открыт из рекламы Click-to-WhatsApp по служебным полям ContextInfo (без карточки объявления)."""
+    if ctx.get("ctwaPayload") or ctx.get("ctwaSignals"):
+        return True
+    for key in ("entryPointConversionSource", "conversionSource"):
+        v = str(ctx.get(key) or "").strip().lower()
+        if v and ("ctwa" in v or v.endswith("_ads") or v in ("ad", "ads")):
+            return True
+    return False
+
+
 def ad_referral(message: dict, item: Optional[dict] = None) -> Optional[Dict[str, str]]:
     """
     Клиент пришёл из рекламы Meta «Click-to-WhatsApp»: WhatsApp кладёт в первое
     сообщение карточку объявления (contextInfo.externalAdReply: заголовок, текст,
     ссылка на пост Instagram / Facebook). Возвращает {source, title, body, url}
-    или None.
+    (+ greeting — автоприветствие, которое клиент увидел в чате рекламы) или None.
+
+    02.12.2026: карточка бывает и на автоприветствии WhatsApp Business (fromMe, «Реклама в
+    Instagram» над «Здравствуйте! Чем мы можем вам помочь?»), а у сообщения клиента — только
+    служебные поля входа из рекламы (entryPointConversionSource=ctwa_ad, ctwaPayload) — их тоже
+    считаем рекламой.
     """
     contexts = []
     if isinstance(item, dict) and isinstance(item.get("contextInfo"), dict):
@@ -349,12 +365,20 @@ def ad_referral(message: dict, item: Optional[dict] = None) -> Optional[Dict[str
             continue
         url = str(ad.get("sourceUrl") or "").strip()
         source_app = str(ad.get("sourceApp") or ctx.get("entryPointConversionApp") or "")
-        return {
+        out = {
             "source": _ad_source(url, source_app),
             "title": str(ad.get("title") or "").strip()[:200],
             "body": str(ad.get("body") or "").strip()[:300],
             "url": url[:300],
         }
+        greeting = str(ad.get("greetingMessageBody") or "").strip()
+        if greeting and ad.get("automatedGreetingMessageShown") is not False:
+            out["greeting"] = greeting[:1000]
+        return out
+    for ctx in contexts:
+        if _ctwa_entry(ctx):
+            return {"source": _ad_source("", str(ctx.get("entryPointConversionApp") or "")),
+                    "title": "", "body": "", "url": ""}
     return None
 
 
@@ -477,6 +501,7 @@ def parse_incoming(item: dict) -> Optional[Dict[str, Any]]:
         elif ad_referral(message, item) is None:
             return None  # реакции, удаления, правки, системные
 
+    raw_text = (text or "").strip()
     ad = ad_referral(message, item)
     if ad is not None:
         text = f"{ad_referral_text(ad)}\n{text}".strip() if text else ad_referral_text(ad)
@@ -489,6 +514,7 @@ def parse_incoming(item: dict) -> Optional[Dict[str, Any]]:
         "push_name": item.get("pushName"),
         "ts": _ts(item.get("messageTimestamp")),
         "text": (text or "").strip(),
+        "raw_text": raw_text,     # без строки «[Клиент пришёл из рекламы …]»
         "media": media,
         "ad": ad,
     }

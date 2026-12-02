@@ -263,6 +263,18 @@ class User(Base, BaseModel):
     # Пробный период (3 дня: базовый триал free/referral_trial или окно agent_trial_started_at)
     # даёт только уровень тарифа Старт — режим reactive (см. agent_mode).
     AGENT_TRIAL_DAYS = 3
+    # Салоны (Voksy Beauty) пробуют 7 дней, остальные ниши — 3 (решение владельца 02.12.2026).
+    BEAUTY_TRIAL_DAYS = 7
+
+    def trial_days(self) -> int:
+        """Длина пробного периода этого клиента: салон (ниша Beauty) — 7 дней, остальные — 3."""
+        try:
+            from backend.services.plan_catalog import is_beauty_niche
+            if is_beauty_niche(getattr(self, "business_niche", None)):
+                return self.BEAUTY_TRIAL_DAYS
+        except Exception:
+            pass
+        return self.AGENT_TRIAL_DAYS
 
     def is_agent_plan(self) -> bool:
         """True если текущий тариф пользователя — legacy-тариф `agent`."""
@@ -296,7 +308,7 @@ class User(Base, BaseModel):
         started = self.agent_trial_started_at
         if started.tzinfo is None:
             started = started.replace(tzinfo=timezone.utc)
-        return datetime.now(timezone.utc) < started + timedelta(days=self.AGENT_TRIAL_DAYS)
+        return datetime.now(timezone.utc) < started + timedelta(days=self.trial_days())
 
     def base_trial_active(self) -> bool:
         """Идёт бесплатный пробный период кабинета (план free / referral_trial, срок не истёк)."""
@@ -430,7 +442,7 @@ class User(Base, BaseModel):
             started = self.agent_trial_started_at
             if started.tzinfo is None:
                 started = started.replace(tzinfo=timezone.utc)
-            candidates.append(started + timedelta(days=self.AGENT_TRIAL_DAYS))
+            candidates.append(started + timedelta(days=self.trial_days()))
         if (self.is_profi_plan() or self._legacy_agent_plan_active() or self.is_start_plan()
                 or self.is_beauty_plan() or self.base_trial_active()) and self.subscription_end_date:
             end = self.subscription_end_date
