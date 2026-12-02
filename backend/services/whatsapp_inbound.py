@@ -44,6 +44,9 @@ DEBOUNCE_SECONDS = 5
 # и не напишет) или тот же текст уже уходил с телефона в другие чаты (шаблон).
 AUTO_REPLY_SECONDS = 12
 AUTO_TEMPLATE_MIN_LEN = 20
+# Приветствие рекламы, написанное раньше первого сообщения клиента (клиент открыл чат и печатал).
+GREETING_BEFORE_SECONDS = 600
+AD_MARK = "[Клиент пришёл из рекламы"
 
 # Причины закрытия, после которых нужен новый QR (вышли с телефона/бан).
 LOGGED_OUT_CODES = {401, 403, 402, 406}
@@ -134,7 +137,14 @@ def looks_automatic(db, account, chat, msg: dict) -> bool:
                 delta = (ts - base).total_seconds()
                 if -2 <= delta <= AUTO_REPLY_SECONDS:
                     return True
-        text = (msg.get("text") or "").strip()
+                # Приветствие пришло ПОЗЖЕ сообщения клиента, но написано раньше него (приветствие рекламы
+                # показывается клиенту при открытии чата): владелец не мог ответить на сообщение, которого
+                # ещё не было. Только первое «наше» сообщение чата (02.12.2026).
+                if -GREETING_BEFORE_SECONDS <= delta < -2:
+                    has_out = db.query(M.id).filter(M.chat_id == chat.id, M.direction == "outbound").first()
+                    if has_out is None:
+                        return True
+        text = (msg.get("raw_text") or msg.get("text") or "").strip()
         if len(text) >= AUTO_TEMPLATE_MIN_LEN:
             others = (db.query(M.chat_id).filter(M.account_id == account.id, M.direction == "outbound",
                                                  M.sent_by.in_(("owner", "auto")), M.body == text,
@@ -149,18 +159,24 @@ def looks_automatic(db, account, chat, msg: dict) -> bool:
     return False
 
 
+UNKNOWN_NOTICE_DELAY = 12
+
+
 def _notify_unknown_sender(account_id: str, chat_id: str) -> None:
     """Новый номер написал, а бот молчит (режим «только знакомым») — владельцу одно сообщение на чат."""
     async def run():
         from backend.models.agent_config import AgentConfig
         from backend.models.agent_whatsapp import AgentWhatsAppAccount, AgentWhatsAppChat
         from backend.services.owner_notifications import _send
+        # Автоприветствие рекламы приходит с телефона через ~5 с после сообщения клиента и может показать,
+        # что это клиент из рекламы (тогда бот ответит) — ждём его, а не пишем владельцу ложное «не ответил».
+        await asyncio.sleep(UNKNOWN_NOTICE_DELAY)
         db = SessionLocal()
         try:
             acc = db.query(AgentWhatsAppAccount).filter(AgentWhatsAppAccount.id == account_id).first()
             chat = db.query(AgentWhatsAppChat).filter(AgentWhatsAppChat.id == chat_id).first()
             agent = db.query(AgentConfig).filter(AgentConfig.id == acc.agent_config_id).first() if acc else None
-            if not (acc and chat and agent):
+            if not (acc and chat and agent) or chat.agent_contact_id is not None:
                 return
             who = ("+" + chat.phone) if chat.phone else (chat.push_name or "новый номер")
             await _send(agent, db, f"💬 В WhatsApp написал новый человек ({who}{', ' + chat.push_name if chat.push_name and chat.phone else ''}). "
@@ -208,6 +224,111 @@ def _placeholder(msg: dict, processing: bool = True) -> str:
     label = KIND_LABELS.get(media.get("kind") or "other", KIND_LABELS["other"])
     tail = " (обрабатывается…)" if processing else ""
     return ((msg.get("text") or "") + f"\n{label}{tail}").strip()
+
+
+def _auto_body(msg: dict) -> str:
+    """Тело автоответа для треда: строка рекламы (если есть) + текст приветствия."""
+    return _placeholder(msg, processing=False)
+
+
+def _store_auto(db, account, chat, body: str, wa_message_id, ts) -> None:
+    """Автоответ WhatsApp Business / рекламы в тред (sent_by='auto', бот не на паузе). Время строки — время
+    самого приветствия, если оно раньше (приветствие рекламы обрабатывается позже сообщения клиента, а в треде
+    должно стоять до него). Тот же текст приветствия в этом чате за 30 мин — не дублируем."""
+    from backend.models.agent_whatsapp import AgentWhatsAppMessage as M
+    now = datetime.utcnow()
+    tail = (body or "").split("\n")[-1].strip()
+    if tail:
+        recent = (db.query(M.body).filter(M.chat_id == chat.id, M.direction == "outbound", M.sent_by == "auto",
+                                          M.created_at >= now - timedelta(minutes=30)).all())
+        if any((b or "").strip().endswith(tail) for (b,) in recent):
+            return
+    row = wa.store_message(db, account, "outbound", body, chat=chat, agent_contact_id=chat.agent_contact_id,
+                           wa_message_id=wa_message_id, sent_at=ts)
+    row.sent_by = "auto"
+    if ts is not None and now - timedelta(minutes=15) <= ts < now:
+        row.created_at = ts
+
+
+def _chat_ad_line(db, chat) -> str:
+    """Строка «[Клиент пришёл из рекламы …]» с автоприветствия рекламы этого чата (или пусто)."""
+    from backend.models.agent_whatsapp import AgentWhatsAppMessage as M
+    row = (db.query(M.body).filter(M.chat_id == chat.id, M.direction == "outbound", M.sent_by == "auto",
+                                   M.body.like(AD_MARK + "%"))
+           .order_by(M.created_at.asc()).first())
+    return (row[0] or "").split("\n")[0].strip() if row else ""
+
+
+def _adopt_ad_lead(db, chat, ad: dict) -> list:
+    """
+    Чат оказался чатом из рекламы (карточка объявления на автоприветствии): входящие клиента, сохранённые
+    без карточки (режим «только знакомым» — приветствие обработано позже сообщения), привязываются к
+    клиенту, первое получает строку рекламы. Возвращает id привязанных строк.
+    """
+    from backend.models.agent_whatsapp import AgentWhatsAppMessage as M
+    inbound = (db.query(M).filter(M.chat_id == chat.id, M.direction == "inbound")
+               .order_by(M.created_at.asc()).all())
+    adopted = []
+    for m in inbound:
+        if m.agent_contact_id is None:
+            m.agent_contact_id = chat.agent_contact_id
+            adopted.append(str(m.id))
+    if inbound and not any((m.body or "").startswith(AD_MARK) for m in inbound):
+        line = wa.ad_referral_text(ad)
+        inbound[0].body = f"{line}\n{inbound[0].body or ''}".strip()
+    return adopted
+
+
+def _undo_greeting_pause(db, chat, contact_id, ts: datetime) -> bool:
+    """
+    Первое сообщение клиента из рекламы, а бот уже на паузе «владелец ответил»: единственное «наше»
+    сообщение чата пришло с телефона незадолго до него — это автоприветствие рекламы без карточки
+    объявления, а не ответ владельца. Строка → 'auto', пауза снимается. True — сняли.
+    """
+    from backend.models.agent_contact import AgentContact
+    from backend.models.agent_whatsapp import AgentWhatsAppMessage as M
+    outs = db.query(M).filter(M.chat_id == chat.id, M.direction == "outbound").limit(2).all()
+    if len(outs) != 1 or outs[0].sent_by != "owner":
+        return False
+    ots = outs[0].sent_at or outs[0].created_at
+    if ots is None or not (ts - timedelta(seconds=GREETING_BEFORE_SECONDS) <= ots
+                           <= ts + timedelta(seconds=AUTO_REPLY_SECONDS)):
+        return False
+    outs[0].sent_by = "auto"
+    contact = db.query(AgentContact).filter(AgentContact.id == contact_id).first()
+    if contact is not None and contact.ai_pause_reason == "owner_message" and agent_pause.is_paused(contact):
+        agent_pause.clear_pause(contact)
+        logger.info(f"[WA-IN] chat {chat.id}: the 'owner reply' was the ad greeting — bot pause lifted")
+        return True
+    return False
+
+
+def _schedule_dispatch(account_id: str, chat_id: str, contact_id: str, delay: float) -> None:
+    async def run():
+        from backend.services.agent_orchestrator import LEASE_WAIT_SECONDS
+        await asyncio.sleep(delay)
+        try:
+            await dispatch_chat(account_id, chat_id, contact_id, wait_seconds=LEASE_WAIT_SECONDS)
+        except Exception as e:
+            logger.error(f"[WA-IN] dispatch of ad lead chat {chat_id} failed: {e}", exc_info=True)
+    task = asyncio.get_running_loop().create_task(run())
+    _TASKS.add(task)
+    task.add_done_callback(_TASKS.discard)
+
+
+def _latest_inbound_ts(db, chat):
+    from backend.models.agent_whatsapp import AgentWhatsAppMessage as M
+    row = (db.query(M.sent_at, M.created_at).filter(M.chat_id == chat.id, M.direction == "inbound")
+           .order_by(M.created_at.desc()).first())
+    return (row[0] or row[1]) if row else None
+
+
+def _reply_allowed(account, ts: datetime) -> bool:
+    """Отвечать ли на сообщение с таким временем: номер подключён, автоответ включён, не история."""
+    now = datetime.utcnow()
+    baseline = account.connected_at or account.created_at
+    stale = ts < now - STALE_AFTER or (baseline is not None and ts < baseline - timedelta(minutes=2))
+    return bool(account.auto_reply_enabled and account.is_connected() and not stale)
 
 
 async def _on_message(account_id: str, item: dict) -> None:
@@ -258,15 +379,26 @@ async def _on_message(account_id: str, item: dict) -> None:
             if _claim_agent_echo(db, chat, msg["id"]):
                 db.commit()
                 return
-            if looks_automatic(db, account, chat, msg):
-                # автоответ WhatsApp Business / рекламы: в историю, но бот НЕ встаёт на паузу
-                wa.store_message(
-                    db, account, "outbound", _placeholder(msg, processing=False),
-                    chat=chat, agent_contact_id=chat.agent_contact_id,
-                    wa_message_id=msg["id"], sent_at=msg["ts"],
-                ).sent_by = "auto"
+            ad = msg.get("ad")
+            if ad or looks_automatic(db, account, chat, msg):
+                # Автоответ WhatsApp Business / рекламы: в историю, но бот НЕ встаёт на паузу.
+                # С карточкой объявления (02.12.2026, «Реклама в Instagram» над «Здравствуйте! Чем мы можем
+                # вам помочь?») — это всегда автоприветствие рекламы Click-to-WhatsApp: руками карточку не
+                # прикрепить. Раньше такое приветствие считалось ответом владельца: бот вставал на паузу
+                # 30 мин или (режим «только знакомым») сообщение клиента без карточки оставалось без ответа.
+                adopted = []
+                if ad:
+                    if chat.agent_contact_id is None:
+                        chat.agent_contact_id = _new_contact(db, account, chat).id
+                    adopted = _adopt_ad_lead(db, chat, ad)
+                _store_auto(db, account, chat, _auto_body(msg), msg["id"], msg["ts"])
                 db.commit()
-                logger.info(f"[WA-IN] auto-reply of the business app in chat {chat.id} — bot not paused")
+                logger.info(f"[WA-IN] auto-reply of the business app in chat {chat.id}"
+                            f"{' (ad greeting)' if ad else ''} — bot not paused")
+                if adopted and _reply_allowed(account, _latest_inbound_ts(db, chat) or msg["ts"]):
+                    logger.info(f"[WA-IN] chat {chat.id}: client from an ad — {len(adopted)} message(s) to the bot")
+                    _schedule_dispatch(str(account.id), str(chat.id), str(chat.agent_contact_id),
+                                       agent_pause.reply_delay_seconds(account))
                 return
             if chat.agent_contact_id is None and (account.reply_scope or "contacts") == "all":
                 # Владелец сам начал чат: клиент заведён сразу, чтобы его ответ
@@ -284,11 +416,26 @@ async def _on_message(account_id: str, item: dict) -> None:
             return
 
         contact_id = chat.agent_contact_id
+        ad = msg.get("ad")
+        from backend.models.agent_whatsapp import AgentWhatsAppMessage as _M
+        first_inbound = new_chat or db.query(_M.id).filter(_M.chat_id == chat.id,
+                                                           _M.direction == "inbound").first() is None
+        ad_line = _chat_ad_line(db, chat) if (ad is None and first_inbound and not new_chat) else ""
         # Клиент из рекламы Click-to-WhatsApp — всегда клиент: отвечаем и в режиме «только знакомым»
-        # (раньше такие лиды молча оставались без ответа).
-        if contact_id is None and ((account.reply_scope or "contacts") == "all" or msg.get("ad")):
+        # (раньше такие лиды молча оставались без ответа). Реклама видна по карточке в его сообщении или по
+        # уже пришедшему автоприветствию рекламы в этом чате.
+        if contact_id is None and ((account.reply_scope or "contacts") == "all" or ad or ad_line):
             contact_id = _new_contact(db, account, chat).id
             chat.agent_contact_id = contact_id
+        if ad is not None and first_inbound and contact_id:
+            _undo_greeting_pause(db, chat, contact_id, msg["ts"])
+        if ad is not None and ad.get("greeting") and first_inbound:
+            # клиент увидел автоприветствие рекламы — в тред перед его сообщением (бот не здоровается дважды)
+            _store_auto(db, account, chat, ad["greeting"], None, msg["ts"] - timedelta(seconds=1))
+        if ad is not None and not first_inbound:
+            msg = dict(msg, text=msg.get("raw_text") or msg["text"])   # строка рекламы — только у первого
+        elif ad_line:
+            msg = dict(msg, text=f"{ad_line}\n{msg['text']}".strip())
 
         row = wa.store_message(
             db, account, "inbound", _placeholder(msg),
@@ -573,7 +720,7 @@ def _lost_runs(now: datetime) -> list:
     """Чаты, где разбор последнего сообщения клиента начался и не закончился (строка разбора «calling»
     дольше LOST_RUN_AFTER или её нет вовсе) и ответа после сообщения нет. Повтор — один раз на сообщение:
     last_dispatched_at откатывается к последнему ответу, сам разбор — dispatch_chat."""
-    from sqlalchemy import func
+    from sqlalchemy import func, or_
     from backend.models.agent_call import AgentCall
     from backend.models.agent_contact import AgentContact
     from backend.models.agent_whatsapp import AgentWhatsAppAccount, AgentWhatsAppChat, AgentWhatsAppMessage as M
@@ -597,7 +744,8 @@ def _lost_runs(now: datetime) -> list:
             if key in _RETRIED or not account.is_connected():
                 continue
             answered = db.query(M.id).filter(M.chat_id == chat.id, M.direction == "outbound",
-                                             M.created_at > last_at).first()
+                                             M.created_at > last_at,
+                                             or_(M.sent_by.is_(None), M.sent_by != "auto")).first()
             if answered is not None:
                 continue
             contact = db.query(AgentContact).filter(AgentContact.id == chat.agent_contact_id).first()
