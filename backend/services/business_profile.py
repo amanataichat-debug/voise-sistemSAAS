@@ -287,6 +287,12 @@ def setup(db: Session, user, niche: str, niche_other: Optional[str] = None,
     user.business_profile = prof
     if not getattr(user, "onboarded_at", None):
         user.onboarded_at = datetime.now(timezone.utc)
+    trial_extended = False
+    try:
+        from backend.services.plan_catalog import extend_beauty_trial
+        trial_extended = extend_beauty_trial(user)   # салон пробует 7 дней, а не 3
+    except Exception as e:
+        logger.warning(f"[BUSINESS] beauty trial for user {user.id}: {e}")
 
     done: List[str] = []
     try:
@@ -311,6 +317,8 @@ def setup(db: Session, user, niche: str, niche_other: Optional[str] = None,
     summary.append(f"Каталог: «{p['catalog']['title']}» с полями под вашу сферу")
     if not done:
         done.append("Бот настроится под вашу сферу сразу после создания")
+    if trial_extended:
+        summary.append("Пробный период для салона: 7 дней")
     return {"summary": summary + done, "business": resolve(user)}
 
 
