@@ -112,6 +112,14 @@ class AgentConfig(Base):
     voice_goal = Column(Text, nullable=True)
     # Клиент молчит в переписке N минут → агент звонит (services/silence_call.py); 0/NULL — выключено
     silence_call_minutes = Column(Integer, nullable=True)
+    # Кому агент звонит сам (services/call_policy.py, 03.12.2026, салон Тай Сабай): NULL/"agent" — по своему
+    # решению и инструкции; "silence_only" — только ОДИН звонок, когда клиент замолчал в переписке, остальное —
+    # переписка и входящие звонки. Колонку добавляет app.ensure_branding_columns().
+    call_initiative = Column(String(20), nullable=True)
+    # Интим-намёки в переписке (services/intimate_guard.py): NULL — по нише (массаж и СПА — вкл.), True/False —
+    # как выбрал владелец; forbidden_words — его слова через запятую или с новой строки.
+    intimate_guard = Column(Boolean, nullable=True)
+    forbidden_words = Column(Text, nullable=True)
 
     # Первая фраза голосового агента при ВХОДЯЩЕМ звонке.
     # Поддерживает переменную {name} — сервер подставит имя из карточки

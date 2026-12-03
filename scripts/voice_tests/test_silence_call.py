@@ -195,7 +195,7 @@ client.phone = "+996700123456"       # О!
 db.commit()
 from backend.services import agent_tools  # noqa: E402
 orig = agent_tools.agent_can_call_contact
-agent_tools.agent_can_call_contact = lambda db_, user_, contact_: (True, "")
+agent_tools.agent_can_call_contact = lambda db_, user_, contact_, **kw: (True, "")
 from backend.models import sip_gateway as sg  # noqa: E402
 outcome = asyncio.run(silence_call.handle(db, agent, u, client, dict(info, anchor="a2")))
 task = db.query(Task).filter(Task.agent_contact_id == client.id, Task.status == TaskStatus.SCHEDULED).first()

@@ -254,6 +254,13 @@ async def _process_one(db: Session, item, now: datetime, users: Dict[str, Any], 
     if _spam_blocked(contact):
         _set(db, item, "skipped", error="Бот с клиентом выключен навсегда")
         return False
+    from backend.services import call_policy
+    if call_policy.asked_no_messages(contact):
+        _set(db, item, "skipped", error="Клиент просил ему не писать")
+        return False
+    if call_policy.wrong_number(contact):
+        _set(db, item, "skipped", error="Номер в карточке чужой — исправьте номер клиента")
+        return False
     marketing = item.kind == "marketing"
     if marketing and (contact.marketing_opt_out_at is not None or contact.status == "do_not_call"):
         _set(db, item, "skipped", error="Клиент отказался от рассылок")

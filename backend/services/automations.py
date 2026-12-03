@@ -368,6 +368,40 @@ def _first_name(name: Optional[str]) -> str:
         return parts[0] if parts else ""
 
 
+def phone_mismatch(b, contact) -> bool:
+    """В записи один номер, а в карточке, куда уйдёт сообщение, — другой (03.12.2026: «Спасибо, Алина!
+    Оцените визит» ушло человеку, который у салона не был: «Здравствуйте, я не Алина»). Такой записи
+    автоматических сообщений не шлём — номер нужно поправить."""
+    raw = str(getattr(b, "client_phone", None) or "")
+    if not raw or ":" in raw or contact is None:
+        return False
+    from backend.services.agent_contact_phones import contact_phone_digits, has_phone
+    if not contact_phone_digits(contact):
+        return False          # у карточки нет телефона (Instagram, чат сайта) — пишем туда, где клиент писал
+    return not has_phone(contact, raw)
+
+
+def recipient_name(db: Session, b, contact=None) -> str:
+    """Имя в сообщении — того, КОМУ оно уйдёт. Компания на одно время (2–3 гостя на одну карточку): сообщение
+    одно, на номер того, кто записывал, — по имени карточки, а не гостя («Спасибо, Алина» уходило подруге)."""
+    if contact is None and getattr(b, "contact_id", None):
+        from backend.models.agent_contact import AgentContact
+        contact = db.query(AgentContact).filter(AgentContact.id == b.contact_id).first()
+    own = _first_name(contact.name) if contact is not None else ""
+    if contact is not None and b.contact_id:
+        try:
+            group = db.execute(text(
+                "SELECT count(*) FROM bookings WHERE contact_id = :c AND user_id = :u AND start_at = :s "
+                "AND status <> 'cancelled' AND id <> :id"),
+                {"c": str(b.contact_id), "u": str(b.user_id), "s": b.start_at, "id": str(b.id)}).scalar() or 0
+        except Exception:
+            db.rollback()
+            group = 0
+        if group:
+            return own
+    return _first_name(b.client_name) or own
+
+
 def _salon_values(db: Session, user) -> Dict[str, Any]:
     from backend.core.config import settings
     page = bs.get_page(db, user, create=False)
@@ -390,7 +424,7 @@ def values_for_booking(db: Session, user, b, now: datetime, lang: str, salon: Di
         titles = [t for (t,) in parts if t]
         if len(titles) > 1:
             services = ", ".join(titles[:-1]) + (" жана " if lang == "ky" else " и ") + titles[-1]
-    out = {**salon, "имя": _first_name(b.client_name), "когда": when_words(b.start_at, now, lang),
+    out = {**salon, "имя": recipient_name(db, b), "когда": when_words(b.start_at, now, lang),
            "дата": f"{st.day:02d}.{st.month:02d}", "время": st.strftime("%H:%M"), "услуга": services,
            "мастер": masters.get(str(b.resource_id), "") if b.resource_id else "", "оценить": "",
            "мои_записи": ""}
@@ -519,6 +553,14 @@ def booking_message_now(db: Session, item, now: datetime):
     from backend.models.agent_contact import AgentContact
     from backend.models.booking import Booking, BookingResource
     from backend.models.user import User
+    if item.booking_id and item.contact_id:
+        try:
+            b0 = db.query(Booking).filter(Booking.id == item.booking_id).first()
+            c0 = db.query(AgentContact).filter(AgentContact.id == item.contact_id).first()
+            if b0 is not None and c0 is not None and phone_mismatch(b0, c0):
+                return "skip", "Номер в записи не совпадает с номером в карточке клиента — исправьте номер"
+        except Exception:
+            db.rollback()
     if item.rule not in BOOKING_TIMED_RULES or not item.booking_id:
         return None, None
     b = db.query(Booking).filter(Booking.id == item.booking_id).first()
@@ -571,6 +613,10 @@ def _plan_one_booking(db, now, booking_id, rule, users, salons, masters, lims, s
         salons[uid] = _salon_values(db, user)
     contact = db.query(AgentContact).filter(AgentContact.id == b.contact_id).first()
     if contact is None:
+        return 0
+    if phone_mismatch(b, contact):
+        logger.warning(f"[AUTOMATIONS] booking {b.id}: номер записи {b.client_phone} не совпадает с карточкой "
+                       f"{contact.id} — «{rule}» не отправляем")
         return 0
     if not _group_leader(db, b, rule):
         return 0          # компания на одно время / визит — сообщение уходит одно, от первой записи

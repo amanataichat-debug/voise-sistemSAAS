@@ -28,6 +28,7 @@
   var BLOCK_KINDS = [['break', 'Перерыв'], ['block', 'Не записывать'], ['training', 'Обучение'], ['vacation', 'Отпуск'], ['sick', 'Больничный']];
   var SNAP = 5;   // шаг перетаскивания и растяжки, минуты
   function visited(s) { return s === 'arrived' || s === 'completed'; }
+  function digitsTail(v) { var d = String(v || '').replace(/\D/g, ''); return d.length >= 9 ? d.slice(-9) : ''; }
   function movable(b) { return b.status === 'booked' || b.status === 'confirmed' || b.status === 'arrived'; }
   // Касса (шаг 3.1): салон принимает оплату через кассу — у визита «оплачено / частично / не оплачено»
   function payState(b) {
@@ -1024,6 +1025,13 @@
     loadSlots();
     if (!move) {
       var tmr;
+      // Выбрали клиента из подсказки, а потом вписали другой номер — это другой человек: запись не на старую
+      // карточку (03.12.2026: «оцените визит» ушло на номер старой карточки чужому человеку)
+      var pickedPhone = digitsTail($('#nb-phone') ? $('#nb-phone').value : '');
+      if ($('#nb-phone')) $('#nb-phone').addEventListener('input', function () {
+        var now = digitsTail($('#nb-phone').value);
+        if (contactId && pickedPhone && now && now !== pickedPhone) contactId = null;
+      });
       $('#nb-name').addEventListener('input', function () {
         contactId = null;
         clearTimeout(tmr);
@@ -1040,6 +1048,7 @@
                 contactId = btn.getAttribute('data-cid');
                 $('#nb-name').value = btn.getAttribute('data-n');
                 var p = btn.getAttribute('data-p'); if (p && !/^(web|tg|ig|wa):/.test(p)) $('#nb-phone').value = p;
+                pickedPhone = digitsTail($('#nb-phone').value);
                 $('#nb-sugg').innerHTML = '';
               });
             });

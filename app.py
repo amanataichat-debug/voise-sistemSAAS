@@ -2655,6 +2655,11 @@ def ensure_branding_columns():
         "ADD COLUMN IF NOT EXISTS voice_goal TEXT",
         # Клиент замолчал в переписке N минут → звонок (services/silence_call.py, 30.11.2026); 0/NULL — выкл.
         "ADD COLUMN IF NOT EXISTS silence_call_minutes INTEGER",
+        # Агент звонит сам только один раз — клиент замолчал в переписке (services/call_policy.py, 03.12.2026)
+        "ADD COLUMN IF NOT EXISTS call_initiative VARCHAR(20)",
+        # Интим-намёки: отказ и закрытый чат кодом (services/intimate_guard.py, 03.12.2026)
+        "ADD COLUMN IF NOT EXISTS intimate_guard BOOLEAN",
+        "ADD COLUMN IF NOT EXISTS forbidden_words TEXT",
     ]
     try:
         inspector = inspect(engine)

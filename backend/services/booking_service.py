@@ -828,6 +828,17 @@ def _first_agent(db: Session, user_id):
 _CONTACT_SOURCE = {"online": "booking", "call": "call", "owner": "manual", "staff": "manual"}
 
 
+def _picked_other_person(contact, phone: Optional[str], source: Optional[str]) -> bool:
+    """Журнал записи: администратор выбрал клиента из подсказки, а потом вписал другой номер (03.12.2026 —
+    напоминание и «оцените визит» с именем из записи ушли на номер старой карточки, чужому человеку). Номер,
+    который ввёл человек, главнее: запись — на карточку с этим номером (или новую). Бот и звонок передают
+    карточку своего клиента — у них id главнее."""
+    if not phone or source not in ("owner", "staff"):
+        return False
+    from backend.services.agent_contact_phones import contact_phone_digits, has_phone
+    return bool(contact_phone_digits(contact)) and not has_phone(contact, phone)
+
+
 def resolve_contact(db: Session, user_id, contact_id=None, name: Optional[str] = None, phone: Optional[str] = None,
                     create: bool = True, source: Optional[str] = None):
     """Карточка CRM для записи: по id, по телефону, иначе новая (если есть агент)."""
@@ -836,7 +847,7 @@ def resolve_contact(db: Session, user_id, contact_id=None, name: Optional[str] =
         try:
             cid = uuid.UUID(str(contact_id))
             c = db.query(AgentContact).filter(AgentContact.id == cid, AgentContact.user_id == user_id).first()
-            if c:
+            if c and not _picked_other_person(c, phone, source):
                 return c
         except ValueError:
             pass

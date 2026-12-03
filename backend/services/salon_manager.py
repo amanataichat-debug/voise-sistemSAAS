@@ -182,7 +182,7 @@ def can_dial(db: Session, user, agent, contact) -> bool:
     а у владельца — номер с исходящими или маршрут WhatsApp. Раньше действие помечалось «Поставил звонок»,
     а планировщик потом проваливал задачу «нет исходящего номера» — владелец этого не видел."""
     from backend.services.agent_tools import agent_can_call_contact, assistant_task_kwargs
-    ok, _ = agent_can_call_contact(db, user, contact)
+    ok, _ = agent_can_call_contact(db, user, contact)   # учитывает «звонит только когда клиент замолчал»
     if not ok or not any(assistant_task_kwargs(agent).values()):
         return False
     try:
@@ -200,6 +200,9 @@ def channel_for(db: Session, user, agent, contact) -> Optional[str]:
     """'message' — клиент есть в мессенджере или ему можно написать в WhatsApp по номеру,
     'call' — звонок реально уйдёт, None — некуда."""
     from backend.services.agent_tools import _detect_recent_channel
+    from backend.services import call_policy
+    if call_policy.asked_no_messages(contact):
+        return None              # клиент просил не писать ему (03.12.2026)
     try:
         if _detect_recent_channel(db, str(agent.id), str(contact.id)):
             return "message"

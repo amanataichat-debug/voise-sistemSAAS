@@ -143,12 +143,20 @@ async def ensure_retry_after_no_answer(db, agent_config, agent_contact, user, tr
         closed = {s["key"] for s in get_agent_stages(agent_config) if s.get("kind") in ("won", "lost")} | set(_TERMINAL_KEYS)
         if agent_contact.status in closed:
             return None
+        from backend.services import call_policy, silence_call
+        if call_policy.silence_only(agent_config) or call_policy.asked_no_calls(agent_contact):
+            # «Агент звонит только один раз» (03.12.2026): ни второго канала, ни повтора. Не взяли звонок
+            # «клиент замолчал» — владельцу, как раньше.
+            _, last_task = _last_outbound(db, agent_contact.id)
+            if silence_call.is_silence_task(last_task) and not call_policy.asked_no_calls(agent_contact):
+                await silence_call.after_missed(db, agent_config, agent_contact, last_task)
+                return {"ok": False, "reason": "silence_owner_notified"}
+            return {"ok": False, "reason": "calls_off"}
         if _has_scheduled_call(db, agent_contact.id):
             return None  # модель уже поставила звонок (или клиент назвал время)
         switched = _switch_channel(db, agent_config, agent_contact, user)
         if switched is not None:
             return switched  # недозвон по первому каналу — сразу второй (WhatsApp ↔ О!)
-        from backend.services import silence_call
         _, last_task = _last_outbound(db, agent_contact.id)
         if silence_call.is_silence_task(last_task):
             # «клиент замолчал в переписке»: не взял ни по одному каналу — владельцу, без автоповторов

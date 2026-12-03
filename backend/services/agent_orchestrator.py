@@ -1378,7 +1378,13 @@ class PostCallOrchestrator:
             "   Технологию, на которой ты работаешь, не раскрывай НИКОМУ: ни модель, ни API, ни базу, ни\n"
             "   устройство — «это наша разработка». Если человек интересуется услугой для своего дела и\n"
             "   просто попутно спросил про технику — НЕ блокируй: не раскрывай и веди разговор дальше.\n"
-            "   Сомневаешься — не блокируй."
+            "   Сомневаешься — не блокируй.\n"
+            "   ИНТИМ. Бизнес не оказывает интимных услуг, а человек намекает на них (с продолжением,\n"
+            "   возбуждение, без белья ради удовольствия, «девочки», фото девушек, интим) — даже намёком и с\n"
+            "   первого раза: block_spam_contact(reason=\"intimate\") и больше ничего ему не пиши. Не записывай\n"
+            "   такого человека и не подтверждай ему запись, даже если он потом пишет «ок» или «да».\n"
+            "   ПРОСЬБА НЕ ПИСАТЬ. Клиент пишет «не пишите мне», «не звоните», «не беспокойте» — одно короткое\n"
+            "   «хорошо, больше не побеспокоим», без извинений на три строки и без новых предложений."
         )
 
         call_spam_rule = (
@@ -1707,6 +1713,8 @@ class PostCallOrchestrator:
                 situation_text += salon_manager.review_hint(db, agent_call.user_id, agent_contact.id)
                 from backend.services import waitlist_service
                 situation_text += waitlist_service.offer_hint(db, agent_call.user_id, agent_contact.id)
+                from backend.services import call_policy as _call_policy
+                situation_text += _call_policy.situation_hint(agent_contact)
             except Exception as e:
                 logger.warning(f"[POSTCALL] chat situation failed: {e}")
                 try:
@@ -3757,6 +3765,12 @@ async def handle_inbound_telegram(account_id: str, agent_contact_id: str, messag
             logger.info(f"[AGENT-TG-USER] contact {contact.id}: {agent_pause.describe(contact)}, skip reply (memory updated)")
             return
 
+        # Интим-намёки, «вы ошиблись номером», «не пишите / не звоните» — код до разбора
+        # (services/inbound_guard.py, 03.12.2026)
+        from backend.services import inbound_guard
+        if await inbound_guard.check(db, agent, user, contact, "telegram", message_body):
+            return
+
         inbound_call = AgentCall(
             agent_contact_id=contact.id,
             agent_config_id=agent.id,
@@ -3854,6 +3868,12 @@ async def handle_inbound_instagram(agent_config_id: str, agent_contact_id: str, 
             logger.info(f"[AGENT-IG] contact {contact.id}: {agent_pause.describe(contact)}, skip reply (memory updated)")
             return
 
+        # Интим-намёки, «вы ошиблись номером», «не пишите / не звоните» — код до разбора
+        # (services/inbound_guard.py, 03.12.2026)
+        from backend.services import inbound_guard
+        if await inbound_guard.check(db, agent, user, contact, "instagram", message_body):
+            return
+
         inbound_call = AgentCall(
             agent_contact_id=contact.id,
             agent_config_id=agent.id,
@@ -3948,6 +3968,12 @@ async def handle_inbound_whatsapp(account_id: str, agent_contact_id: str, messag
             logger.info(f"[AGENT-WA] contact {contact.id}: {agent_pause.describe(contact)}, skip reply (memory updated)")
             return
 
+        # Интим-намёки, «вы ошиблись номером», «не пишите / не звоните» — код до разбора
+        # (services/inbound_guard.py, 03.12.2026)
+        from backend.services import inbound_guard
+        if await inbound_guard.check(db, agent, user, contact, "whatsapp", message_body):
+            return
+
         inbound_call = AgentCall(
             agent_contact_id=contact.id,
             agent_config_id=agent.id,
@@ -4029,6 +4055,12 @@ async def handle_inbound_webchat(session_id: str, agent_contact_id: str, message
         if agent_pause.is_paused(contact):
             record_during_pause(contact, "webchat", message_body, db)
             logger.info(f"[AGENT-WEB] contact {contact.id}: {agent_pause.describe(contact)}, skip reply (memory updated)")
+            return
+
+        # Интим-намёки, «вы ошиблись номером», «не пишите / не звоните» — код до разбора
+        # (services/inbound_guard.py, 03.12.2026)
+        from backend.services import inbound_guard
+        if await inbound_guard.check(db, agent, user, contact, "webchat", message_body):
             return
 
         inbound_call = AgentCall(

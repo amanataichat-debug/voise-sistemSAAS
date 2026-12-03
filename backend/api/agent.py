@@ -52,6 +52,8 @@ from backend.models.agent_contact import AgentContact
 from backend.models.agent_call import AgentCall
 from backend.models.agent_connector import AgentConnector, CONNECTOR_TOOLKITS
 from backend.services import agent_knowledge_vectors as kb_vectors
+from backend.services import call_policy as _call_policy
+from backend.services import intimate_guard as _intimate_guard
 from backend.models.agent_whatsapp import AgentWhatsAppMessage
 from backend.models.agent_telegram_account import AgentTelegramMessage
 from backend.models.agent_instagram import AgentInstagramMessage
@@ -319,6 +321,11 @@ class AgentUpdateRequest(BaseModel):
     voice_goal: Optional[str] = Field(None, max_length=600)
     # Клиент молчит в переписке N минут → агент звонит (0 — выключено)
     silence_call_minutes: Optional[int] = Field(None, ge=0, le=1440)
+    # Кому агент звонит сам: "agent" — по своему решению; "silence_only" — один раз, когда клиент замолчал
+    call_initiative: Optional[str] = Field(None, max_length=20)
+    # Интим-намёки: отказ и закрытый чат кодом (None в запросе — не менять; в базе NULL — по нише)
+    intimate_guard: Optional[bool] = None
+    forbidden_words: Optional[str] = Field(None, max_length=3000)
     inbound_first_phrase: Optional[str] = Field(None, max_length=500)
     working_hours_start: Optional[int] = Field(None, ge=0, le=23)
     working_hours_end: Optional[int] = Field(None, ge=1, le=24)
@@ -957,6 +964,10 @@ def _agent_to_dict(agent: AgentConfig) -> dict:
         "voice_goal": getattr(agent, "voice_goal", None),
         "voice_goal_default": _voice_goal_default(agent),
         "silence_call_minutes": getattr(agent, "silence_call_minutes", None) or 0,
+        "call_initiative": _call_policy.mode_of(agent),
+        "intimate_guard": _intimate_guard.enabled(agent),
+        "intimate_guard_auto": getattr(agent, "intimate_guard", None) is None,
+        "forbidden_words": getattr(agent, "forbidden_words", None) or "",
         "inbound_first_phrase": agent.inbound_first_phrase,
         "working_hours_start": agent.working_hours_start,
         "working_hours_end": agent.working_hours_end,
@@ -1292,6 +1303,16 @@ async def update_agent(
         if field in update_data and update_data[field] is not None:
             setattr(agent, field, update_data[field])
             docs_changed = True
+
+    if 'call_initiative' in update_data:
+        val = (update_data.pop('call_initiative') or 'agent').strip()
+        if val not in _call_policy.MODES:
+            raise HTTPException(status_code=400, detail="Звонки агента: «agent» или «silence_only»")
+        agent.call_initiative = None if val == 'agent' else val
+    if 'intimate_guard' in update_data:
+        agent.intimate_guard = update_data.pop('intimate_guard')
+    if 'forbidden_words' in update_data:
+        agent.forbidden_words = _intimate_guard.clean_words(update_data.pop('forbidden_words')) or None
 
     for field in ['name', 'additional_instructions', 'voice_additional_instructions',
                   'inbound_first_phrase', 'voice_goal', 'silence_call_minutes',

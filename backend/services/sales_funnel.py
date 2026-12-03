@@ -272,8 +272,8 @@ def next_action(db: Session, contact, now: Optional[datetime] = None) -> Optiona
     nur = mem.get("nurture")
     if not isinstance(nur, dict):
         return None
-    from backend.services import agent_pause
-    if agent_pause.is_paused(contact):
+    from backend.services import agent_pause, call_policy
+    if agent_pause.is_paused(contact) or call_policy.asked_no_messages(contact):
         return None
     if _has_future_task(db, contact.id):
         return None  # у агента свой план (звонок, сообщение) — не мешаем
@@ -307,9 +307,9 @@ def reengage_action(db: Session, contact, now: Optional[datetime] = None) -> Opt
     mem = contact.memory if isinstance(contact.memory, dict) else {}
     if isinstance(mem.get("nurture"), dict):
         return None  # идёт дожим после КП — у него свои касания
-    from backend.services import agent_pause
-    if agent_pause.is_paused(contact):
-        return None
+    from backend.services import agent_pause, call_policy
+    if agent_pause.is_paused(contact) or call_policy.asked_no_messages(contact):
+        return None   # пауза / клиент просил не писать ему (03.12.2026)
     last = _latest_message(db, contact.id)
     if last is None or last["direction"] != "outbound":
         return None  # переписки нет или клиент написал последним — его разбирает обычный поток

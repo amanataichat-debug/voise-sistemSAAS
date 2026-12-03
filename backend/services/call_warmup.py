@@ -38,9 +38,14 @@ logger = logging.getLogger(__name__)
 WARMUP_WINDOW_MIN = 25
 WARMUP_WINDOW_MAX = 35
 
+# 03.12.2026 (салон Тай Сабай): «Через полчаса созвонимся, как договаривались» уходило перед ЛЮБЫМ звонком —
+# и перед тем, что агент поставил сам или поставила система («клиент замолчал», повтор после недозвона).
+# Клиентка: «Ни о чём мы не договаривались… очень некрасиво». Теперь прогрев — только перед звонком,
+# который не ставила система (call_policy.warmup_allowed), и без «как договаривались» —
+# код не знает, договаривались ли.
 WARMUP_TEMPLATE = (
-    "{greeting}! Через полчаса созвонимся, как договаривались. Вам удобно? "
-    "Если нет, напишите, когда лучше, перенесу."
+    "{greeting}! Через полчаса позвоним вам. "
+    "Если будет неудобно, напишите, когда лучше."
 )
 
 
@@ -184,6 +189,9 @@ async def scan_and_send(db: Session) -> int:
             ).first() if contact.agent_config_id else None
             if agent_config is None:
                 continue
+            from backend.services import call_policy
+            if not call_policy.warmup_allowed(task, agent_config, contact):
+                continue   # звонок поставила система / агент звонит только по молчанию / клиент просил не писать
 
             channel = agent_tools._detect_recent_channel(
                 db, str(agent_config.id), str(contact.id)

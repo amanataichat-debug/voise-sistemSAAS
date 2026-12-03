@@ -104,6 +104,20 @@ def _state(contact) -> dict:
     return st if isinstance(st, dict) else {}
 
 
+def _called_recently(contact, now: datetime) -> bool:
+    """Звонок «клиент замолчал» этому клиенту уже был за последние call_policy.SILENCE_REPEAT_DAYS
+    (владелец 03.12.2026: «один звонок, всего лишь один, после этого агент не звонит»)."""
+    from backend.services.call_policy import SILENCE_REPEAT_DAYS
+    st = _state(contact)
+    if st.get("outcome") != "call" or not st.get("at"):
+        return False
+    try:
+        at = datetime.fromisoformat(str(st["at"]))
+    except ValueError:
+        return False
+    return now - at < timedelta(days=SILENCE_REPEAT_DAYS)
+
+
 def _in_window(agent, now_utc: datetime) -> bool:
     from backend.core.timezone_utils import BISHKEK
     from backend.services.agent_tools import call_window
@@ -120,11 +134,15 @@ def due(db, agent, contact, now: Optional[datetime] = None) -> Optional[dict]:
     wait = minutes_of(agent)
     if not wait:
         return None
-    from backend.services import agent_pause, call_stop
+    from backend.services import agent_pause, call_policy, call_stop
     if agent_pause.is_paused(contact):
         return None
     if call_stop.stage_label_if_closed(contact, agent):
         return None
+    if call_policy.asked_no_calls(contact):
+        return None              # клиент просил не звонить / не писать (03.12.2026)
+    if _called_recently(contact, now):
+        return None              # один звонок «клиент замолчал» в неделю — дальше только переписка
     msgs = last_messages(db, contact.id)
     last, last_in = msgs["last"], msgs["last_in"]
     if last is None or last["direction"] != "outbound" or last_in is None:
@@ -208,12 +226,13 @@ async def handle(db, agent, user, contact, info: dict) -> str:
     """Позвонить молчащему клиенту или сразу сообщить владельцу. Возвращает итог: call | owner."""
     from backend.services.agent_tools import agent_can_call_contact, fn_create_agent_task
     channel = CHANNEL_NAMES.get(info["channel"], info["channel"])
-    can, why = agent_can_call_contact(db, user, contact)
+    can, why = agent_can_call_contact(db, user, contact, initiative=False)
     error = why if not can else None
     if can:
         notes = (f"{MARK} Клиент писал в {channel} и замолчал на {info['silent_min']} мин после нашего ответа: "
-                 f"«{_clip(info['text'], 300)}». Позвони, коротко напомни, о чём договаривались в переписке, "
-                 "ответь на вопросы и доведи до записи (запись — на этом же звонке).")
+                 f"«{_clip(info['text'], 300)}». Позвони один раз: коротко скажи, что видишь его вопрос в переписке, "
+                 "ответь на вопросы и предложи записать прямо на звонке. Отказался или хочет продолжить в переписке — "
+                 "хорошо, вежливо попрощайся, больше не звони и не обещай перезвонить.")
         res = await fn_create_agent_task(
             {"agent_contact_id": str(contact.id), "delay_minutes": 1, "channel_order": "whatsapp_first",
              "title": "Звонок: клиент замолчал в переписке", "notes": notes},

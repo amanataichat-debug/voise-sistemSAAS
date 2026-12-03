@@ -446,7 +446,17 @@
           <div class="form-group">
             <label class="form-label">Клиент замолчал в переписке</label>
             <select class="form-select" id="i-silence_call_minutes"><option value="0">Не звонить</option><option value="30">Через 30 минут</option><option value="60">Через 1 час</option><option value="120">Через 2 часа</option><option value="180">Через 3 часа</option></select>
-            <div class="form-hint">Клиент писал, агент ответил, а клиент молчит — агент сам звонит: сначала в WhatsApp, не взял — на номер О!. Ответил — записывает на звонке. Не взял — вам сообщение в Telegram и в приложение. Только в часы звонков, один раз на каждое молчание.</div>
+            <div class="form-hint">Клиент писал, агент ответил, а клиент молчит — агент сам звонит: сначала в WhatsApp, не взял — на номер О!. Ответил — записывает на звонке. Не взял — вам сообщение в Telegram и в приложение. Только в часы звонков, не чаще раза в неделю одному клиенту.</div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Кому агент звонит сам</label>
+            <select class="form-select" id="i-call_initiative"><option value="agent">По своему решению и вашей инструкции</option><option value="silence_only">Только один звонок — когда клиент замолчал</option></select>
+            <div class="form-hint">«Только один звонок»: агент не ставит звонков сам, не обещает перезвонить и не пишет «через полчаса созвонимся». Звонит один раз — клиент замолчал в переписке (настройка выше), без второй попытки. Входящие звонки и сообщения — как обычно. Ваша команда «позвони» в чате с агентом работает всегда.</div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" style="display:flex;gap:8px;align-items:flex-start;cursor:pointer"><input type="checkbox" id="i-intimate_guard" style="margin-top:3px"> <span>Интим-намёки: отказывать и закрывать чат</span></label>
+            <div class="form-hint">Слово из списка — агент один раз отвечает, что таких услуг нет, больше не отвечает и не звонит этому человеку, отменяет его будущие записи и сообщает вам. Встроенный список: интим, секс, эротика, возбуждение, «с продолжением», хэппи-энд, боди-массаж, тантра и другие, по-русски и по-кыргызски. Для «Массаж и СПА» включено по умолчанию.</div>
+            <textarea class="form-textarea" id="i-forbidden_words" rows="2" maxlength="3000" style="min-height:56px;margin-top:6px" placeholder="Свои запретные слова через запятую: девочки, без белья"></textarea>
           </div>
           <div class="form-group">
             <label class="form-label">Инструкции для голосового агента</label>

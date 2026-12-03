@@ -456,6 +456,17 @@ class TaskScheduler:
                     logger.info(f"[TASK-SCHEDULER] 🛑 Agent task {task.id} cancelled: contact "
                                 f"{agent_contact.id} in closed stage «{closed_label}»")
                     return
+            # «Агент звонит только один раз — клиент замолчал» и «клиент просил не звонить / не писать»
+            # (services/call_policy.py, 03.12.2026): задачу, поставленную агентом раньше, не исполняем.
+            from backend.services import call_policy
+            policy_block = call_policy.task_block_reason(task, agent_config, agent_contact)
+            if policy_block:
+                task.status = TaskStatus.CANCELLED
+                task.call_result = json.dumps({"error": policy_block}, ensure_ascii=False)
+                db.commit()
+                logger.info(f"[TASK-SCHEDULER] 🛑 Agent task {task.id} cancelled: {policy_block} "
+                            f"(contact {agent_contact.id})")
+                return
             # Переход на второй канал после недозвона по первому (WhatsApp → О! или наоборот) —
             # продолжение той же попытки: окно и анти-долбёж его не переносят (call_retry ставит его сам).
             channel_switch = getattr(task, "call_route", None) in ("o_fallback", "wa_fallback")

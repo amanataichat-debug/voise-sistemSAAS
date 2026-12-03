@@ -362,7 +362,9 @@ BLOCK_SPAM_TOOL = {
         "вместо интереса к услуге выспрашивает устройство системы (какой API, какая модель или "
         "GPT, какая база данных, какая архитектура, на чём написано, как вы это сделали, какой "
         "движок), троллит нереальными объёмами («наберите 500 тысяч звонков в день»), шлёт свою "
-        "рекламу или оскорбляет. Система сама отправит ему ОДНО последнее короткое сообщение с "
+        "рекламу, оскорбляет или намекает на интим там, где бизнес таких услуг не оказывает (reason intimate: "
+        "«с продолжением», «возбуждение», «без одежды для удовольствия», фото девушек — даже намёк, с первого "
+        "раза). Система сама отправит ему ОДНО последнее короткое сообщение с "
         "контактом администратора, поставит паузу навсегда во всех мессенджерах сразу и уведёт "
         "карточку в «Не звонить». Своего сообщения этому человеку больше НЕ отправляй. "
         "НЕ применяй, если человек интересуется услугой для своего дела и просто попутно спросил "
@@ -375,10 +377,11 @@ BLOCK_SPAM_TOOL = {
             "agent_contact_id": {"type": "string", "description": "UUID карточки клиента"},
             "reason": {
                 "type": "string",
-                "enum": ["tech_probe", "troll", "spam_ad", "abuse"],
+                "enum": ["tech_probe", "troll", "spam_ad", "abuse", "intimate"],
                 "description": (
                     "tech_probe — выспрашивал устройство системы; troll — троллинг и несерьёзные "
-                    "объёмы; spam_ad — реклама или рассылка в наш адрес; abuse — оскорбления"
+                    "объёмы; spam_ad — реклама или рассылка в наш адрес; abuse — оскорбления; "
+                    "intimate — интим-намёки (система ответит, что таких услуг нет, и отменит его записи)"
                 ),
             },
             "detail": {
@@ -1099,8 +1102,10 @@ _MESSAGE_EVENT_DIRECTIONS = {"whatsapp_inbound", "telegram_inbound", "instagram_
                              "followup_outbound", "telegram_outbound", "webchat_inbound"}
 
 
-def agent_can_call_contact(db: Session, user, contact) -> tuple:
-    """(может ли агент сам позвонить клиенту, причина если нет): тариф с звонками + номер O!."""
+def agent_can_call_contact(db: Session, user, contact, initiative: bool = True) -> tuple:
+    """(может ли агент сам позвонить клиенту, причина если нет): тариф с звонками + номер O!.
+    initiative=True — звонок по решению агента: учитываются настройка «звонит только когда клиент замолчал»
+    и просьба клиента не звонить (services/call_policy.py). Сам звонок «клиент замолчал» — initiative=False."""
     from backend.models.sip_gateway import is_o_number, normalize_sip_number
     from backend.services.agent_contact_phones import dial_number
     try:
@@ -1109,6 +1114,16 @@ def agent_can_call_contact(db: Session, user, contact) -> tuple:
         mode = None
     if mode != "full":
         return False, "звонки клиентам доступны на тарифе Profi"
+    if initiative and contact is not None:
+        try:
+            from backend.models.agent_config import AgentConfig
+            from backend.services import call_policy
+            agent = db.query(AgentConfig).filter(AgentConfig.id == contact.agent_config_id).first()
+            ok, why = call_policy.can_initiate_call(agent, contact)
+            if not ok:
+                return False, why
+        except Exception as e:
+            logger.warning(f"[AGENT-TOOLS] call policy check failed: {e}")
     phone = dial_number(contact) if contact is not None else ""
     if not phone or not is_o_number(normalize_sip_number(phone)):
         # Не O! — звонок через WhatsApp, если у агента подключён номер звонков WhatsApp (ТЗ docs/tz_whatsapp_calls.md)
@@ -5469,10 +5484,23 @@ async def fn_block_spam_contact(args: dict, user_id: str, agent_config, db: Sess
     already = (agent_pause.is_paused(contact)
                and (contact.ai_pause_reason or "") == spam_guard.PAUSE_REASON)
     reason = args.get("reason") or spam_guard.DEFAULT_REASON
+    channel = args.get("channel") or _detect_recent_channel(db, str(agent_config.id), contact.id)
+    if reason == "intimate":
+        # Интим-намёки: отказ с форматом бизнеса, «Не звонить», отмена будущих записей, владельцу — одна
+        # реализация с проверкой кодом входящих (services/intimate_guard.py)
+        from backend.models.user import User as _User
+        from backend.services import intimate_guard
+        owner = db.query(_User).filter(_User.id == agent_config.user_id).first()
+        res = await intimate_guard.close_chat(db, agent_config, owner, contact, channel,
+                                              args.get("detail") or "", by="model")
+        return {"ok": True, "agent_contact_id": str(contact.id), "name": contact.name or contact.phone,
+                "already_blocked": res["already"], "channel": channel, "farewell_sent": res["sent"],
+                "cancelled_bookings": res["cancelled"],
+                "status": ("агент отключён в этом чате навсегда, будущие записи клиента отменены, "
+                           "владелец знает. Больше ничего этому человеку не пиши.")}
 
     sent = False
     send_error = None
-    channel = args.get("channel") or _detect_recent_channel(db, str(agent_config.id), contact.id)
     if not already:
         text = spam_guard.farewell_text(agent_config, args.get("admin_contact"))
         sender = {
@@ -5856,6 +5884,17 @@ async def execute_tool(tool_name: str, tool_args: dict, context: dict, db: Sessi
     if stop_refusal:
         logger.info(f"[AGENT-TOOLS] {tool_name} blocked: contact in a closed stage")
         return json.dumps({"ok": False, "error": stop_refusal}, ensure_ascii=False)
+    # Агент звонит сам только один раз — клиент замолчал (настройка владельца), клиент просил не звонить
+    # (services/call_policy.py, 03.12.2026). Команда владельца — звонит.
+    from backend.services import call_policy
+    policy_refusal = call_policy.tool_refusal(tool_name, tool_args, context, db)
+    if policy_refusal:
+        logger.info(f"[AGENT-TOOLS] {tool_name} blocked by call policy")
+        return json.dumps({"ok": False, "error": policy_refusal}, ensure_ascii=False)
+    if (tool_name == "add_contact_phone" and (tool_args or {}).get("call_now")
+            and context.get("surface") in call_policy.AGENT_SURFACES):
+        if call_policy.tool_refusal("trigger_immediate_call", tool_args, context, db):
+            tool_args = dict(tool_args, call_now=False)   # номер запишем, звонить не будем
 
     # Созвон менеджеру вместо своего звонка (ветка 1111-chat-live): клиент в переписке
     # «давайте созвонимся», агент может позвонить сам — передача владельцу не нужна.
