@@ -12,6 +12,7 @@
     python scripts/gemini_voices.py --sample NAME --text "Саламатсызбы! …"
     python scripts/gemini_voices.py --sample Aoede Kore Leda Puck --lang ky        # несколько голосов → одна страница
     python scripts/gemini_voices.py --sample Aoede --lang ky --codes ky,ky-KG,kk,none  # влияет ли язык голоса
+    python scripts/gemini_voices.py --sample Aoede Kore --lang ky --prompts ru,ky,accent  # язык подсказки и акцент
     python scripts/gemini_voices.py --latency Aoede ru-ru-podcaster-1 --lang ky --rounds 6   # задержка ответа голоса
     python scripts/gemini_voices.py --add NAME [NAME …]            # открыть владельцам (данные голоса — из библиотеки)
     python scripts/gemini_voices.py --add NAME --title "Айзада — Бишкек" --gender f
@@ -49,6 +50,21 @@ SAMPLE_TEXT = {
     "ky": "Саламатсызбы! Мен сиздин жардамчыңызмын. Сизге ыңгайлуу убакытка жазып берейин: эртең саат беште болобу?",
     "ru": "Здравствуйте! Я ваш помощник. Давайте подберу удобное время: завтра в пять вечера подойдёт?",
 }
+# Подсказка диктору (--prompts): на каком языке инструкция и описан ли акцент. На звонке правило кыргызской речи
+# у Gemini написано по-русски — проверяем, станет ли кыргызский чище, если писать его по-кыргызски (тексты вычитаны
+# носителем-редактором). Значение — (system instruction, приставка к фразе).
+SAMPLE_PROMPTS = {
+    "ru": ("Ты диктор. Произноси присланную фразу дословно, живым разговорным голосом, без комментариев.",
+           "Скажи дословно: "),
+    "ky": ("Сен дикторсуң. Мен жиберген сүйлөмдү сөзмө-сөз, табигый сүйлөшкөндөй үн менен айт. "
+           "Эч нерсе кошпо, түшүндүрбө.", "Сөзмө-сөз айт: "),
+    "accent": ("Сен дикторсуң. Мен жиберген сүйлөмдү сөзмө-сөз, табигый сүйлөшкөндөй үн менен айт. "
+               "Эч нерсе кошпо, түшүндүрбө. Сен Бишкекте чоңойгонсуң, кыргыз тили — эне тилиң. Кыргызча табигый "
+               "жана так сүйлө: ө, ү, ң, ы тыбыштарын даана айт, сөздөрдүн аягындагы тыбыштарды түшүрбө, "
+               "суроолорду суроо интонациясы менен айт. Орусча же англисче акцент менен сүйлөбө. "
+               "YOU MUST SPEAK UNMISTAKABLY IN KYRGYZ WITH A NATIVE BISHKEK ACCENT.", "Сөзмө-сөз айт: "),
+}
+
 # Короткие реплики для замера задержки (как ответы агента на звонке).
 LATENCY_TEXT = {
     "ky": ["Ооба, болот.", "Баасы беш миң сом.", "Эртең саат бирде келсеңиз болот.", "Жакшы, жазып койдум.",
@@ -223,14 +239,13 @@ def disable(names) -> None:
     gv.invalidate()
 
 
-def _setup(model: str, voice: str, lang: str) -> dict:
+def _setup(model: str, voice: str, lang: str, prompt: str = "ru") -> dict:
     speech = {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}
     if lang and lang.lower() not in ("none", "off"):
         speech["languageCode"] = lang
     return {"model": f"models/{model}",
             "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": speech},
-            "systemInstruction": {"parts": [{"text": "Ты диктор. Произноси присланную фразу дословно, живым "
-                                                     "разговорным голосом, без комментариев."}]},
+            "systemInstruction": {"parts": [{"text": SAMPLE_PROMPTS.get(prompt, SAMPLE_PROMPTS["ru"])[0]}]},
             "outputAudioTranscription": {}}
 
 
@@ -248,10 +263,10 @@ async def _open(ws, setup: dict) -> bool:
     return True
 
 
-async def _say(ws, text: str):
+async def _say(ws, text: str, prefix: str = "Скажи дословно: "):
     """Одна реплика: (звук PCM16 24 кГц, расшифровка, секунд до первого звука или None)."""
     import websockets
-    await ws.send(json.dumps({"realtimeInput": {"text": f"Скажи дословно: {text}"}}))
+    await ws.send(json.dumps({"realtimeInput": {"text": f"{prefix}{text}"}}))
     pcm, said, started, first_at = b"", "", time.time(), None
     while time.time() - started < 30:
         try:
@@ -280,13 +295,14 @@ def _wav(pcm: bytes) -> bytes:
     return buf.getvalue()
 
 
-async def _sample_one(key: str, model: str, voice: str, code: str, text: str) -> dict:
-    """Одна запись: голос `voice` с языком голоса `code` («none» — поле не передаётся) говорит `text`."""
+async def _sample_one(key: str, model: str, voice: str, code: str, text: str, prompt: str = "ru") -> dict:
+    """Одна запись: голос `voice` с языком голоса `code` («none» — поле не передаётся) и подсказкой диктору
+    `prompt` (SAMPLE_PROMPTS) говорит `text`."""
     import websockets
-    res = {"voice": voice, "code": code, "pcm": b"", "said": "", "first_at": None, "error": ""}
+    res = {"voice": voice, "code": code, "prompt": prompt, "pcm": b"", "said": "", "first_at": None, "error": ""}
     try:
         async with websockets.connect(f"{WS_URL}?key={key}", max_size=15 * 1024 * 1024, open_timeout=20) as ws:
-            await ws.send(json.dumps({"setup": _setup(model, voice, code)}))
+            await ws.send(json.dumps({"setup": _setup(model, voice, code, prompt)}))
             try:
                 first = json.loads(await asyncio.wait_for(ws.recv(), timeout=15))
             except websockets.exceptions.ConnectionClosed as exc:
@@ -295,7 +311,7 @@ async def _sample_one(key: str, model: str, voice: str, code: str, text: str) ->
             if "setupComplete" not in first:
                 res["error"] = json.dumps(first, ensure_ascii=False)[:300]
                 return res
-            res["pcm"], res["said"], res["first_at"] = await _say(ws, text)
+            res["pcm"], res["said"], res["first_at"] = await _say(ws, text, SAMPLE_PROMPTS.get(prompt, SAMPLE_PROMPTS["ru"])[1])
     except Exception as exc:  # сеть, таймаут открытия
         res["error"] = f"{type(exc).__name__}: {exc}"
     if not res["pcm"] and not res["error"]:
@@ -322,7 +338,7 @@ def _page(lang: str, text: str, model: str, rows: list) -> str:
             meta, player, said = "", "", f'<div class="err">Не записалось: {h.escape(r.get("error") or "")}</div>'
         body.append(
             f'<div class="row"><div class="head"><b>{h.escape(r["voice"])}</b> '
-            f'<span class="code">язык голоса: {h.escape(r["code"])}</span></div>'
+            f'<span class="code">язык голоса: {h.escape(r["code"])} · подсказка: {h.escape(r.get("prompt") or "ru")}</span></div>'
             f'<div class="label">{h.escape(label)}</div><div class="meta">{h.escape(meta)}</div>{player}{said}</div>')
     return (
         '<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8">'
@@ -345,6 +361,7 @@ async def sample(args) -> None:
     lang = (args.lang or ["ky"])[0]
     text = args.text or SAMPLE_TEXT.get(lang.split("-")[0], SAMPLE_TEXT["ru"])
     codes = [c.strip() for c in (args.codes or lang).split(",") if c.strip()] or [lang]
+    prompts = [p.strip() for p in (args.prompts or "ru").split(",") if p.strip() in SAMPLE_PROMPTS] or ["ru"]
     try:
         from backend.services.r2_storage import R2StorageService as R2
         r2_ok = R2.objects_available()
@@ -353,31 +370,32 @@ async def sample(args) -> None:
     os.makedirs(args.out, exist_ok=True)
     stamp = int(time.time())
     rows = []
-    for voice in args.sample:
-        for code in codes:
-            r = await _sample_one(key, args.model, voice, code, text)
-            rows.append(r)
-            if r["error"]:
-                print(f"Голос {voice}, язык {code}: ПРОВАЛ: {r['error']}")
-                continue
-            r["seconds"] = len(r["pcm"]) / 48000
-            print(f"Голос {voice}, язык {code}: {r['seconds']:.1f} с звука, первый звук через {r['first_at']:.2f} с")
-            print(f"Сказал: «{r['said'].strip()}»")
-            name = f"{voice}-{code}-{stamp}.wav"
-            data = _wav(r["pcm"])
-            path = os.path.join(args.out, name)
-            with open(path, "wb") as f:
-                f.write(data)
-            r["file"] = name
-            print(f"Файл: {path}")
-            if r2_ok:
-                try:
-                    r2_key = f"bench/gemini-voices/{name}"
-                    if await R2.put_object(r2_key, data, "audio/wav"):
-                        r["url"] = R2.presigned_url(r2_key, 7 * 24 * 3600, filename=name)
-                        print(f"Послушать (7 дней): {r['url']}")
-                except Exception as exc:
-                    print(f"(ссылка не создана: {exc})")
+    combos = [(v, c, p) for v in args.sample for c in codes for p in prompts]
+    for voice, code, prompt in combos:
+        tag = f"язык {code}" + (f", подсказка {prompt}" if len(prompts) > 1 or prompt != "ru" else "")
+        r = await _sample_one(key, args.model, voice, code, text, prompt)
+        rows.append(r)
+        if r["error"]:
+            print(f"Голос {voice}, {tag}: ПРОВАЛ: {r['error']}")
+            continue
+        r["seconds"] = len(r["pcm"]) / 48000
+        print(f"Голос {voice}, {tag}: {r['seconds']:.1f} с звука, первый звук через {r['first_at']:.2f} с")
+        print(f"Сказал: «{r['said'].strip()}»")
+        name = f"{voice}-{code}-{prompt}-{stamp}.wav"
+        data = _wav(r["pcm"])
+        path = os.path.join(args.out, name)
+        with open(path, "wb") as f:
+            f.write(data)
+        r["file"] = name
+        print(f"Файл: {path}")
+        if r2_ok:
+            try:
+                r2_key = f"bench/gemini-voices/{name}"
+                if await R2.put_object(r2_key, data, "audio/wav"):
+                    r["url"] = R2.presigned_url(r2_key, 7 * 24 * 3600, filename=name)
+                    print(f"Послушать (7 дней): {r['url']}")
+            except Exception as exc:
+                print(f"(ссылка не создана: {exc})")
     if len(rows) > 1:
         page = _page(lang, text, args.model, rows)
         name = f"compare-{lang}-{stamp}.html"
@@ -453,6 +471,8 @@ def main() -> None:
     ap.add_argument("--type", default="prebuilt", help="prebuilt (по умолчанию) | replicated | prompted")
     ap.add_argument("--limit", type=int, default=60)
     ap.add_argument("--sample", nargs="+", metavar="NAME", help="озвучить фразу этими голосами (одна страница со всеми)")
+    ap.add_argument("--prompts", help="подсказка диктору через запятую: ru (по-русски, по умолчанию), ky (по-кыргызски), "
+                                      "accent (по-кыргызски + бишкекское произношение)")
     ap.add_argument("--codes", help="языки голоса через запятую для сравнения, напр. ky,ky-KG,kk,none (по умолчанию --lang)")
     ap.add_argument("--text")
     ap.add_argument("--latency", nargs="+", metavar="NAME", help="замерить задержку ответа этих голосов")
