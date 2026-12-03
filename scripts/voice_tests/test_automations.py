@@ -333,6 +333,22 @@ check("с оценкой: просьба оценить от 1 до 5 у мас�
 process(NOON)
 db.expire_all()
 check("после отправки просьбы — review_asked_at у записи", db.query(Booking).get(past2.id).review_asked_at is not None)
+# 03.12.2026: «Спасибо после визита» выключено — не уходит ни «спасибо», ни просьба оценить (даже с галочкой)
+au.save_rule(db, user, "thanks", {"enabled": False})
+db.commit()
+past3 = booking(nr, NOON - timedelta(hours=4), status="completed", master=m2, service=svc2, created=NOON - timedelta(days=2))
+due = {(str(i), k) for i, k in au.due_bookings(db, NOON)}
+check("«спасибо» выключено, «просить оценку» отмечено → после визита ничего",
+      not any(i == str(past3.id) for i, _ in due), due)
+summ = au.client_summary(db, user)
+sk = {x["key"]: x for x in summ["items"]}
+check("сводка «что получают клиенты»: «после визита» — ничего не уходит, подтверждение — включено",
+      sk["thanks"]["on"] is False and sk["thanks"]["text"] == "ничего не уходит" and sk["confirm"]["on"] is True
+      and summ["sending"] >= 1, summ)
+au.save_rule(db, user, "thanks", {"enabled": True})
+db.commit()
+db.query(Booking).filter(Booking.id == past3.id).delete()
+db.commit()
 ns = booking(nr, NOON - timedelta(hours=3), status="no_show", master=m2, service=svc2)
 au.plan_bookings(db, NOON)
 check("«не пришёл» выключено по умолчанию — молчим", not q(rule="no_show"))

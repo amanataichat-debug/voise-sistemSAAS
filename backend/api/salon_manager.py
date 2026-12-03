@@ -61,17 +61,34 @@ def manager_overview(current_user: User = Depends(get_current_user), db: Session
         "push_devices": push_service.count(db, current_user.id),
         "scenarios": sm.SCENARIOS,
         "work_hours": list(sm.WORK_HOURS),
+        "calls_allowed": sm.calls_allowed(agent),
+        "summary": _summary(db, current_user),
     }
+
+
+def _summary(db: Session, user: User) -> Dict[str, Any]:
+    """«Что сейчас получают клиенты» — та же сводка, что на «Автоматизациях» (одна на обе страницы)."""
+    from backend.services import automations
+    try:
+        return automations.client_summary(db, user)
+    except Exception as e:
+        db.rollback()
+        import logging
+        logging.getLogger(__name__).warning(f"[MANAGER] summary: {e}")
+        return {"items": []}
 
 
 @router.put("/settings")
 def manager_settings(data: Dict[str, Any] = Body(...), current_user: User = Depends(get_current_user),
                      db: Session = Depends(get_db)) -> Dict[str, Any]:
     agent = _agent(db, current_user)
-    new = sm.clean_settings(sm.settings_of(agent), data)
+    cur = sm.settings_of(agent)
+    new = sm.clean_settings(cur, data)
     if not sm.can_run_scenarios(current_user):
+        # все три сценария пишут клиентам сами — Beauty Pro; проверяем только включение, чтобы старое
+        # «включено» (до 03.12.2026 «Повтор услуги и отзыв» был на любом тарифе) не мешало сохранить отчёты
         for k in ("winback", "fill_gaps", "repeat_review"):
-            if new[k]["on"] and k != "repeat_review":
+            if new[k]["on"] and not cur[k]["on"]:
                 raise HTTPException(status_code=402, detail="Клиентские сценарии ИИ-управляющего — на тарифе Beauty Pro")
     _log_settings(db, current_user, sm.settings_of(agent), new)
     agent.manager_settings = new
@@ -85,7 +102,7 @@ def _log_settings(db: Session, user: User, old: Dict[str, Any], new: Dict[str, A
     parts = []
     if old.get("autonomy") != new.get("autonomy"):
         parts.append("решает: " + ("сам" if new.get("autonomy") == "auto" else "на одобрение владельца"))
-    titles = dict(sm.SCENARIOS, repeat_review="Повтор услуги и отзыв", morning_report="утренний отчёт",
+    titles = dict(sm.SCENARIOS, repeat_review=sm.SCENARIOS["repeat"], morning_report="утренний отчёт",
                   weekly_report="итоги недели")
     for k in ("winback", "fill_gaps", "repeat_review", "morning_report", "weekly_report"):
         a, b = (old.get(k) or {}), (new.get(k) or {})

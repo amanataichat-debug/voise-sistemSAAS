@@ -142,3 +142,24 @@
   .mg-push .btn { width: 100%; justify-content: center; }
   .mg-tab span { white-space: nowrap; }
 }
+
+/* 03.12.2026: «Что сейчас получают клиенты», режим «клиентам не пишет», приглушённый выбор режима */
+.mg-mode.off { background: var(--vf-surface-2, #f1f3f8); color: var(--vf-text-2); }
+.mg-dim .mg-seg { opacity: .6; }
+.mg-sum { list-style: none; margin: 10px 0 0; padding: 0; }
+.mg-sum li { display: grid; grid-template-columns: 10px minmax(110px, 170px) minmax(0, 1fr); gap: 10px; align-items: baseline;
+  padding: 8px 0; border-top: 1px solid var(--vf-border); font-size: 13.5px; line-height: 1.45; }
+.mg-sum li:first-child { border-top: 0; }
+.mg-sum li i { width: 8px; height: 8px; border-radius: 50%; background: var(--vf-border-strong, #c9cfdb); align-self: center; }
+.mg-sum li.on i { background: var(--vf-success, #1baf7a); }
+.mg-sum li b { font-weight: 600; color: var(--vf-text); }
+.mg-sum li span { color: var(--vf-text-3); }
+.mg-sum li.on span { color: var(--vf-text-2, var(--vf-text)); }
+.mg-sum li em { font-style: normal; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; margin-left: 4px;
+  background: var(--vf-accent-soft); color: var(--vf-accent); white-space: nowrap; }
+.mg-sum li em.au { background: var(--vf-surface-2, #f1f3f8); color: var(--vf-text-2); }
+.mg-note a { color: var(--vf-accent); font-weight: 600; }
+@media (max-width: 760px) {
+  .mg-sum li { grid-template-columns: 10px minmax(0, 1fr); }
+  .mg-sum li span { grid-column: 2; }
+}

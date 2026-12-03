@@ -2130,11 +2130,52 @@ def ensure_booking_tables():
                                 "ON push_subscriptions (team_member_id)"))
         ensure_master_card_columns()
         ensure_booking_guard()
+        _review_switch_once()
         if "salon_reviews" not in existing:
             ModelsBase.metadata.create_all(bind=engine, tables=[SalonReview.__table__], checkfirst=True)
             ensure_reviews_backfill()
     except Exception as e:
         logger.error(f"❌ ensure_booking_tables: {e}")
+
+
+def _review_switch_once() -> None:
+    """03.12.2026: просьба оценить визит — только переключатель «Спасибо после визита» в «Автоматизациях».
+    Раньше её включал ещё и сценарий ИИ-управляющего «Повтор услуги и отзыв» — мимо выключенного «спасибо».
+    Один раз (метка в voksy_data_fixes): у кого этот сценарий включён, а «Спасибо после визита» владелец на
+    странице «Автоматизации» не трогал (строки нет или enabled IS NULL), — «спасибо» с оценкой включается, чтобы
+    отзывы у них не пропали молча. Кто сам выключил «спасибо» — остаётся выключенным."""
+    from sqlalchemy import text as _t
+    try:
+        with engine.begin() as conn:
+            conn.execute(_t("SET LOCAL lock_timeout = '15s'"))
+            conn.execute(_t("CREATE TABLE IF NOT EXISTS voksy_data_fixes (key VARCHAR(64) PRIMARY KEY, "
+                            "done_at TIMESTAMPTZ NOT NULL DEFAULT now())"))
+            if conn.execute(_t("INSERT INTO voksy_data_fixes (key) VALUES ('0312_review_switch') "
+                               "ON CONFLICT (key) DO NOTHING RETURNING key")).first() is None:
+                return
+            # настройки ИИ-управляющего — у первого агента владельца (как в salon_manager)
+            users = [r[0] for r in conn.execute(_t("""
+                SELECT f.user_id FROM (SELECT DISTINCT ON (a.user_id) a.user_id, a.manager_settings
+                                       FROM agent_configs a ORDER BY a.user_id, a.created_at) f
+                WHERE COALESCE(f.manager_settings -> 'repeat_review' ->> 'on', 'false') = 'true'
+            """)).fetchall()]
+            n = 0
+            for uid in users:
+                row = conn.execute(_t("SELECT enabled FROM automation_rules WHERE user_id = :u AND key = 'thanks'"),
+                                   {"u": uid}).first()
+                if row is not None and row[0] is False:
+                    continue          # владелец сам выключил «Спасибо после визита»
+                n += conn.execute(_t("""
+                    INSERT INTO automation_rules (id, user_id, key, enabled, params, updated_at)
+                    VALUES (gen_random_uuid(), :u, 'thanks', TRUE, CAST('{"ask_review": true}' AS JSONB), now())
+                    ON CONFLICT (user_id, key) DO UPDATE SET enabled = TRUE,
+                        params = COALESCE(automation_rules.params, '{}'::jsonb) || '{"ask_review": true}'::jsonb,
+                        updated_at = now()
+                """), {"u": uid}).rowcount
+        if n:
+            logger.info(f"✅ «Спасибо после визита» с оценкой включено у {n} салонов (была оценка через ИИ-управляющего)")
+    except Exception as e:
+        logger.error(f"❌ review switch migration: {e}")
 
 
 def ensure_reviews_backfill():

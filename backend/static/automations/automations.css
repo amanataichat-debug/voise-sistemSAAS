@@ -89,3 +89,24 @@
   .au-ed { grid-template-columns: 1fr; }
   .au-ed-prev { min-height: 0; }
 }
+
+/* «Что сейчас получают клиенты» (03.12.2026) — общий вид и на «ИИ-управляющем» (там свои классы mg-, тот же смысл) */
+.au-chip.wrap, .au-rule .au-chip { white-space: normal; height: auto; min-height: 24px; padding: 3px 9px; }
+.au-sum { padding: 12px 16px; }
+.au-sum ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.au-sum-i { display: grid; grid-template-columns: 10px minmax(110px, 170px) minmax(0, 1fr); gap: 10px; align-items: baseline;
+  padding: 7px 0; border-top: 1px solid var(--vf-border); font-size: 13.5px; }
+.au-sum-i:first-child { border-top: 0; }
+.au-sum-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--vf-border-strong, #c9cfdb); align-self: center; }
+.au-sum-i.on .au-sum-dot { background: var(--vf-success, #1baf7a); }
+.au-sum-i b { font-weight: 600; color: var(--vf-text); }
+.au-sum-t { color: var(--vf-text-3); }
+.au-sum-i.on .au-sum-t { color: var(--vf-text-2, var(--vf-text)); }
+.au-sum-t .st-badge { height: 18px; font-size: 10.5px; margin-left: 4px; vertical-align: 1px; }
+.au-sum-calls { display: flex; gap: 8px; align-items: flex-start; margin: 10px 0 0; padding: 10px 12px; border-radius: 12px;
+  background: var(--vf-accent-soft); color: var(--vf-text); font-size: 13px; line-height: 1.4; }
+.au-sum-calls .ic { width: 15px; height: 15px; flex: none; margin-top: 2px; color: var(--vf-accent); }
+@media (max-width: 760px) {
+  .au-sum-i { grid-template-columns: 10px minmax(0, 1fr); }
+  .au-sum-t { grid-column: 2; }
+}

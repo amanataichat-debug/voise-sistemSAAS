@@ -8,9 +8,10 @@
                   записан вперёд → тёплое сообщение с окнами у его мастера;
   fill_gaps     — заполнить пустые окна: у мастера завтра 3+ свободных часа → предложить их его клиентам,
                   которые давно не были;
-  repeat        — повтор услуги и отзыв: у услуги «повторять через N дней» (маникюр — 21) → напомнить
-                  к сроку и предложить окна; после визита «спасибо» + просьба оценить 1–5 (оценку
-                  сохраняет save_review, 1–3 — сразу владельцу);
+  repeat        — напомнить о повторе услуги (ключ настройки repeat_review): у услуги «повторять через N дней»
+                  (маникюр — 21) → напомнить к сроку и предложить окна. Просьбу оценить визит этот сценарий
+                  с 03.12.2026 НЕ шлёт — это правило «Спасибо после визита» в «Автоматизациях» (save_review
+                  сохраняет оценку, 1–3 — сразу владельцу);
   morning_report / weekly_report — отчёт владельцу в 9:00 (недельный — по понедельникам): в Telegram,
                   в приложение (owner_reports → главная и «ИИ-управляющий») и push на телефон.
 
@@ -22,8 +23,10 @@ c followup_kind="salon", пауза бота и правила переписк�
 O! и тариф со звонками → звонок (задача агента, обычные проверки звонка). Никакого — клиента пропускаем.
 Клиентские сценарии — только автономный агент (Beauty Pro / Profi: agent_mode == "full"); отчёты —
 всем с онлайн-записью. Защита от спама: писать 10:00–20:00 Бишкек, одному клиенту не чаще раза в
-CONTACT_COOLDOWN_DAYS, «вернуть» — не чаще раза в WINBACK_COOLDOWN_DAYS, общий лимит в день, клиентов
-на паузе, «не звонить» и с будущей записью не трогаем.
+CONTACT_COOLDOWN_DAYS, «вернуть» — одно сообщение на один перерыв (после следующего визита — снова можно),
+общий лимит в день; клиентов на паузе, в «не звонить», отказавшихся от рассылок, «ошиблись номером», с будущей
+записью и тех, кто переписывался последние RECENT_CHAT_DAYS дней, не трогаем. Звонит только если агенту можно
+звонить первым (режим «звонит только когда клиент замолчал» — только сообщения).
 
 Тик — weekly_jobs (раз в 5 минут, фоновый loop): отчёты по часам, планирование в 10:00 (claim_agent_job —
 один воркер), исполнение одобренных — каждым тиком под атомарной бронью строки.
@@ -47,7 +50,7 @@ logger = logging.getLogger(__name__)
 WORK_HOURS = (10, 20)                 # пишем и звоним клиентам только в это время (Бишкек)
 PLAN_HOUR = 10                        # когда составляем действия на день
 CONTACT_COOLDOWN_DAYS = 7             # одному клиенту от сценариев — не чаще
-WINBACK_COOLDOWN_DAYS = 30
+RECENT_CHAT_DAYS = 7                  # клиент переписывался за эти дни — рассылку поверх разговора не шлём
 EXEC_PER_TICK = 5
 PROPOSAL_TTL_DAYS = 3                 # неодобренное предложение старше — снимается
 FILL_GAPS_MIN_FREE = 3                # свободных часов у мастера завтра, чтобы звать клиентов
@@ -56,10 +59,10 @@ REVIEW_LOW = 3                        # оценка 1–3 — сразу вла
 SCENARIOS = {
     "winback": "Вернуть ушедших клиентов",
     "fill_gaps": "Заполнить пустые окна",
-    "repeat": "Повтор услуги",
+    "repeat": "Напомнить о повторе услуги",
 }
 DEFAULTS: Dict[str, Any] = {
-    "autonomy": "auto",               # auto | approve
+    "autonomy": "approve",            # auto | approve (03.12.2026: новым салонам — сначала на одобрение)
     "winback": {"on": False, "days": 60, "per_day": 8},
     "fill_gaps": {"on": False, "per_day": 5},
     "repeat_review": {"on": False},
@@ -120,6 +123,16 @@ def clean_settings(current: Dict[str, Any], data: Dict[str, Any]) -> Dict[str, A
     return out
 
 
+def calls_allowed(agent) -> bool:
+    """Может ли ИИ-управляющий звонить клиентам: в режиме «агент звонит сам только когда клиент замолчал»
+    (call_policy, у массажа/СПА — по умолчанию) — нет, только сообщения."""
+    from backend.services import call_policy
+    try:
+        return agent is not None and not call_policy.silence_only(agent)
+    except Exception:
+        return False
+
+
 def can_run_scenarios(user) -> bool:
     """Клиентские сценарии — только автономный агент (Beauty Pro / Profi)."""
     try:
@@ -166,15 +179,44 @@ def _has_upcoming(db: Session, user_id, contact_id) -> bool:
 
 
 def _contact_ok(db: Session, contact) -> bool:
-    from backend.services import agent_pause
+    """Сценарии ИИ-управляющего — это рассылка (вернуть, повторить, позвать в окно): не трогаем клиентов на паузе,
+    в «не звонить», отказавшихся от рассылок, «ошиблись номером» и просивших не писать (03.12.2026)."""
+    from backend.services import agent_pause, call_policy
     if contact is None:
         return False
     if (contact.status or "") in ("do_not_call", "rejected", "lost"):
+        return False
+    if getattr(contact, "marketing_opt_out_at", None) is not None:
+        return False
+    if call_policy.wrong_number(contact) or call_policy.asked_no_messages(contact):
         return False
     try:
         return not agent_pause.is_paused(contact)
     except Exception:
         return True
+
+
+def _recently_chatted(db: Session, contact, days: int = RECENT_CHAT_DAYS) -> bool:
+    """Клиент недавно переписывался с салоном — «давно вас не видели» поверх живого разговора звучит странно."""
+    from backend.services.booking_confirm import messages_since
+    try:
+        return bool(messages_since(db, contact.id, bs.now_utc() - timedelta(days=days)))
+    except Exception:
+        db.rollback()
+        return False
+
+
+def _winback_after_last_visit(db: Session, user_id) -> set:
+    """Кому «Вернуть ушедших» уже писал после его последнего визита: одно сообщение на один перерыв
+    (раньше — раз в 30 дней снова и снова тому же человеку, пока не придёт)."""
+    rows = db.execute(text("""
+        SELECT DISTINCT m.contact_id FROM manager_actions m
+        WHERE m.user_id = :uid AND m.scenario = 'winback' AND m.contact_id IS NOT NULL AND m.status <> 'skipped'
+          AND m.created_at > COALESCE((SELECT max(b.start_at) FROM bookings b WHERE b.user_id = :uid
+                                       AND b.contact_id = m.contact_id AND b.status IN ('arrived', 'completed')),
+                                      'epoch'::timestamptz)
+    """), {"uid": str(user_id)}).fetchall()
+    return {str(r[0]) for r in rows}
 
 
 def can_dial(db: Session, user, agent, contact) -> bool:
@@ -265,7 +307,7 @@ def winback_candidates(db: Session, user, agent, cfg: Dict[str, Any], skip: set)
     from backend.models.agent_contact import AgentContact
     from backend.services.salon_ai_tools import lapsed_clients
     days, limit = cfg["winback"]["days"], cfg["winback"]["per_day"]
-    skip = skip | _recent_action_contacts(db, user.id, WINBACK_COOLDOWN_DAYS, "winback")
+    skip = skip | _winback_after_last_visit(db, user.id)
     out = []
     tomorrow = now_local().date() + timedelta(days=1)
     for row in lapsed_clients(db, user, days, limit=limit * 4):
@@ -273,7 +315,7 @@ def winback_candidates(db: Session, user, agent, cfg: Dict[str, Any], skip: set)
         if cid in skip:
             continue
         contact = db.query(AgentContact).filter(AgentContact.id == cid).first()
-        if not _contact_ok(db, contact):
+        if not _contact_ok(db, contact) or _recently_chatted(db, contact):
             continue
         kind = channel_for(db, user, agent, contact)
         if not kind:
@@ -319,7 +361,7 @@ def repeat_candidates(db: Session, user, agent, cfg: Dict[str, Any], skip: set, 
         if _has_upcoming(db, user.id, cid):
             continue
         contact = db.query(AgentContact).filter(AgentContact.id == cid).first()
-        if not _contact_ok(db, contact):
+        if not _contact_ok(db, contact) or _recently_chatted(db, contact):
             continue
         kind = channel_for(db, user, agent, contact)
         if not kind:
@@ -374,7 +416,7 @@ def fill_gaps_candidates(db: Session, user, agent, cfg: Dict[str, Any], skip: se
             if str(cid) in skip or _has_upcoming(db, user.id, cid):
                 continue
             contact = db.query(AgentContact).filter(AgentContact.id == cid).first()
-            if not _contact_ok(db, contact):
+            if not _contact_ok(db, contact) or _recently_chatted(db, contact):
                 continue
             kind = channel_for(db, user, agent, contact)
             if not kind:
@@ -550,7 +592,7 @@ INSTRUCTIONS = {
                 "без шаблонного «мы скучаем». Предложи записаться снова{master_part}. Свободное время: {slots}. "
                 "Скидок и подарков, которых нет в базе знаний, не обещай. Согласится — запиши через "
                 "create_booking (в два шага: итог → его «да»)."),
-    "fill_gaps": ("У мастера {master} завтра есть свободное время: {slots}. Клиент раньше ходил к нему. "
+    "fill_gaps": ("У мастера {master} {when} есть свободное время: {slots}. Клиент раньше ходил к нему. "
                   "Коротко предложи это время на «{service}», одним сообщением, без давления. "
                   "Согласится — запиши через create_booking (итог → его «да»)."),
     "repeat": ("Пора повторить услугу: {reason}. Напомни клиенту одной-двумя фразами и предложи записаться"
@@ -563,10 +605,25 @@ def build_instruction(a, fresh_slots: Optional[List[Dict[str, Any]]] = None) -> 
     slots = fresh_slots if fresh_slots is not None else (p.get("slots") or [])
     master = p.get("master")
     tpl = INSTRUCTIONS.get(a.scenario, INSTRUCTIONS["winback"])
-    return tpl.format(reason=p.get("reason") or "", master=master or "мастер",
+    return tpl.format(reason=p.get("reason") or "", master=master or "мастер", when=_day_word(p.get("day")),
                       master_part=(f" к мастеру {master}" if master else ""),
                       service=p.get("service") or "услугу",
                       slots=_slots_text(slots) or "уточни у клиента удобный день и найди время через find_booking_slots")
+
+
+def _day_word(day_iso: Optional[str]) -> str:
+    """«сегодня» / «завтра» / «12.12» — окно «Предложить клиентам» с главной бывает и на сегодня (раньше в
+    сообщение всегда шло «завтра»)."""
+    today = now_local().date()
+    try:
+        d = date.fromisoformat(day_iso) if day_iso else today + timedelta(days=1)
+    except ValueError:
+        return "завтра"
+    if d == today:
+        return "сегодня"
+    if d == today + timedelta(days=1):
+        return "завтра"
+    return d.strftime("%d.%m")
 
 
 def _contact_busy(contact) -> bool:
@@ -635,9 +692,11 @@ async def execute_action(db: Session, action_id: str) -> Optional[str]:
     if not can_run_scenarios(user) or not agent.is_active:
         return finish("skipped", "Агент выключен или тариф без автономного агента")
     if not _contact_ok(db, contact):
-        return finish("skipped", "Клиент на паузе или в «не звонить»")
+        return finish("skipped", "Клиент на паузе, в «не звонить» или отказался от рассылок")
     if _has_upcoming(db, user.id, contact.id):
         return finish("skipped", "Клиент уже записался сам")
+    if _recently_chatted(db, contact, days=1):
+        return finish("skipped", "Клиент сегодня переписывается с салоном — рассылку поверх разговора не шлём")
     p = a.payload or {}
     fresh = None
     if p.get("slots"):
@@ -681,16 +740,8 @@ async def execute_due(db: Session, now: Optional[datetime] = None) -> int:
 
 # ───────────────────────────── отзывы ─────────────────────────────
 
-def review_on(agent) -> bool:
-    return bool(settings_of(agent)["repeat_review"]["on"])
-
-
-def review_text(b, resource_name: Optional[str]) -> str:
-    name = (b.client_name or "").strip().split()
-    first = name[0] if name else ""
-    who = f" у мастера {resource_name}" if resource_name else ""
-    return (f"{first + ', с' if first else 'С'}пасибо, что пришли к нам! Оцените, пожалуйста, визит{who} "
-            "от 1 до 5 — просто ответьте цифрой. Нам очень важно ваше мнение.")
+# Просьба оценить визит — правило «Спасибо после визита» в «Автоматизациях» (automations.py). До 03.12.2026 её
+# включал ещё и сценарий repeat_review ИИ-управляющего — мимо выключенного «спасибо»; теперь он только про повтор.
 
 
 def save_review(db: Session, user, contact_id, score, comment: Optional[str] = None) -> Dict[str, Any]:
@@ -845,7 +896,9 @@ def build_weekly(db: Session, user, agent, day: date) -> Tuple[str, str, Dict[st
         SELECT count(*) FROM (SELECT contact_id, min(start_at) AS f FROM bookings
         WHERE user_id = :uid AND contact_id IS NOT NULL AND status IN ('arrived','completed') GROUP BY contact_id) x
         WHERE x.f >= :a AND x.f < :b"""), {"uid": str(user.id), "a": a, "b": b}).scalar() or 0)
-    lapsed = len(lapsed_clients(db, user, 60, limit=500))
+    cfg = settings_of(agent)
+    lapsed_days = int(cfg["winback"]["days"])
+    lapsed = len(lapsed_clients(db, user, lapsed_days, limit=500))
     delta = cur["revenue"] - prev["revenue"]
     data = {"week": cur, "prev": prev, "agent": ag, "masters": [{"name": m[0], "visits": int(m[1]), "revenue": float(m[2])} for m in masters],
             "services": [{"title": s[0], "count": int(s[1])} for s in services], "new_clients": new_clients,
@@ -863,7 +916,9 @@ def build_weekly(db: Session, user, agent, day: date) -> Tuple[str, str, Dict[st
     lines.append(f"ИИ-управляющий: написал {ag['messages']}, позвонил {ag['calls']}"
                  + (f", вернулись {ag['booked_after_manager']}" if ag["booked_after_manager"] else ""))
     if lapsed:
-        lines.append(f"Давно не приходили (60+ дней): {lapsed} — сценарий «Вернуть ушедших» напишет им сам.")
+        lines.append(f"Давно не приходили ({lapsed_days}+ дней): {lapsed} — "
+                     + ("ИИ-управляющий напишет им по одному сообщению." if cfg["winback"]["on"] and can_run_scenarios(user)
+                        else "им никто не пишет: «Вернуть ушедших» выключено."))
     title = f"Неделя: {_money(cur['revenue'])}, визитов {cur['came']}"
     return title, "\n".join(lines), data
 

@@ -60,9 +60,11 @@
 
   // ── шапка и вкладки ──
   function renderTop() {
-    var ov = st.ov || {}, auto = ov.settings && ov.settings.autonomy === 'auto';
-    top.innerHTML = '<span class="mg-mode ' + (auto ? 'auto' : 'approve') + '" title="Меняется в настройках">' +
-      icon(auto ? 'zap' : 'circle-check') + '<span>' + (auto ? 'Агент решает сам' : 'Действия — с вашего одобрения') + '</span></span>';
+    var ov = st.ov || {}, s = ov.settings || {}, auto = s.autonomy === 'auto';
+    var anyOn = ov.scenarios_available && ['winback', 'fill_gaps', 'repeat_review'].some(function (k) { return s[k] && s[k].on; });
+    top.innerHTML = '<span class="mg-mode ' + (!anyOn ? 'off' : auto ? 'auto' : 'approve') + '" title="Меняется в настройках">' +
+      icon(!anyOn ? 'bell' : auto ? 'zap' : 'circle-check') + '<span>' +
+      (!anyOn ? 'Клиентам не пишет — только отчёты вам' : auto ? 'Пишет клиентам сам' : 'Пишет клиентам после вашего «Одобрить»') + '</span></span>';
   }
   function tabsHtml() {
     var ov = st.ov || {};
@@ -198,7 +200,7 @@
     if (list === null) return '<div class="skeleton" style="height:240px;border-radius:18px"></div>';
     if (!list.length) {
       return '<div class="mg-card mg-empty">' + icon('circle-check') + '<h2>Нечего одобрять</h2><p>' +
-        (auto ? 'Сейчас агент решает сам и не ждёт одобрения. Хотите сначала смотреть, кому и что он напишет, — включите «На одобрение» в настройках.'
+        (auto ? 'Сейчас агент пишет сам и не ждёт одобрения. Хотите сначала смотреть, кому и что он напишет, — выберите «На одобрение» в настройках.'
           : 'Каждый день в 10:00 агент находит клиентов по включённым сценариям и присылает список сюда, в Telegram и уведомлением.') + '</p></div>';
     }
     return '<div class="mg-approve-h"><p>Агент ничего не отправит этим клиентам, пока вы не одобрите. Текст он напишет сам под каждого — с окнами из журнала записи.</p>' +
@@ -223,22 +225,43 @@
       return '<option value="' + o[0] + '"' + (+val === o[0] ? ' selected' : '') + '>' + esc(o[1]) + '</option>';
     }).join('') + '</select>';
   }
+  // «Что сейчас получают клиенты» — та же сводка, что на «Автоматизациях» (03.12.2026)
+  function summaryHtml(sum) {
+    if (!sum || !sum.items || !sum.items.length) return '';
+    return '<div class="mg-card"><h3 class="mg-h3 first">Что сейчас получают клиенты</h3>' +
+      '<p class="muted small">Всё, что уходит клиентам само, — и от ИИ-управляющего, и готовые тексты из «Автоматизаций». Зелёная точка — включено.</p>' +
+      '<ul class="mg-sum">' + sum.items.map(function (x) {
+        return '<li class="' + (x.on ? 'on' : '') + '"><i></i><b>' + esc(x.stage) + '</b><span>' + esc(x.text) +
+          (x.by === 'manager' ? ' <em>ИИ-управляющий</em>' : x.by === 'auto' ? ' <em class="au">Автоматизации</em>' : '') + '</span></li>';
+      }).join('') + '</ul>' +
+      (sum.calls ? '<p class="mg-note">' + icon('phone') + '<span>' + esc(sum.calls) + '</span></p>' : '') +
+      '<p class="mg-note">' + icon('settings') + '<span>Напоминания, «спасибо» и просьба оценить визит включаются в <a href="/static/automations.html">Автоматизациях</a>. ' +
+      'Отчёты ниже приходят только вам — клиентам из них ничего не уходит.</span></p></div>';
+  }
   function settingsHtml() {
     var ov = st.ov, s = ov.settings, lock = !ov.scenarios_available;
-    var html = '<div class="mg-card"><h3 class="mg-h3 first">Как агент действует</h3><div class="mg-seg">' +
-      '<button type="button" data-auto="auto" class="' + (s.autonomy === 'auto' ? 'on' : '') + '"><b>' + icon('zap') + 'Решает сам</b><span>Пишет и звонит клиентам по сценариям, вам — отчёт утром.</span></button>' +
-      '<button type="button" data-auto="approve" class="' + (s.autonomy === 'approve' ? 'on' : '') + '"><b>' + icon('circle-check') + 'На одобрение</b><span>Сначала присылает список «кому и что», выполняет то, что вы одобрили.</span></button></div>' +
-      '<p class="muted small">Клиентам агент пишет с ' + ov.work_hours[0] + ':00 до ' + ov.work_hours[1] + ':00, одному клиенту — не чаще раза в неделю. Клиентов на паузе, в «не звонить» и уже записанных не трогает.</p></div>';
-    html += '<div class="mg-card"><h3 class="mg-h3 first">Сценарии</h3>' +
+    var anyOn = !lock && (s.winback.on || s.fill_gaps.on || s.repeat_review.on);
+    var html = summaryHtml(ov.summary);
+    html += '<div class="mg-card"><h3 class="mg-h3 first">Сценарии: кому ИИ-управляющий пишет сам</h3>' +
+      '<p class="muted small" style="margin:0 0 6px">Каждый переключатель — отдельная рассылка своими словами. Выключены все — агент клиентам сам ничего не пишет, только отвечает, когда пишут ему.</p>' +
       sw('winback', 'Вернуть ушедших клиентов', 'Клиент не приходит дольше ' + sel('winback.days', [[45, '45 дней'], [60, '60 дней'], [90, '90 дней'], [120, '120 дней']], s.winback.days) +
-        ' — агент тепло напишет ему и предложит время у его мастера. Не больше ' + sel('winback.per_day', [[3, '3'], [5, '5'], [8, '8'], [15, '15']], s.winback.per_day) + ' в день.', s.winback.on, lock) +
-      sw('fill_gaps', 'Заполнить пустые окна', 'У мастера завтра свободно 3+ часа — агент предложит это время его клиентам, которые давно не были. До ' +
-        sel('fill_gaps.per_day', [[3, '3'], [5, '5'], [10, '10']], s.fill_gaps.per_day) + ' в день.', s.fill_gaps.on, lock) +
-      sw('repeat_review', 'Повтор услуги и отзыв', 'После визита — «спасибо» и просьба оценить от 1 до 5 (оценку 1–3 сразу пришлём вам). ' +
-        (lock ? '' : 'Когда подходит срок повтора — напомнит и предложит время. ') + 'Срок задаётся у услуги: Записи → Услуги → «Напомнить о повторе через».', s.repeat_review.on, false) +
-      (lock ? '<p class="mg-note">' + icon('lock') + 'Писать и звонить клиентам сам агент может на тарифе Beauty Pro. Отчёты и отзывы работают и на вашем тарифе.</p>' : '') +
-      '<p class="muted small">Сообщение — если клиент писал вам в WhatsApp, Telegram или Instagram. Иначе звонок, если номер O! (звонки — минуты с кошелька).</p></div>';
-    html += '<div class="mg-card"><h3 class="mg-h3 first">Отчёты</h3>' +
+        ' и не записан — агент напишет ему одно сообщение и предложит время у его мастера. Тому же клиенту снова — только после его следующего визита. Не больше ' +
+        sel('winback.per_day', [[3, '3'], [5, '5'], [8, '8'], [15, '15']], s.winback.per_day) + ' клиентов в день.', s.winback.on, lock) +
+      sw('fill_gaps', 'Заполнить пустые окна', 'У мастера завтра свободно 3+ часа — агент предложит это время его клиентам, которые не были больше двух недель. До ' +
+        sel('fill_gaps.per_day', [[3, '3'], [5, '5'], [10, '10']], s.fill_gaps.per_day) + ' клиентов в день.', s.fill_gaps.on, lock) +
+      sw('repeat_review', 'Напомнить о повторе услуги', 'Когда подходит срок повтора, агент напишет клиенту и предложит время. Срок задаётся у услуги: Записи → Услуги → «Напомнить о повторе через». ' +
+        'Без срока у услуги ничего не уходит. (Просьба оценить визит — не здесь, а в «Автоматизациях» → «Спасибо после визита».)', s.repeat_review.on, lock) +
+      (lock ? '<p class="mg-note">' + icon('lock') + 'Писать клиентам сам агент может на тарифе Beauty Pro. Отчёты работают и на вашем тарифе.</p>' : '') +
+      '<p class="mg-note">' + icon(ov.calls_allowed ? 'phone' : 'message-circle') + '<span>' + (ov.calls_allowed
+        ? 'Сообщение — в мессенджер клиента или WhatsApp по номеру. Написать некуда — звонок (номер O!, минуты с кошелька).'
+        : 'Только сообщения, без звонков: в настройках агента «Кому бот звонит сам» он звонит только клиенту, который замолчал в переписке.') + '</span></p>' +
+      '<p class="mg-note">' + icon('shield-check') + '<span>Не трогает: записанных вперёд, на паузе, в «не звонить», отказавшихся от рассылок и тех, кто переписывался с вами последние 7 дней. ' +
+      'Пишет с ' + ov.work_hours[0] + ':00 до ' + ov.work_hours[1] + ':00, одному клиенту — не чаще раза в неделю.</span></p></div>';
+    html += '<div class="mg-card' + (anyOn ? '' : ' mg-dim') + '"><h3 class="mg-h3 first">Как выполнять сценарии</h3><div class="mg-seg">' +
+      '<button type="button" data-auto="approve" class="' + (s.autonomy === 'approve' ? 'on' : '') + '"><b>' + icon('circle-check') + 'На одобрение</b><span>В 10:00 присылает список «кому и что написать». Без вашего «Одобрить» никому ничего не уходит. Советуем начать с этого.</span></button>' +
+      '<button type="button" data-auto="auto" class="' + (s.autonomy === 'auto' ? 'on' : '') + '"><b>' + icon('zap') + 'Сам, без одобрения</b><span>Пишет по включённым сценариям сразу, вам — отчёт утром.</span></button></div>' +
+      (anyOn ? '' : '<p class="muted small">Сейчас ни один сценарий не включён — этот выбор ни на что не влияет.</p>') + '</div>';
+    html += '<div class="mg-card"><h3 class="mg-h3 first">Отчёты вам</h3>' +
       sw('morning_report', 'Утренний отчёт', 'Каждый день в ' + sel('morning_report.hour', [[7, '7:00'], [8, '8:00'], [9, '9:00'], [10, '10:00'], [11, '11:00']], s.morning_report.hour) +
         ': записи на сегодня, свободное время, вчерашняя выручка и неявки.', s.morning_report.on, false) +
       sw('weekly_report', 'Итоги недели', 'По понедельникам: выручка к прошлой неделе, мастера, новые клиенты, кто давно не был.', s.weekly_report.on, false) +
@@ -261,6 +284,7 @@
       st.ov.settings = r.data.settings;
       S.toast(msg || 'Сохранено');
       render();
+      loadOverview().then(function (ok) { if (ok) render(); });   // сводка «что получают клиенты» — свежая
     });
   }
 
@@ -331,7 +355,7 @@
       b.addEventListener('click', function () {
         var v = b.getAttribute('data-auto');
         if (v === st.ov.settings.autonomy) return;
-        saveSettings({ autonomy: v }, v === 'auto' ? 'Агент решает сам' : 'Теперь агент ждёт вашего одобрения');
+        saveSettings({ autonomy: v }, v === 'auto' ? 'Агент пишет по сценариям сам' : 'Теперь агент ждёт вашего одобрения');
       });
     });
     S.$$('[data-sw]', root).forEach(function (i) {

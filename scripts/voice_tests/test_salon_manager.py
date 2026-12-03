@@ -47,22 +47,38 @@ def check(name, cond, extra=""):
 
 # ───────────────────────────── часть 1 ─────────────────────────────
 d = sm.settings_of(None)
-check("по умолчанию: сам, сценарии выключены, отчёты включены в 9:00",
-      d["autonomy"] == "auto" and not d["winback"]["on"] and not d["fill_gaps"]["on"] and not d["repeat_review"]["on"]
+check("по умолчанию: на одобрение (03.12.2026), сценарии выключены, отчёты включены в 9:00",
+      d["autonomy"] == "approve" and not d["winback"]["on"] and not d["fill_gaps"]["on"] and not d["repeat_review"]["on"]
       and d["morning_report"] == {"on": True, "hour": 9} and d["weekly_report"]["on"])
 c = sm.clean_settings(d, {"autonomy": "approve", "winback": {"on": True, "days": 5, "per_day": 999},
                           "morning_report": {"hour": 3}, "hack": 1, "fill_gaps": {"on": "yes"}})
 check("правка: пределы и неизвестные поля", c["autonomy"] == "approve" and c["winback"] == {"on": True, "days": 21, "per_day": 50}
       and c["morning_report"]["hour"] == 6 and "hack" not in c and c["fill_gaps"]["on"] is True)
-check("правка: неверная автономность не меняется", sm.clean_settings(d, {"autonomy": "boss"})["autonomy"] == "auto")
+check("правка: неверная автономность не меняется", sm.clean_settings(d, {"autonomy": "boss"})["autonomy"] == "approve")
+check("сценарий repeat — только повтор, просьбу оценить он больше не шлёт (03.12.2026)",
+      sm.SCENARIOS["repeat"] == "Напомнить о повторе услуги" and not hasattr(sm, "review_on") and not hasattr(sm, "review_text"))
 
 
-class B:
-    client_name = "Нурай Асанова"
+class _A:
+    payload = {"day": None, "master": "Айгуль", "service": "Маникюр", "slots": [{"label": "сегодня в 15:00"}]}
+    scenario = "fill_gaps"
 
 
-check("«спасибо» с просьбой оценить 1–5", "Нурай, спасибо" in sm.review_text(B(), "Айгуль")
-      and "от 1 до 5" in sm.review_text(B(), "Айгуль") and "Айгуль" in sm.review_text(B(), "Айгуль"))
+_A.payload = dict(_A.payload, day=sm.now_local().date().isoformat())
+check("окна на сегодня: в инструкции «сегодня», а не «завтра»", "Айгуль сегодня" in sm.build_instruction(_A()),
+      sm.build_instruction(_A()))
+_A.payload = dict(_A.payload, day=(sm.now_local().date() + timedelta(days=1)).isoformat())
+check("окна на завтра: «завтра»", "Айгуль завтра" in sm.build_instruction(_A()))
+
+
+class _Ag:
+    call_initiative = "silence_only"
+    user_id = None
+
+
+check("режим «звонит только когда клиент замолчал» → ИИ-управляющий не звонит", sm.calls_allowed(_Ag()) is False)
+_Ag.call_initiative = "agent"
+check("режим «по решению агента» → может звонить", sm.calls_allowed(_Ag()) is True)
 check("инструкции сценариев: без обещаний скидок, запись в два шага",
       all("create_booking" in t for t in sm.INSTRUCTIONS.values()) and "Скидок" in sm.INSTRUCTIONS["winback"])
 sw = open(os.path.join(ROOT, "backend/static/sw.js"), encoding="utf-8").read()
@@ -193,7 +209,22 @@ db.add(ManagerAction(user_id=u.id, agent_config_id=agent.id, contact_id=recent.i
                      status="done", payload={}, created_at=NOW - timedelta(days=2)))
 db.commit()
 
-agent.manager_settings = sm.clean_settings(sm.settings_of(agent), {"winback": {"on": True}, "repeat_review": {"on": True}})
+opt = contact("Нургуль", "+996555000009")              # давно, но отказалась от рассылок
+visit(opt, 80, cut)
+opt.marketing_opt_out_at = datetime.utcnow()
+chat = contact("Айпери", "+996555000010")              # давно не была, но переписывается на этой неделе
+visit(chat, 80, cut)
+db.add(AgentWhatsAppMessage(agent_config_id=agent.id, agent_contact_id=chat.id, direction="inbound", body="Есть время?",
+                            created_at=datetime.utcnow() - timedelta(days=2)))
+once = contact("Гульнара", "+996555000011")             # «вернуть» ей уже писали 40 дней назад, она так и не пришла
+visit(once, 100, cut)
+db.add(ManagerAction(user_id=u.id, agent_config_id=agent.id, contact_id=once.id, scenario="winback", kind="message",
+                     status="done", payload={}, created_at=NOW - timedelta(days=40)))
+db.commit()
+
+agent.call_initiative = "agent"
+agent.manager_settings = sm.clean_settings(sm.settings_of(agent), {"winback": {"on": True}, "repeat_review": {"on": True},
+                                                                  "autonomy": "auto"})
 db.commit()
 user = db.query(User).get(u.id)
 rows = sm.plan_actions(db, user, agent)
@@ -205,6 +236,8 @@ check("план: вернуть Асель (сообщение), Чолпон (�
 skipped = {"Динара", "Эльмира", "Жаныл", "Зарина", "Курман"}
 check("план: без канала, пауза, «не звонить», записан вперёд, недавно писали — пропуск",
       not ({n for _, n, _ in got} & skipped), got)
+check("план: отказ от рассылок, живая переписка, «вернуть» уже писали после последнего визита — пропуск",
+      not ({n for _, n, _ in got} & {"Нургуль", "Айпери", "Гульнара"}), got)
 check("план: автономно — сразу одобрено", all(a.status == "approved" for a in rows))
 wb = next(a for a in rows if a.scenario == "winback" and names[str(a.contact_id)] == "Асель")
 sl = [bs.parse_start(x["start"]) for x in wb.payload["slots"]]
@@ -215,6 +248,24 @@ rp = next(a for a in rows if a.scenario == "repeat")
 check("повтор: привязан к визиту и сроку", rp.payload["booking_id"] == str(rb.id) and rp.payload["repeat_days"] == 21)
 again = sm.plan_actions(db, user, agent)
 check("повторный план: тех же клиентов снова не берёт", not again, [(a.scenario, names[str(a.contact_id)]) for a in again])
+# агенту можно звонить только «клиент замолчал» → Чолпон (только номер O!) не получает звонок от ИИ-управляющего
+db.query(ManagerAction).filter(ManagerAction.created_at >= NOW - timedelta(minutes=5)).delete()
+agent.call_initiative = "silence_only"
+agent.silence_call_minutes = 30
+db.commit()
+rows2 = sm.plan_actions(db, user, agent)
+got2 = sorted((a.scenario, names[str(a.contact_id)], a.kind) for a in rows2)
+check("режим «звонит только когда клиент замолчал»: никаких звонков от ИИ-управляющего",
+      rows2 and all(k == "message" for _, _, k in got2) and not any(n == "Чолпон" for _, n, _ in got2), got2)
+from backend.services import automations as au  # noqa: E402
+summ = au.client_summary(db, user)
+by_key = {x["key"]: x for x in summ["items"]}
+check("сводка: «давно не был» — ИИ-управляющий, 45+/90+ дней из его настроек, звонки — только «замолчал»",
+      by_key["winback"]["by"] == "manager" and "ИИ-управляющий" in by_key["winback"]["text"]
+      and by_key["repeat"]["by"] == "manager" and "один раз" in summ["calls"], (by_key.get("winback"), summ["calls"]))
+db.query(ManagerAction).filter(ManagerAction.id.in_([a.id for a in rows2])).delete(synchronize_session=False)
+agent.call_initiative = "agent"
+db.commit()
 
 # ── заполнить пустые окна: у Айгуль завтра свободно → её давние клиенты
 db.query(ManagerAction).delete()
@@ -309,7 +360,14 @@ ns = visit(paused, 0, cut, status="no_show")
 ns.start_at, ns.end_at = NOW - timedelta(hours=3), NOW - timedelta(hours=2)
 db.commit()
 due = dict((str(b), k) for b, k in booking_notify.due(db, NOW))
-check("после визита: «спасибо + оценка» (сценарий включён), за неявку — нет",
+check("сценарий «повтор» ИИ-управляющего больше не превращает «спасибо» в «оцените визит» (03.12.2026)",
+      due.get(str(y.id)) == "thanks" and str(ns.id) not in due, due)
+r = cl.put("/api/beauty/automations/thanks", headers=H, json={"enabled": False, "params": {"ask_review": True}})
+check("«спасибо» выключено, галочка «просить оценку» стоит → всё равно ничего", r.status_code == 200
+      and str(y.id) not in dict((str(b), k) for b, k in booking_notify.due(db, NOW)), r.text[:200])
+r = cl.put("/api/beauty/automations/thanks", headers=H, json={"enabled": True})
+due = dict((str(b), k) for b, k in booking_notify.due(db, NOW))
+check("«Спасибо после визита» с оценкой включено → просьба оценить, за неявку — нет",
       due.get(str(y.id)) == "review" and str(ns.id) not in due, due)
 sent_msgs = []
 
@@ -403,11 +461,18 @@ r = cl.put("/api/manager/settings", headers=H, json={"morning_report": {"hour": 
 check("настройки сохраняются", r.status_code == 200 and r.json()["settings"]["morning_report"]["hour"] == 8, r.text[:200])
 user.subscription_plan_id = start.id
 db.commit()
+cl.put("/api/manager/settings", headers=H, json={"winback": {"on": False}})
 r = cl.put("/api/manager/settings", headers=H, json={"winback": {"on": True}})
 check("Beauty Start: клиентские сценарии — 402", r.status_code == 402, r.text[:200])
+db.expire_all()
+cur_rr = sm.settings_of(db.query(AgentConfig).get(agent.id))["repeat_review"]["on"]
 r = cl.put("/api/manager/settings", headers=H, json={"winback": {"on": False}, "fill_gaps": {"on": False},
                                                      "repeat_review": {"on": True}, "morning_report": {"on": True}})
-check("Beauty Start: отзывы и отчёты можно", r.status_code == 200, r.text[:200])
+check("Beauty Start: старое «включено» не мешает сохранить отчёты", cur_rr and r.status_code == 200, (cur_rr, r.text[:200]))
+r = cl.put("/api/manager/settings", headers=H, json={"repeat_review": {"on": False}})
+r2 = cl.put("/api/manager/settings", headers=H, json={"repeat_review": {"on": True}})
+check("Beauty Start: включить «повтор» заново — 402 (сценарий пишет клиентам сам)",
+      r.status_code == 200 and r2.status_code == 402, r2.text[:200])
 ov = cl.get("/api/manager/overview", headers=H).json()
 check("Beauty Start: сценарии недоступны в обзоре", ov["scenarios_available"] is False)
 user.subscription_plan_id = pro.id
@@ -450,6 +515,28 @@ db.query(Booking).filter(Booking.contact_id == caller.id, Booking.start_at > sm.
 db.commit()
 st = asyncio.run(sm.execute_action(db, str(busy.id)))
 check("клиент сейчас переписывается с ботом → действие ждёт, а не «агент решил не писать»", st == "approved", st)
+
+# ── один раз при старте: у кого «повтор и отзыв» включён, а «спасибо» на «Автоматизациях» не трогали — включаем
+#    «спасибо» с оценкой (отзывы не пропадут молча); кто сам выключил «спасибо» — не трогаем
+ag = db.query(AgentConfig).get(agent.id)
+ag.manager_settings = sm.clean_settings(sm.settings_of(ag), {"repeat_review": {"on": True}})
+db.execute(text("DELETE FROM automation_rules WHERE user_id = :u AND key = 'thanks'"), {"u": str(u.id)})
+db.execute(text("DELETE FROM voksy_data_fixes WHERE key = '0312_review_switch'"))
+db.commit()
+app_module._review_switch_once()
+row = db.execute(text("SELECT enabled, params FROM automation_rules WHERE user_id = :u AND key = 'thanks'"),
+                 {"u": str(u.id)}).first()
+check("миграция: «спасибо» с оценкой включено тем, кто просил оценку через ИИ-управляющего",
+      row is not None and row[0] is True and row[1].get("ask_review") is True, row)
+db.execute(text("UPDATE automation_rules SET enabled = FALSE WHERE user_id = :u AND key = 'thanks'"), {"u": str(u.id)})
+db.execute(text("DELETE FROM voksy_data_fixes WHERE key = '0312_review_switch'"))
+db.commit()
+app_module._review_switch_once()
+row = db.execute(text("SELECT enabled FROM automation_rules WHERE user_id = :u AND key = 'thanks'"), {"u": str(u.id)}).first()
+check("миграция: владелец сам выключил «спасибо» — остаётся выключенным", row[0] is False, row)
+app_module._review_switch_once()
+check("миграция: второй раз не запускается (метка)", db.execute(text(
+    "SELECT count(*) FROM voksy_data_fixes WHERE key = '0312_review_switch'")).scalar() == 1)
 
 db.close()
 print(f"ПРОВАЛОВ: {failures}")

@@ -464,16 +464,8 @@ def overview(db: Session, user) -> Dict[str, Any]:
     page = db.query(BookingPage).filter(BookingPage.user_id == user.id).first()
     show = page is not None and sp.profile_of(page).get("show_reviews", True) is not False
     st = automations.states(db, user.id)
-    asking = bool(st["thanks"]["params"].get("ask_review"))
-    manager = False
-    try:
-        if user.agent_mode() == "full":
-            from backend.models.agent_config import AgentConfig
-            from backend.services import salon_manager
-            agent = db.query(AgentConfig).filter(AgentConfig.user_id == user.id).order_by(AgentConfig.created_at).first()
-            manager = agent is not None and salon_manager.review_on(agent)
-    except Exception:
-        db.rollback()
+    # просят оценку только при включённом «Спасибо после визита» с галочкой «просить оценку» (03.12.2026)
+    asking = bool(st["thanks"]["enabled"] and st["thanks"]["params"].get("ask_review"))
     mr = master_ratings(db, user.id)
     masters = []
     for m in bs.resources(db, user.id, active_only=False):
@@ -482,7 +474,7 @@ def overview(db: Session, user) -> Dict[str, Any]:
                         "color": m.color, **(mr.get(str(m.id)) or {"count": 0, "avg": None})})
     masters.sort(key=lambda m: (-(m["count"] > 0), -(m["avg"] or 0), m["name"] or ""))
     return {"rating": rating(db, user.id), "counts": counts(db, user.id), "masters": masters,
-            "asking": asking or manager, "asking_by": "manager" if manager and not asking else ("rule" if asking else None),
+            "asking": asking, "asking_by": "rule" if asking else None,
             "show_on_page": show, "page_path": sp.page_path(page, user.business_niche) if page else None}
 
 

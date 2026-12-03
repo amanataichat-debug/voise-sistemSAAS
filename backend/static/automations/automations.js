@@ -43,9 +43,9 @@
   // ── каркас ──────────────────────────────────────────────────────────────
   function renderShell() {
     root.innerHTML =
-      '<div class="au-head"><div><h2>Сообщения клиентам — сами</h2>' +
-      '<p class="muted">Напоминания, подтверждения, поздравления и приглашения уходят в мессенджер, где клиент писал последним. ' +
-      'Не доставилось — пробуем другой мессенджер и повторяем.</p></div></div>' +
+      '<div class="au-head"><div><h2>Автоматические сообщения клиентам</h2>' +
+      '<p class="muted">Готовые тексты без ИИ: каждый переключатель — одно сообщение. Выключено — это сообщение не уходит никому. ' +
+      'Уходят в мессенджер, где клиент писал последним; не доставилось — пробуем другой и повторяем.</p></div></div>' +
       '<div class="au-tabs" role="tablist">' +
       '<button type="button" class="au-tab" data-tab="rules">' + icon('send') + '<span>Сообщения</span></button>' +
       '<button type="button" class="au-tab" data-tab="queue">' + icon('history') + '<span>Журнал отправок</span></button></div>' +
@@ -81,7 +81,7 @@
     var groups = {};
     d.rules.forEach(function (r) { (groups[r.group] = groups[r.group] || { title: r.group_title, items: [] }).items.push(r); });
     var lim = d.limits;
-    box.innerHTML = Object.keys(groups).map(function (g) {
+    box.innerHTML = summaryHtml(d.summary) + Object.keys(groups).map(function (g) {
       var grp = groups[g];
       return '<section class="au-group"><h3>' + esc(grp.title) +
         '<span class="muted small">' + (g === 'booking' ? 'с ' + hh(d.windows.service[0]) + ' до ' + hh(d.windows.service[1])
@@ -111,6 +111,21 @@
     });
   }
 
+  // «Что сейчас получают клиенты» — одна сводка с «ИИ-управляющим» (03.12.2026)
+  function summaryHtml(sum) {
+    if (!sum || !sum.items || !sum.items.length) return '';
+    var rows = sum.items.map(function (x) {
+      var by = x.by === 'manager' ? '<span class="st-badge info">ИИ-управляющий</span>' : '';
+      return '<li class="au-sum-i' + (x.on ? ' on' : '') + '"><span class="au-sum-dot"></span><b>' + esc(x.stage) + '</b>' +
+        '<span class="au-sum-t">' + esc(x.text) + ' ' + by + '</span></li>';
+    }).join('');
+    return '<section class="au-group"><h3>Что сейчас получают клиенты<span class="muted small">' +
+      (sum.sending ? 'включено: ' + sum.sending : 'сейчас клиентам ничего не уходит автоматически') + '</span></h3>' +
+      '<div class="card au-sum"><ul>' + rows + '</ul>' +
+      (sum.calls ? '<p class="au-sum-calls">' + icon('phone') + '<span>' + esc(sum.calls) + '</span></p>' : '') +
+      '<p class="muted small au-note">Агент в переписке отвечает клиентам всегда — это не рассылка. Отчёты ИИ-управляющего приходят только вам.</p></div></section>';
+  }
+
   function limitSel(key, label, opts, val, fmt) {
     if (opts.indexOf(val) < 0) opts = opts.concat([val]).sort(function (a, b) { return a - b; });
     return '<label class="au-lim"><span>' + esc(label) + '</span><select class="select-native" data-lim="' + key + '">' +
@@ -120,18 +135,22 @@
 
   function ruleRow(r) {
     var s = r.stats || {};
-    var chips = '<span class="au-chip">' + icon('clock') + esc(when(r)) + '</span>';
+    var covered = r.covered_by_manager;
+    var chips = covered ? '<span class="au-chip">' + icon('sparkles') + 'сейчас пишет ИИ-управляющий: ' + esc(r.manager_detail || 'своими словами') + '</span>'
+      : '<span class="au-chip">' + icon('clock') + esc(when(r)) + '</span>';
+    if (!r.enabled && !covered) chips = '<span class="au-chip">выключено — не отправляется</span>' + chips;
     if (s.sent) chips += '<span class="au-chip ok">' + icon('check') + 'отправлено ' + s.sent + ' за 30 дн.</span>';
     if (s.failed) chips += '<span class="au-chip err">не доставлено ' + s.failed + '</span>';
     if (s.pending) chips += '<span class="au-chip">в очереди ' + s.pending + '</span>';
-    var covered = r.covered_by_manager;
     return '<div class="au-rule' + (r.enabled && !covered ? ' on' : '') + '" data-rule="' + esc(r.key) + '">' +
       '<div class="au-main"><div class="au-title">' + esc(r.title) +
       (covered ? ' <span class="st-badge info" title="Этот сценарий включён у ИИ-управляющего — он пишет сам, текстом под клиента">делает ИИ-управляющий</span>' : '') +
       ((r.custom_ru || r.custom_ky) ? ' <span class="st-badge">свой текст</span>' : '') + '</div>' +
       '<div class="au-desc">' + esc(r.desc) + '</div><div class="au-chips">' + chips + '</div></div>' +
-      '<div class="au-side"><label class="switch" title="' + (r.enabled ? 'Выключить' : 'Включить') + '"><input type="checkbox" data-sw="' + esc(r.key) + '"' +
-      (r.enabled ? ' checked' : '') + '><span class="track"></span></label>' +
+      '<div class="au-side">' + (covered
+        ? '<a class="btn btn-sm" href="/static/manager.html#settings" title="Выключите там, если хотите готовый текст отсюда">' + icon('sparkles') + '<span>ИИ-управляющий</span></a>'
+        : '<label class="switch" title="' + (r.enabled ? 'Выключить' : 'Включить') + '"><input type="checkbox" data-sw="' + esc(r.key) + '"' +
+          (r.enabled ? ' checked' : '') + '><span class="track"></span></label>') +
       '<button type="button" class="btn btn-sm" data-edit="' + esc(r.key) + '">' + icon('pencil') + '<span>Настроить</span></button></div></div>';
   }
 
@@ -149,7 +168,11 @@
   function replaceRule(rule) {
     if (!rule) return;
     st.data.rules = st.data.rules.map(function (x) { return x.key === rule.key ? rule : x; });
-    if (st.tab === 'rules') drawRules();
+    // сводка «что получают клиенты» зависит от всех правил — берём свежую с сервера
+    S.api('/api/beauty/automations').then(function (r) {
+      if (r.ok) { st.data.summary = r.data.summary; st.data.rules = r.data.rules; }
+      if (st.tab === 'rules') drawRules();
+    });
   }
 
   // ── окно правила ────────────────────────────────────────────────────────

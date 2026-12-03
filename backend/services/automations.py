@@ -11,7 +11,7 @@
 
 Правила (RULES):
   по записи (service, 08:00–21:00): подтверждение записи, напоминание накануне, напоминание в день визита,
-    «спасибо» после визита (с просьбой оценить 1–5 — галочка или сценарий ИИ-управляющего), «не пришёл»;
+    «спасибо» после визита (с просьбой оценить 1–5 — галочка «просить оценку»; выключено — не уходит ни то, ни другое), «не пришёл»;
   возврат клиентов (marketing, 10:00–20:00, с лимитами и отказом от рассылок): поздравление с ДР, «пора повторить
     услугу» (у услуги «напомнить о повторе через N дней»), «давно не были».
 «Повтор» и «давно не были» пропускаются, если тот же сценарий включён у ИИ-управляющего (Beauty Pro) — он пишет
@@ -69,8 +69,8 @@ RULES: List[Dict[str, Any]] = [
      "ky": "Саламатсызбы[, {имя}]! Сизди {когда} күтөбүз.[ Дарегибиз: {адрес}.]"},
     {"key": "thanks", "group": "booking", "kind": "service", "title": "Спасибо после визита", "default_on": True,
      "legacy": "thanks",
-     "desc": "Через час после визита. С галочкой «просить оценку» — просим оценить визит от 1 до 5 (оценки 1–3 сразу "
-             "приходят вам).",
+     "desc": "Через час после визита. С галочкой «просить оценку» вместо «спасибо» уходит просьба оценить визит от 1 "
+             "до 5 (оценки 1–3 сразу приходят вам). Выключено — после визита не уходит ничего.",
      "params": {"hours": 1, "ask_review": False}, "options": {"hours": [1, 2, 3, 24]},
      "ru": "Спасибо, что пришли к нам[, {имя}]! Будем рады видеть вас снова. Если что-то понравилось или нет, напишите, "
            "нам важно.",
@@ -474,13 +474,11 @@ def due_bookings(db: Session, now: datetime) -> List[Tuple[Any, str]]:
     Состояние правил — по владельцу записи (с учётом старых галочек «напоминания» и «спасибо»)."""
     rows = db.execute(text("""
         SELECT b.id, b.user_id, b.start_at, b.end_at, b.created_at, b.status, b.source, b.visit_id,
-               b.reminder_24h_at, b.reminder_2h_at, b.followup_at, a.manager_settings,
+               b.reminder_24h_at, b.reminder_2h_at, b.followup_at,
                CASE WHEN b.visit_id IS NULL THEN NULL ELSE
                     (SELECT max(x.end_at) FROM bookings x WHERE x.visit_id = b.visit_id AND x.status <> 'cancelled')
                END AS visit_end
         FROM bookings b JOIN booking_pages p ON p.user_id = b.user_id
-        LEFT JOIN agent_contacts c ON c.id = b.contact_id
-        LEFT JOIN agent_configs a ON a.id = c.agent_config_id
         WHERE b.contact_id IS NOT NULL AND b.status IN ('booked', 'confirmed', 'arrived', 'completed', 'no_show')
           AND b.start_at < :max_start AND b.end_at > :min_end
         ORDER BY b.start_at
@@ -505,11 +503,13 @@ def due_bookings(db: Session, now: datetime) -> List[Tuple[Any, str]]:
         elif active and stt["reminder_2h"]["enabled"] and r["reminder_2h_at"] is None \
                 and st - now <= timedelta(hours=h2) and st - now > timedelta(minutes=20) and st - cr >= timedelta(hours=h2 + 1):
             out.append((r["id"], "reminder_2h"))
-        review = bool(stt["thanks"]["params"].get("ask_review")) or bool(
-            ((r["manager_settings"] or {}).get("repeat_review") or {}).get("on"))
+        # «Спасибо» и просьба оценить — ОДИН переключатель «Спасибо после визита» (03.12.2026). Раньше оценку
+        # слали и при выключенном «спасибо»: галочка «просить оценку» или «Повтор услуги и отзыв» у ИИ-управляющего
+        # включали её мимо переключателя — салон всё выключил, а «Оцените визит» продолжало уходить.
+        review = bool(stt["thanks"]["params"].get("ask_review"))
         th = int(stt["thanks"]["params"].get("hours") or 1)
         last_of_visit = r["visit_end"] is None or en >= r["visit_end"]   # визит — после его последней услуги
-        if (stt["thanks"]["enabled"] or review) and r["followup_at"] is None and status != "no_show" and last_of_visit \
+        if stt["thanks"]["enabled"] and r["followup_at"] is None and status != "no_show" and last_of_visit \
                 and timedelta(hours=th) <= now - en <= timedelta(hours=th + 24):
             if not review or status in ("arrived", "completed"):
                 out.append((r["id"], "review" if review else "thanks"))
@@ -845,9 +845,118 @@ def plan(db: Session, now: Optional[datetime] = None) -> int:
 
 # ───────────────────────────── для экрана ─────────────────────────────
 
+def _hours(n) -> str:
+    n = int(n or 0)
+    return f"{n} {_plural_ru(n, 'час', 'часа', 'часов')}"
+
+
+def _plural_ru(n: int, one: str, few: str, many: str) -> str:
+    n = abs(int(n))
+    if 11 <= n % 100 <= 14:
+        return many
+    return one if n % 10 == 1 else few if 2 <= n % 10 <= 4 else many
+
+
+def manager_view(db: Session, user) -> Dict[str, Any]:
+    """Что из рассылок делает ИИ-управляющий (только Beauty Pro / Profi) — для сводки и карточек правил."""
+    out = {"available": False, "approve": False, "winback": None, "repeat": None, "fill_gaps": None, "calls": False}
+    try:
+        if user.agent_mode() != "full":
+            return out
+        from backend.services import salon_manager
+        agent = bs._first_agent(db, user.id)
+        if agent is None:
+            return out
+        cfg = salon_manager.settings_of(agent)
+        out.update(available=True, approve=cfg["autonomy"] == "approve", calls=salon_manager.calls_allowed(agent))
+        if cfg["winback"]["on"]:
+            out["winback"] = {"days": int(cfg["winback"]["days"]), "per_day": int(cfg["winback"]["per_day"])}
+        if cfg["repeat_review"]["on"]:
+            out["repeat"] = {}
+        if cfg["fill_gaps"]["on"]:
+            out["fill_gaps"] = {"per_day": int(cfg["fill_gaps"]["per_day"])}
+    except Exception as e:
+        db.rollback()
+        logger.warning(f"[AUTOMATIONS] manager view: {e}")
+    return out
+
+
+def client_summary(db: Session, user) -> Dict[str, Any]:
+    """«Что сейчас получают клиенты» простыми словами: по шагам (записался → накануне → в день визита → после →
+    не пришёл → давно не был …) — что уйдёт и кто это делает (готовый текст «Автоматизаций» или ИИ-управляющий),
+    плюс кому агент звонит сам. Одна сводка на «Автоматизации» и «ИИ-управляющий» (03.12.2026: владелец «тут
+    ничего не понятно, боюсь включать»)."""
+    stt = states(db, user.id)
+    mg = manager_view(db, user)
+    items: List[Dict[str, Any]] = []
+
+    def add(key, stage, on, text, by=None):
+        items.append({"key": key, "stage": stage, "on": bool(on), "text": text if on else "ничего не уходит",
+                      "by": by if on else None})
+
+    c, r24, r2, th, ns = (stt[k] for k in ("confirm", "reminder_24h", "reminder_2h", "thanks", "no_show"))
+    add("confirm", "Записался", c["enabled"], "подтверждение: когда, услуга, мастер, адрес (если записал бот в "
+        "переписке — он уже подтвердил в чате, второе не шлём)", "auto")
+    add("reminder_24h", "Накануне визита", r24["enabled"],
+        f"напоминание за {_hours(r24['params'].get('hours'))} до визита", "auto")
+    add("reminder_2h", "В день визита", r2["enabled"],
+        f"напоминание за {_hours(r2['params'].get('hours'))} до визита", "auto")
+    add("thanks", "После визита", th["enabled"],
+        f"через {_hours(th['params'].get('hours'))}: «спасибо»"
+        + (" и просьба оценить от 1 до 5" if th["params"].get("ask_review") else ""), "auto")
+    add("no_show", "Не пришёл", ns["enabled"],
+        f"через {_hours(ns['params'].get('hours'))}: предложить другое время", "auto")
+    b = stt["birthday"]
+    add("birthday", "День рождения", b["enabled"], "поздравление" + (f" и подарок: {b['params'].get('gift')}"
+                                                                    if b["params"].get("gift") else ""), "auto")
+    approve = " — только после вашего одобрения" if mg["approve"] else ""
+    if mg["repeat"] is not None:
+        add("repeat", "Пора повторить услугу", True, "ИИ-управляющий пишет своими словами и предлагает время" + approve,
+            "manager")
+    else:
+        add("repeat", "Пора повторить услугу", stt["repeat"]["enabled"], "напоминание готовым текстом", "auto")
+    if mg["winback"] is not None:
+        w = mg["winback"]
+        add("winback", "Давно не был", True, f"не был {w['days']}+ дней — ИИ-управляющий пишет одно сообщение, "
+            f"до {w['per_day']} клиентов в день" + approve, "manager")
+    else:
+        wp = stt["winback"]["params"]
+        add("winback", "Давно не был", stt["winback"]["enabled"],
+            f"не был {int(wp.get('days') or 60)} дней — одно сообщение готовым текстом", "auto")
+    if mg["available"]:
+        f = mg["fill_gaps"]
+        add("fill_gaps", "У мастера пустые окна", f is not None,
+            (f"ИИ-управляющий предлагает окна давним клиентам мастера, до {f['per_day']} в день" + approve) if f else "",
+            "manager")
+    return {"items": items, "calls": calls_line(db, user), "manager_calls": mg["calls"],
+            "sending": sum(1 for x in items if x["on"])}
+
+
+def calls_line(db: Session, user) -> str:
+    """Кому агент звонит сам — одной строкой для владельца (настройка «Кому бот звонит сам», call_policy)."""
+    try:
+        from backend.services import call_policy, silence_call
+        agent = bs._first_agent(db, user.id)
+        if agent is None:
+            return "Агента нет — никто никому не звонит."
+        mins = silence_call.minutes_of(agent)
+        if call_policy.silence_only(agent) or user.agent_mode() != "full":   # Старт / Beauty AI сами не звонят
+            if mins:
+                return (f"Агент сам звонит только один раз: клиент замолчал во время записи в переписке дольше {mins} мин. "
+                        "Не взял трубку — больше не звонит и не пишет, ждёт, пока клиент напишет сам.")
+            return "Агент сам никому не звонит — только отвечает на сообщения и входящие звонки."
+        return ("Агент может звонить сам по своему решению (настройка агента «Кому бот звонит сам» → «по решению "
+                "агента»)." + (f" Плюс звонок, если клиент замолчал в переписке дольше {mins} мин." if mins else ""))
+    except Exception as e:
+        db.rollback()
+        logger.warning(f"[AUTOMATIONS] calls line: {e}")
+        return ""
+
+
 def overview(db: Session, user) -> Dict[str, Any]:
     stt = states(db, user.id)
     stats = nq.stats(db, user.id)
+    mg = manager_view(db, user)
     out = []
     for r in RULES:
         if r.get("hidden"):
@@ -867,9 +976,15 @@ def overview(db: Session, user) -> Dict[str, Any]:
         }
         if r.get("manager") and manager_covers(db, user, r["key"]):
             item["covered_by_manager"] = True
+            if r["key"] == "winback" and mg["winback"]:
+                item["manager_detail"] = (f"не был {mg['winback']['days']}+ дней, до {mg['winback']['per_day']} в день"
+                                          + (", после вашего одобрения" if mg["approve"] else ""))
+            elif r["key"] == "repeat":
+                item["manager_detail"] = "когда подходит срок у услуги" + (", после вашего одобрения" if mg["approve"] else "")
         if r["key"] == "thanks":
             item["review_text_ru"] = stt["review"]["template_ru"]
             item["review_text_ky"] = stt["review"]["template_ky"]
         out.append(item)
-    return {"rules": out, "limits": limits_for(db, user.id), "placeholders": [{"key": k, "title": t} for k, t in PLACEHOLDERS],
+    return {"rules": out, "limits": limits_for(db, user.id), "summary": client_summary(db, user),
+            "placeholders": [{"key": k, "title": t} for k, t in PLACEHOLDERS],
             "windows": {"service": list(nq.SERVICE_WINDOW), "marketing": list(nq.MARKETING_WINDOW)}}

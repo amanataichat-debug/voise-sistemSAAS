@@ -94,7 +94,7 @@
       '<span class="switch"><input type="checkbox" id="rw-show"' + (ov.show_on_page ? ' checked' : '') + '><span class="track"></span></span></label></div>' +
       (ov.counts.pending && st.status === 'pending' ? '<button type="button" class="rw-alert" id="rw-jump">' + icon('circle-alert') + '<span>' +
         ov.counts.pending + ' ' + plural(ov.counts.pending, 'отзыв ждёт', 'отзыва ждут', 'отзывов ждут') + ' проверки</span>' + icon('chevron-down') + '</button>' : '') +
-      (!ov.asking ? '<div class="rw-warn">' + icon('info') + '<span>Клиентов сейчас не просят оценить визит. Включите «Просить оценку визита» в правиле «Спасибо после визита» — ' +
+      (!ov.asking ? '<div class="rw-warn">' + icon('info') + '<span>Клиентов сейчас не просят оценить визит. Чтобы просили: «Автоматизации» → включите «Спасибо после визита» и в «Настроить» отметьте «Просить оценку визита» — ' +
         'клиент получит сообщение со ссылкой на звёзды. <a href="/static/automations.html">Открыть автоматизации</a></span></div>' : '') +
       '<div class="rw-top">' +
       '<div class="card rw-sum"><div class="rw-big"><b>' + rate(rt.avg) + '</b>' + stars(rt.avg) + '<span class="muted small">' +
