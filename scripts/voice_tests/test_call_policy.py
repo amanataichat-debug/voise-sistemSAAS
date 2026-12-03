@@ -246,7 +246,7 @@ check("планировщик: звонок «клиент замолчал» �
 check("планировщик: второй канал после недозвона — нет", cp.task_block_reason(t_switch, agent, ka) == "calls_off")
 check("планировщик: команда владельца — звоним", cp.task_block_reason(t_owner, agent, ka) is None)
 check("прогрев: при «только один звонок» не шлём", not cp.warmup_allowed(t_model, agent, ka))
-agent.call_initiative = None
+agent.call_initiative = "agent"
 check("прогрев: звонок «клиент замолчал» / повтор системы — не шлём", not cp.warmup_allowed(t_silence, agent, ka)
       and not cp.warmup_allowed(Task(description="Поставлено системой: после недозвона"), agent, ka))
 check("прогрев: обычный звонок агента в режиме «по решению агента» — можно", cp.warmup_allowed(t_model, agent, ka))
@@ -374,6 +374,49 @@ bot_b = bs.create_booking(db, u, start=(st2 + timedelta(hours=4)).isoformat(), s
                           client_name="Алина", client_phone="+996555123999", contact_id=old.id, source="bot")
 db.commit()
 check("бот: id карточки главнее номера", str(bot_b.contact_id) == str(old.id))
+
+# ── «Массаж и СПА» по умолчанию: один звонок; после недозвона и записи — тишина ──
+agent2 = AgentConfig(user_id=u.id, name="Второй", silence_call_minutes=30, call_window_enabled=False, is_active=True)
+db.add(agent2)
+db.commit()
+check("ниша «Массаж и СПА», настройку не трогали → «только один звонок»", cp.silence_only(agent2) and cp.is_auto_mode(agent2))
+agent2.call_initiative = "agent"
+db.commit()
+check("владелец выбрал «по решению агента» — так и остаётся", not cp.silence_only(agent2))
+db.delete(agent2)
+db.commit()
+
+nina = contact("Нина", "+996700222333")
+base = {"surface": "postcall", "current_contact_id": str(nina.id), "user": u, "user_id": str(u.id),
+        "agent_config_id": str(agent.id), "agent_config": agent}
+miss = dict(base, call_direction="outbound", call_status="no_answer")
+args = {"agent_contact_id": str(nina.id), "message": "Не смогли до вас дозвониться"}
+check("недозвон: написать клиенту в WhatsApp — отказ", cp.tool_refusal("whatsapp_send_message", args, miss, db)
+      == cp.MISSED_CALL_SEND_REFUSAL)
+check("звонок состоялся: написать можно", cp.tool_refusal("whatsapp_send_message", args,
+                                                          dict(miss, call_status="answered"), db) is None)
+check("переписка: отвечать можно", cp.tool_refusal("whatsapp_send_message", args,
+                                                   dict(base, call_direction="whatsapp_inbound"), db) is None)
+check("отложенное сообщение «напишу позже» — отказ", cp.tool_refusal("schedule_telegram_message", args,
+                                                                     dict(base, call_direction="whatsapp_inbound"), db)
+      == cp.LATER_MESSAGE_REFUSAL)
+out = json.loads(asyncio.run(agent_tools.execute_tool("whatsapp_send_message", args, miss, db)))
+check("execute_tool: после недозвона сообщение не уходит", not out.get("ok") and "не взял трубку" in (out.get("error") or ""), out)
+
+from backend.services import sales_funnel  # noqa: E402
+check("салон: бот сам не «дожимает» (оживление, касания, подогрев)", cp.no_followups(agent))
+anna = contact("Анна", "+996700444555")
+anna.status = "active"
+db.commit()
+wa(anna, "inbound", "Запишите на массаж спины завтра в 18:00", 26 * 60)
+wa(anna, "outbound", "Записала вас, ждём завтра в 18:00 🌿", 25 * 60)
+check("без записи: «оживление» сработало бы (для сравнения)", sales_funnel.reengage_action(db, anna) is not None)
+book(anna, 1, "18:00")
+check("записанной клиентке «оживление» не пишет", sales_funnel.reengage_action(db, anna) is None)
+check("записанной клиентке «клиент замолчал» не звоним", silence_call.due(db, agent, anna, now) is None)
+sent.clear()
+n = asyncio.run(sales_funnel.run_nurture(db))
+check("проход воронки у салона — ни одного сообщения", n == 0 and not sent, (n, sent))
 
 # ── API: настройки сохраняются ──
 from fastapi.testclient import TestClient  # noqa: E402

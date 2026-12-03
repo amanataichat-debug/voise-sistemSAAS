@@ -143,6 +143,8 @@ def due(db, agent, contact, now: Optional[datetime] = None) -> Optional[dict]:
         return None              # клиент просил не звонить / не писать (03.12.2026)
     if _called_recently(contact, now):
         return None              # один звонок «клиент замолчал» в неделю — дальше только переписка
+    if call_policy.has_booking_soon(db, contact, days_back=0):
+        return None              # клиент уже записан — записанным не звоним (03.12.2026)
     msgs = last_messages(db, contact.id)
     last, last_in = msgs["last"], msgs["last_in"]
     if last is None or last["direction"] != "outbound" or last_in is None:

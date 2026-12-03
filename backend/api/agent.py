@@ -965,6 +965,7 @@ def _agent_to_dict(agent: AgentConfig) -> dict:
         "voice_goal_default": _voice_goal_default(agent),
         "silence_call_minutes": getattr(agent, "silence_call_minutes", None) or 0,
         "call_initiative": _call_policy.mode_of(agent),
+        "call_initiative_auto": _call_policy.is_auto_mode(agent) and _call_policy.mode_of(agent) == "silence_only",
         "intimate_guard": _intimate_guard.enabled(agent),
         "intimate_guard_auto": getattr(agent, "intimate_guard", None) is None,
         "forbidden_words": getattr(agent, "forbidden_words", None) or "",
@@ -1308,7 +1309,7 @@ async def update_agent(
         val = (update_data.pop('call_initiative') or 'agent').strip()
         if val not in _call_policy.MODES:
             raise HTTPException(status_code=400, detail="Звонки агента: «agent» или «silence_only»")
-        agent.call_initiative = None if val == 'agent' else val
+        agent.call_initiative = val   # «agent» храним явно: у ниши «Массаж и СПА» пусто = «только один звонок»
     if 'intimate_guard' in update_data:
         agent.intimate_guard = update_data.pop('intimate_guard')
     if 'forbidden_words' in update_data:

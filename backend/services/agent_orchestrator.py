@@ -2080,6 +2080,7 @@ AGENT_CONTACT_ID: {str(agent_contact.id)}{situation_text}
             "surface": "postcall",  # тариф Старт «только отвечает»: клиентский контур
             "current_contact_id": str(agent_call.agent_contact_id) if agent_call.agent_contact_id else None,
             "call_direction": (call_direction or "outbound").lower(),
+            "call_status": call_status,   # недозвон → при «только один звонок» клиенту не пишем (call_policy)
         }
 
         messages: List[Dict[str, Any]] = [
@@ -2362,6 +2363,7 @@ AGENT_CONTACT_ID: {str(agent_contact.id)}{situation_text}
                 "surface": "postcall",  # тариф Старт «только отвечает»: клиентский контур
                 "current_contact_id": str(agent_call.agent_contact_id) if agent_call.agent_contact_id else None,
                 "call_direction": (call_direction or "outbound").lower(),
+                "call_status": call_status,   # недозвон → при «только один звонок» клиенту не пишем (call_policy)
             }
 
             post_call_decision = None

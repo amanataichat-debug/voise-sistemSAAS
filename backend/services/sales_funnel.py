@@ -310,6 +310,8 @@ def reengage_action(db: Session, contact, now: Optional[datetime] = None) -> Opt
     from backend.services import agent_pause, call_policy
     if agent_pause.is_paused(contact) or call_policy.asked_no_messages(contact):
         return None   # пауза / клиент просил не писать ему (03.12.2026)
+    if call_policy.has_booking_soon(db, contact):
+        return None   # клиент записан или только что был — он не «замолчавший лид» (03.12.2026)
     last = _latest_message(db, contact.id)
     if last is None or last["direction"] != "outbound":
         return None  # переписки нет или клиент написал последним — его разбирает обычный поток
@@ -491,6 +493,9 @@ async def run_nurture(db: Session) -> int:
         try:
             if agent_mode.mode_for_agent(db, agent) not in (agent_mode.FULL, agent_mode.REACTIVE):
                 continue
+            from backend.services import call_policy
+            if call_policy.no_followups(agent):
+                continue   # салон / «только один звонок»: бот сам не дожимает (03.12.2026)
             try:
                 done += await run_reengage(db, agent)
             except Exception as e:

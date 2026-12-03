@@ -26,7 +26,7 @@
    не просьба навсегда. Клиент сам вернулся к переписке позже RESUME_AFTER — запрет снимается.
 """
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple
 
 from backend.core.logging import get_logger
@@ -45,9 +45,25 @@ REASON_SILENCE_ONLY = "владелец разрешил агенту тольк
 REASON_CLIENT_ASKED = "клиент просил ему не звонить"
 
 
+# Ниши, где по умолчанию (настройку не трогали) агент сам звонит только один раз и после записи и
+# недозвона клиента не беспокоит (владелец 03.12.2026: «массаж, спа — мимолётные продажи, дожимать нельзя»)
+AUTO_SILENCE_NICHES = ("massage_spa",)
+
+
 def mode_of(agent) -> str:
     v = (getattr(agent, "call_initiative", None) or "").strip()
-    return v if v in MODES else "agent"
+    if v in MODES:
+        return v
+    if agent is not None:
+        from backend.services.intimate_guard import _owner_niche
+        if _owner_niche(agent) in AUTO_SILENCE_NICHES:
+            return "silence_only"
+    return "agent"
+
+
+def is_auto_mode(agent) -> bool:
+    """Настройку не трогали — действует значение по нише."""
+    return not (getattr(agent, "call_initiative", None) or "").strip()
 
 
 def silence_only(agent) -> bool:
@@ -202,15 +218,43 @@ def can_initiate_call(agent, contact) -> Tuple[bool, str]:
     return True, ""
 
 
+LATER_MESSAGE_REFUSAL = (
+    "Владелец настроил: бот сам клиенту позже не пишет — только отвечает на его сообщения. Не ставь "
+    "отложенное сообщение и не обещай написать позже."
+)
+MISSED_CALL_SEND_REFUSAL = (
+    "Клиент не взял трубку. По настройке владельца после недозвона клиенту ничего не пишем и больше не "
+    "звоним — ждём, пока он сам напишет. Ничего не отправляй."
+)
+
+
+def _voice_outbound_missed(context: dict) -> bool:
+    """Разбор исходящего звонка, на который клиент не ответил."""
+    from backend.services.agent_orchestrator import MESSAGE_DIRECTIONS
+    direction = (context.get("call_direction") or "outbound").lower()
+    if direction in MESSAGE_DIRECTIONS or "inbound" in direction:
+        return False
+    status = context.get("call_status")
+    return status is not None and str(status).lower() != "answered"
+
+
 def tool_refusal(tool_name: str, tool_args: dict, context: dict, db) -> Optional[str]:
-    """Отказ инструменту звонка в разборе звонка/переписки и в приёме заявок (не в чате владельца)."""
-    if tool_name not in CALL_TOOLS or context.get("surface") not in AGENT_SURFACES:
+    """Отказ инструменту в разборе звонка/переписки и в приёме заявок (не в чате владельца): звонок,
+    отложенное сообщение, сообщение клиенту после недозвона."""
+    if context.get("surface") not in AGENT_SURFACES:
+        return None
+    from backend.services.agent_mode import SEND_TOOLS
+    if tool_name not in CALL_TOOLS and tool_name != "schedule_telegram_message" and tool_name not in SEND_TOOLS:
         return None
     try:
         agent = context.get("agent_config")
         if agent is None:
             from backend.models.agent_config import AgentConfig
             agent = db.query(AgentConfig).filter(AgentConfig.id == context.get("agent_config_id")).first()
+        if tool_name in SEND_TOOLS:
+            return MISSED_CALL_SEND_REFUSAL if silence_only(agent) and _voice_outbound_missed(context) else None
+        if tool_name == "schedule_telegram_message":
+            return LATER_MESSAGE_REFUSAL if silence_only(agent) else None
         if tool_name == "bulk_schedule_calls":
             return SILENCE_ONLY_REFUSAL if silence_only(agent) else None
         contact = None
@@ -226,6 +270,39 @@ def tool_refusal(tool_name: str, tool_args: dict, context: dict, db) -> Optional
     except Exception as e:  # noqa: BLE001 — проверка не должна ронять разбор
         logger.warning(f"[CALL-POLICY] check failed for {tool_name}: {e}")
         return None
+
+
+def no_followups(agent) -> bool:
+    """Бот сам не «дожимает» (касания воронки, оживление замолчавших, понедельничный подогрев):
+    «только один звонок» или салон Voksy Beauty — там продажи мимолётные (владелец 03.12.2026)."""
+    if agent is None:
+        return False
+    if silence_only(agent):
+        return True
+    try:
+        from sqlalchemy.orm import object_session
+        from backend.models.user import User
+        from backend.services import plan_catalog
+        s = object_session(agent)
+        user = s.query(User).filter(User.id == agent.user_id).first() if s is not None else None
+        return bool(user is not None and plan_catalog.is_beauty_user(user))
+    except Exception:
+        return False
+
+
+def has_booking_soon(db, contact, days_back: int = 3) -> bool:
+    """У клиента есть запись впереди или визит за последние дни — он записан, его не «оживляем»."""
+    if contact is None:
+        return False
+    try:
+        from backend.models.booking import Booking, ACTIVE_STATUSES
+        since = datetime.now(timezone.utc) - timedelta(days=days_back)
+        return db.query(Booking.id).filter(
+            Booking.contact_id == contact.id, Booking.status.in_(list(ACTIVE_STATUSES)),
+            Booking.start_at >= since).first() is not None
+    except Exception:
+        db.rollback()
+        return False
 
 
 def task_block_reason(task, agent, contact) -> Optional[str]:

@@ -243,6 +243,9 @@ async def _run_monday_nurture(db: Session) -> int:
             # Писать первым может только автономный агент (Profi); Старт только отвечает
             if agent_mode.mode_for_agent(db, agent) != agent_mode.FULL:
                 continue
+            from backend.services import call_policy
+            if call_policy.no_followups(agent):
+                continue   # салон / «только один звонок»: бот сам не пишет (03.12.2026)
             candidates = _nurture_candidates(agent, db)
             if not candidates or not claim_agent_job(db, agent.id, "monday_nurture", today):
                 continue
