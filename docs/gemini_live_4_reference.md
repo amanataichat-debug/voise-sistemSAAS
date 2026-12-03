@@ -43,6 +43,8 @@ python scripts/test_gemini_live.py --model gemini-4-live --model gemini-3.8-live
 python scripts/gemini_voices.py --find --lang ky
 python scripts/gemini_voices.py --find --lang ru --gender female
 python scripts/gemini_voices.py --sample <ИМЯ> --lang ky
+python scripts/gemini_voices.py --sample Aoede Kore <ИМЯ> --lang ky          # несколько голосов → одна страница со всеми записями
+python scripts/gemini_voices.py --sample <ИМЯ> --lang ky --codes ky,kk,tr,none  # меняет ли язык голоса произношение
 python scripts/gemini_voices.py --latency Aoede <ИМЯ> --lang ky --rounds 6
 python scripts/gemini_voices.py --add <ИМЯ> --title "<подпись>"
 ```
@@ -53,6 +55,9 @@ python scripts/gemini_voices.py --add <ИМЯ> --title "<подпись>"
 Aoede и Kore — через 0,62–0,79 с. Это по одному замеру на голос; повторить с `--latency` (несколько реплик подряд,
 голоса по кругу) — на звонке это время прибавляется к каждому ответу. Оценка акцента моделью «слуха» (`gpt-audio`)
 оказалась неустойчивой: один и тот же голос в разных прогонах был и первым, и последним, так что выбирать на слух.
+Вердикт владельца после первой пробы: тембр голосов библиотеки лучше, но по-кыргызски они звучат хуже классических.
+Второй раунд: классические голоса на кыргызском, голоса библиотеки с разными `languageCode` (ky / kk / tr / без поля),
+все — на русском, и замер задержки.
 
 Потом тест-звонки на карточке с Voksy Live Go: по-кыргызски и по-русски (акцент, ударения, переход между языками),
 короткие «ооба / жок / да» на шумной линии, перебивания.

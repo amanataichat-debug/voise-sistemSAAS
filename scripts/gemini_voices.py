@@ -10,6 +10,8 @@
     python scripts/gemini_voices.py --find --lang ky --lang kk --lang ru   # несколько языков подряд
     python scripts/gemini_voices.py --sample NAME --lang ky        # послушать: голос говорит фразу (ссылка на 7 дней)
     python scripts/gemini_voices.py --sample NAME --text "Саламатсызбы! …"
+    python scripts/gemini_voices.py --sample Aoede Kore Leda Puck --lang ky        # несколько голосов → одна страница
+    python scripts/gemini_voices.py --sample Aoede --lang ky --codes ky,ky-KG,kk,none  # влияет ли язык голоса
     python scripts/gemini_voices.py --latency Aoede ru-ru-podcaster-1 --lang ky --rounds 6   # задержка ответа голоса
     python scripts/gemini_voices.py --add NAME [NAME …]            # открыть владельцам (данные голоса — из библиотеки)
     python scripts/gemini_voices.py --add NAME --title "Айзада — Бишкек" --gender f
@@ -223,7 +225,7 @@ def disable(names) -> None:
 
 def _setup(model: str, voice: str, lang: str) -> dict:
     speech = {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}
-    if lang:
+    if lang and lang.lower() not in ("none", "off"):
         speech["languageCode"] = lang
     return {"model": f"models/{model}",
             "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": speech},
@@ -268,41 +270,131 @@ async def _say(ws, text: str):
     return pcm, said, first_at
 
 
-async def sample(args) -> None:
-    """Открыть сессию gemini-4-live с голосом и языком, попросить сказать фразу дословно, сохранить WAV."""
-    import websockets
-    key = _key(args)
-    lang = (args.lang or ["ky"])[0]
-    text = args.text or SAMPLE_TEXT.get(lang.split("-")[0], SAMPLE_TEXT["ru"])
-    async with websockets.connect(f"{WS_URL}?key={key}", max_size=15 * 1024 * 1024, open_timeout=20) as ws:
-        if not await _open(ws, _setup(args.model, args.sample, lang)):
-            return
-        pcm, said, first_at = await _say(ws, text)
-    if not pcm:
-        print("Звука нет")
-        return
+def _wav(pcm: bytes) -> bytes:
     buf = io.BytesIO()
     with wave.open(buf, "wb") as w:
         w.setnchannels(1)
         w.setsampwidth(2)
         w.setframerate(24000)
         w.writeframes(pcm)
-    name = f"{args.sample}-{lang}-{int(time.time())}.wav"
-    path = os.path.join(args.out, name)
-    os.makedirs(args.out, exist_ok=True)
-    with open(path, "wb") as f:
-        f.write(buf.getvalue())
-    print(f"Голос {args.sample}, язык {lang}: {len(pcm) / 48000:.1f} с звука, первый звук через {first_at:.2f} с")
-    print(f"Сказал: «{said.strip()}»")
-    print(f"Файл: {path}")
+    return buf.getvalue()
+
+
+async def _sample_one(key: str, model: str, voice: str, code: str, text: str) -> dict:
+    """Одна запись: голос `voice` с языком голоса `code` («none» — поле не передаётся) говорит `text`."""
+    import websockets
+    res = {"voice": voice, "code": code, "pcm": b"", "said": "", "first_at": None, "error": ""}
+    try:
+        async with websockets.connect(f"{WS_URL}?key={key}", max_size=15 * 1024 * 1024, open_timeout=20) as ws:
+            await ws.send(json.dumps({"setup": _setup(model, voice, code)}))
+            try:
+                first = json.loads(await asyncio.wait_for(ws.recv(), timeout=15))
+            except websockets.exceptions.ConnectionClosed as exc:
+                res["error"] = f"Google закрыл сессию: код {exc.code}, «{exc.reason}»"
+                return res
+            if "setupComplete" not in first:
+                res["error"] = json.dumps(first, ensure_ascii=False)[:300]
+                return res
+            res["pcm"], res["said"], res["first_at"] = await _say(ws, text)
+    except Exception as exc:  # сеть, таймаут открытия
+        res["error"] = f"{type(exc).__name__}: {exc}"
+    if not res["pcm"] and not res["error"]:
+        res["error"] = "звука нет"
+    return res
+
+
+def _page(lang: str, text: str, model: str, rows: list) -> str:
+    """Одна страница со всеми записями: слушать подряд и сравнивать (телефон и компьютер)."""
+    import html as h
+    try:
+        labels = gv.labels()
+    except Exception:
+        labels = {}
+    body = []
+    for r in rows:
+        label = labels.get(r["voice"], "")
+        src = r.get("url") or r.get("file")  # без R2 — файл рядом со страницей
+        if src:
+            meta = f"{r['seconds']:.1f} с звука · первый звук через {r['first_at']:.2f} с"
+            player = f'<audio controls preload="none" src="{h.escape(src)}"></audio>'
+            said = f'<div class="said">Сказал: «{h.escape(r["said"].strip())}»</div>'
+        else:
+            meta, player, said = "", "", f'<div class="err">Не записалось: {h.escape(r.get("error") or "")}</div>'
+        body.append(
+            f'<div class="row"><div class="head"><b>{h.escape(r["voice"])}</b> '
+            f'<span class="code">язык голоса: {h.escape(r["code"])}</span></div>'
+            f'<div class="label">{h.escape(label)}</div><div class="meta">{h.escape(meta)}</div>{player}{said}</div>')
+    return (
+        '<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">'
+        f'<title>Голоса Gemini — {h.escape(lang)}</title><style>'
+        'body{font:16px/1.4 -apple-system,Segoe UI,Roboto,sans-serif;margin:0;padding:16px;background:#f5f7fb;color:#111}'
+        'h1{font-size:20px;margin:0 0 6px}.text{color:#444;margin:0 0 16px}'
+        '.row{background:#fff;border-radius:12px;padding:12px 14px;margin:0 0 10px;box-shadow:0 1px 3px #0001}'
+        '.head b{font-size:17px}.code{color:#2a5ce8;font-size:13px;margin-left:6px}.label{color:#555;font-size:14px}'
+        '.meta{color:#777;font-size:13px;margin:2px 0 6px}audio{width:100%}.said{color:#555;font-size:13px;margin-top:4px}'
+        '.err{color:#b00020}</style></head><body>'
+        f'<h1>Голоса Gemini · {h.escape(model)} · {h.escape(lang)}</h1>'
+        f'<p class="text">Фраза: «{h.escape(text)}»</p>{"".join(body)}</body></html>')
+
+
+async def sample(args) -> None:
+    """Голоса говорят одну фразу (gemini-4-live, язык голоса `--lang` или каждый из `--codes`): WAV в --out,
+    ссылка на каждую запись и одна страница со всеми записями для сравнения (R2, 7 дней)."""
+    key = _key(args)
+    lang = (args.lang or ["ky"])[0]
+    text = args.text or SAMPLE_TEXT.get(lang.split("-")[0], SAMPLE_TEXT["ru"])
+    codes = [c.strip() for c in (args.codes or lang).split(",") if c.strip()] or [lang]
     try:
         from backend.services.r2_storage import R2StorageService as R2
-        if R2.objects_available():
-            r2_key = f"bench/gemini-voices/{name}"
-            if await R2.put_object(r2_key, buf.getvalue(), "audio/wav"):
-                print(f"Послушать (7 дней): {R2.presigned_url(r2_key, 7 * 24 * 3600, filename=name)}")
-    except Exception as exc:
-        print(f"(ссылка не создана: {exc})")
+        r2_ok = R2.objects_available()
+    except Exception:
+        R2, r2_ok = None, False
+    os.makedirs(args.out, exist_ok=True)
+    stamp = int(time.time())
+    rows = []
+    for voice in args.sample:
+        for code in codes:
+            r = await _sample_one(key, args.model, voice, code, text)
+            rows.append(r)
+            if r["error"]:
+                print(f"Голос {voice}, язык {code}: ПРОВАЛ: {r['error']}")
+                continue
+            r["seconds"] = len(r["pcm"]) / 48000
+            print(f"Голос {voice}, язык {code}: {r['seconds']:.1f} с звука, первый звук через {r['first_at']:.2f} с")
+            print(f"Сказал: «{r['said'].strip()}»")
+            name = f"{voice}-{code}-{stamp}.wav"
+            data = _wav(r["pcm"])
+            path = os.path.join(args.out, name)
+            with open(path, "wb") as f:
+                f.write(data)
+            r["file"] = name
+            print(f"Файл: {path}")
+            if r2_ok:
+                try:
+                    r2_key = f"bench/gemini-voices/{name}"
+                    if await R2.put_object(r2_key, data, "audio/wav"):
+                        r["url"] = R2.presigned_url(r2_key, 7 * 24 * 3600, filename=name)
+                        print(f"Послушать (7 дней): {r['url']}")
+                except Exception as exc:
+                    print(f"(ссылка не создана: {exc})")
+    if len(rows) > 1:
+        page = _page(lang, text, args.model, rows)
+        name = f"compare-{lang}-{stamp}.html"
+        with open(os.path.join(args.out, name), "w", encoding="utf-8") as f:
+            f.write(page)
+        url = None
+        if r2_ok:
+            try:
+                r2_key = f"bench/gemini-voices/{name}"
+                if await R2.put_object(r2_key, page.encode("utf-8"), "text/html; charset=utf-8"):
+                    url = R2.presigned_url(r2_key, 7 * 24 * 3600)
+            except Exception as exc:
+                print(f"(страница не загружена: {exc})")
+        ok = sum(1 for r in rows if not r["error"])
+        print(f"\nЗаписей: {ok} из {len(rows)}.")
+        print(f"Все записи на одной странице (7 дней): {url}" if url
+              else f"Страница: {os.path.join(args.out, name)}")
 
 
 async def latency(args) -> None:
@@ -360,7 +452,8 @@ def main() -> None:
     ap.add_argument("--stats", action="store_true", help="сводка библиотеки: языки, регионы, близкие к нам голоса")
     ap.add_argument("--type", default="prebuilt", help="prebuilt (по умолчанию) | replicated | prompted")
     ap.add_argument("--limit", type=int, default=60)
-    ap.add_argument("--sample", metavar="NAME", help="озвучить фразу этим голосом")
+    ap.add_argument("--sample", nargs="+", metavar="NAME", help="озвучить фразу этими голосами (одна страница со всеми)")
+    ap.add_argument("--codes", help="языки голоса через запятую для сравнения, напр. ky,ky-KG,kk,none (по умолчанию --lang)")
     ap.add_argument("--text")
     ap.add_argument("--latency", nargs="+", metavar="NAME", help="замерить задержку ответа этих голосов")
     ap.add_argument("--rounds", type=int, default=6, help="реплик на голос для --latency")
