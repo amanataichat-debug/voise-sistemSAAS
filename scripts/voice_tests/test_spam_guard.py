@@ -93,8 +93,8 @@ check("инструмент есть в разборе входящего", "blo
 check("инструмент есть в чате владельца", "block_spam_contact" in names(at.AGENT_CHAT_TOOLS))
 check("инструмент в карте исполнителя", at._TOOL_MAP.get("block_spam_contact") == "fn_block_spam_contact")
 tool = next(t for t in at.AGENT_POSTCALL_TOOLS if t.get("name") == "block_spam_contact")
-check("причины: допрос про устройство, троллинг, реклама, оскорбления",
-      set(tool["parameters"]["properties"]["reason"]["enum"]) == {"tech_probe", "troll", "spam_ad", "abuse"})
+check("причины: допрос про устройство, троллинг, реклама, оскорбления, интим-намёки",
+      set(tool["parameters"]["properties"]["reason"]["enum"]) == {"tech_probe", "troll", "spam_ad", "abuse", "intimate"})
 d = tool["description"]
 check("в описании сказано, когда НЕ блокировать (клиент попутно спросил)",
       "НЕ применяй" in d and "наша разработка" in d, d[:80])
