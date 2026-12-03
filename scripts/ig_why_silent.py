@@ -13,6 +13,8 @@
   3. ЖИВОЙ срез из Instagram (тем же путём, что поллер): свой аккаунт, список диалогов, последние
      сообщения каждого — кто написал (клиент / мы), и видел ли тред поллер;
   4. по каждому диалогу — карточку, паузу бота, разборы агента и вывод, на каком шаге ответ потерялся.
+С --client диалог клиента ищется среди 100 самых свежих, которые отдаёт Instagram: не найден — значит он
+в «Запросах» / «Скрытых запросах» и до бота не доходит (принять запрос в приложении Instagram).
 Запросы в Instagram — только чтение (свой профиль, список диалогов, сообщения).
 """
 
@@ -95,26 +97,54 @@ async def live_view(connector, client_filter, limit):
     if not items:
         lines.append("   → Instagram отдал ПУСТОЙ список. Если в приложении есть свежие сообщения (в т.ч. в «Запросах») — "
                      "у подключения нет доступа к переписке: переподключить и разрешить сообщения.")
-    for conv in items[:limit]:
+    async def _show(conv, only_client=True):
         cid = str(conv.get("id") or "")
         res = await ig.list_messages(uid, cid, limit=8)
         if not res.get("ok"):
             lines.append(f" • {cid[:24]}…  сообщения не получены: {clip(str(res.get('error')), 160)}")
-            continue
+            return
         parsed = P._parse_messages(res.get("messages", []))
         for m in parsed:
             m["own"] = P._is_own(m, own_ids, own_user)
             if not m["own"]:
                 P._client_text(m)
         peer = next((m.get("from_username") for m in reversed(parsed) if not m["own"]), None)
-        if client_filter and (peer or "").lower() != client_filter:
-            continue
+        if only_client and client_filter and (peer or "").lower() != client_filter:
+            return
         by_conv[cid] = parsed
         lines.append(f" • диалог {cid[:24]}…  клиент=@{peer or '?'}  обновлён={fmt(ig.parse_ig_time(conv.get('updated_time')))}")
         for m in parsed[-4:]:
             who = "мы" if m["own"] else "КЛИЕНТ"
             kind = " +вложение" if m["attachments"] else ""
             lines.append(f"      {fmt(m['ts'])} {who:6}{kind}: {clip(m['text'], 90) or '(пусто)'}")
+
+    for conv in items[:limit]:
+        await _show(conv)
+
+    if not client_filter:
+        lines.append("   → Клиент написал, а его диалога в этом списке нет? Проверьте его отдельно: "
+                     "python scripts/ig_why_silent.py --client <username>")
+    elif not by_conv:
+        # Клиента нет среди первых диалогов — ищем глубже: отдаёт ли Instagram его диалог вообще.
+        hit = await ig.find_thread(uid, client_filter, own_ids, own_user, max_threads=100)
+        if hit.get("found"):
+            lines.append(f"Диалог @{client_filter} найден глубже в списке (просмотрено {hit['scanned']}):")
+            await _show(hit["found"], only_client=False)
+        else:
+            span = ""
+            if hit.get("newest"):
+                span = f" (самый свежий — {fmt(hit['newest'])}, самый старый — {fmt(hit.get('oldest'))})"
+            lines.append(f"ДИАЛОГА С @{client_filter} НЕТ среди {hit.get('scanned', 0)} диалогов, которые Instagram "
+                         f"отдаёт по API{span}.")
+            if hit.get("error"):
+                lines.append(f"   (список оборвался с ошибкой: {clip(str(hit['error']), 160)})")
+            lines.append("   → Если клиент писал недавно — Instagram этот диалог по API не отдаёт: так бывает с "
+                         "«Запросами» и особенно со «Скрытыми запросами» (фильтр спама). Бот его не видит и "
+                         "ответить не может — дело не в боте, а в папке Instagram.")
+            lines.append("   → Сейчас: в приложении Instagram откройте запрос и примите его (или перенесите в "
+                         "«Основные» / «Общие»). Со следующего опроса бот увидит диалог и ответит, если с "
+                         "последнего сообщения клиента прошло меньше 24 ч.")
+            lines.append("   → Проверьте и username: он пишется без @, как в профиле клиента.")
     return lines, by_conv
 
 

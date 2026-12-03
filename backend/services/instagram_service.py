@@ -143,6 +143,134 @@ async def list_conversations(composio_user_id: str, limit: int = 20) -> Dict[str
     return {"ok": True, "conversations": _inner_list(_data_dict(res))}
 
 
+# Участники диалога — чтобы найти клиента по @username без запроса сообщений каждого треда.
+# Composio не принял fields у LIST_ALL_CONVERSATIONS → больше не просим (смотрим отправителей сообщений).
+CONV_FIELDS = "id,updated_time,participants"
+_CONV_FIELDS_OK = True
+
+
+def _next_cursor(data: Dict[str, Any], full_page: bool) -> Optional[str]:
+    """Курсор следующей страницы Graph: paging.cursors.after, если страница не последняя."""
+    for box in (data.get("data"), data):
+        if not isinstance(box, dict):
+            continue
+        paging = box.get("paging")
+        if not isinstance(paging, dict):
+            continue
+        after = (paging.get("cursors") or {}).get("after")
+        if after and (paging.get("next") or full_page):
+            return str(after)
+    return None
+
+
+async def list_conversations_page(composio_user_id: str, limit: int = 50, after: Optional[str] = None,
+                                  with_participants: bool = False) -> Dict[str, Any]:
+    """Одна страница диалогов: {ok, conversations, after} (after — курсор следующей или None)."""
+    global _CONV_FIELDS_OK
+    args: Dict[str, Any] = {"platform": "instagram", "limit": limit}
+    if after:
+        args["after"] = after
+    res = None
+    if with_participants and _CONV_FIELDS_OK:
+        res = await composio_service.execute(
+            "INSTAGRAM_LIST_ALL_CONVERSATIONS", dict(args, fields=CONV_FIELDS), composio_user_id
+        )
+    if not res or not res.get("ok"):
+        fields_failed = res is not None
+        res = await composio_service.execute("INSTAGRAM_LIST_ALL_CONVERSATIONS", args, composio_user_id)
+        if fields_failed and res.get("ok"):
+            _CONV_FIELDS_OK = False
+    if not res.get("ok"):
+        return {"ok": False, "error": res.get("error"), "conversations": [], "after": None}
+    data = _data_dict(res)
+    items = _inner_list(data)
+    return {"ok": True, "conversations": items, "after": _next_cursor(data, len(items) >= limit)}
+
+
+def conversation_usernames(conv: Dict[str, Any]) -> List[str]:
+    """@username участников диалога из поля participants (нижний регистр), если API его отдал."""
+    part = conv.get("participants")
+    if isinstance(part, dict):
+        part = part.get("data")
+    out = []
+    for p in part if isinstance(part, list) else []:
+        name = (p or {}).get("username") if isinstance(p, dict) else None
+        if name:
+            out.append(str(name).lstrip("@").lower())
+    return out
+
+
+async def find_thread(composio_user_id: str, username: str, own_ids, own_username: str = "",
+                      max_threads: int = 100, page_size: int = 50) -> Dict[str, Any]:
+    """
+    Есть ли диалог с @username среди max_threads самых свежих, которые Instagram отдаёт по API.
+
+    Нужен, чтобы отличить «бот не ответил» от «Instagram этот диалог не отдаёт вовсе»: новые
+    клиенты, которые не подписаны на аккаунт, попадают в «Запросы» / «Скрытые запросы», и после
+    переноса в «Основные» / «Общие» бот их видит (владелец, 03.12.2026). Только чтение.
+    → {ok, found (диалог или None), scanned, newest, oldest, error}
+    """
+    import asyncio
+
+    target = (username or "").lstrip("@").lower()
+    own = {str(x) for x in (own_ids or []) if x}
+    own_username = (own_username or "").lstrip("@").lower()
+    out: Dict[str, Any] = {"ok": True, "found": None, "scanned": 0, "newest": None, "oldest": None, "error": None}
+    unnamed, after = [], None
+    while out["scanned"] < max_threads:
+        page = await list_conversations_page(
+            composio_user_id, min(page_size, max_threads - out["scanned"]), after, with_participants=True
+        )
+        if not page.get("ok"):
+            out["ok"] = out["scanned"] > 0
+            out["error"] = page.get("error")
+            break
+        items = page.get("conversations") or []
+        for conv in items:
+            out["scanned"] += 1
+            t = parse_ig_time(conv.get("updated_time"))
+            if t:
+                out["newest"] = max(out["newest"] or t, t)
+                out["oldest"] = min(out["oldest"] or t, t)
+            names = conversation_usernames(conv)
+            if names:
+                if target in names:
+                    out["found"] = conv
+                    return out
+            else:
+                unnamed.append(conv)
+        after = page.get("after")
+        if not items or not after:
+            break
+
+    if not unnamed:
+        return out
+    # API не отдал участников — клиента узнаём по отправителю / адресату последних сообщений.
+    sem = asyncio.Semaphore(4)
+
+    async def _peer(conv) -> str:
+        async with sem:
+            res = await list_messages(composio_user_id, str(conv.get("id") or ""), limit=5)
+        for m in res.get("messages") or []:
+            frm = m.get("from") or {}
+            mine = str(frm.get("id") or "") in own or (frm.get("username") or "").lower() == own_username
+            if not mine and frm.get("username"):
+                return str(frm["username"]).lower()
+            if mine:
+                to = (m.get("to") or {}).get("data") or []
+                for p in to:
+                    if isinstance(p, dict) and p.get("username"):
+                        return str(p["username"]).lower()
+        return ""
+
+    peers = await asyncio.gather(*[_peer(c) for c in unnamed], return_exceptions=True)
+    for conv, peer in zip(unnamed, peers):
+        if peer == target:
+            out["found"] = conv
+            break
+    return out
+
+
 async def list_messages(composio_user_id: str, conversation_id: str, limit: int = 15) -> Dict[str, Any]:
     """
     Сообщения треда (новые первыми у Graph): {ok, messages: [...]}.

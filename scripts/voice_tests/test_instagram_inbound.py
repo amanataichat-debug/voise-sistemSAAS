@@ -167,6 +167,57 @@ async def run():
     seen = {r.ig_conversation_id for r in db.query(AgentInstagramConversation).all()}
     check("все 8 тредов разобраны", all(f"p{i}" in seen for i in range(8)), sorted(seen))
 
+    # 12. Поиск диалога клиента: страницы списка, отказ fields=participants → по отправителям сообщений
+    calls12 = []
+    pages = {
+        None: {"data": {"data": [{"id": "t1", "updated_time": iso(now)}, {"id": "t2", "updated_time": iso(now - timedelta(hours=1))}],
+                        "paging": {"cursors": {"after": "CUR2"}, "next": "https://graph/next"}}},
+        "CUR2": {"data": {"data": [{"id": "t3", "updated_time": iso(now - timedelta(days=3))}],
+                          "paging": {"cursors": {"after": "END"}}}},
+    }
+    peers12 = {"t1": "111", "t2": "222", "t3": "333"}
+    async def fake_exec12(slug, args, uid):
+        calls12.append((slug, dict(args)))
+        if slug == "INSTAGRAM_LIST_ALL_CONVERSATIONS":
+            if args.get("fields"):
+                return {"ok": False, "error": "(#100) fields not allowed"}
+            return {"ok": True, "data": pages[args.get("after")]}
+        cid = args["conversation_id"]
+        return {"ok": True, "data": {"data": {"data": [
+            msg(f"{cid}-2", 1, OWN, "ответ", to={"data": [{"id": peers12[cid], "username": f"u{peers12[cid]}"}]}),
+            msg(f"{cid}-1", 2, peers12[cid], "вопрос")]}}}
+    composio_service.execute = fake_exec12
+    ig._CONV_FIELDS_OK, ig._FIELDS_LEVEL = True, 0
+    hit = await ig.find_thread("u", "@U333", {OWN}, "salon", max_threads=100, page_size=2)
+    check("клиент на второй странице найден по отправителю", (hit["found"] or {}).get("id") == "t3", hit)
+    check("просмотрено 3 диалога, курсор второй страницы передан",
+          hit["scanned"] == 3 and any(a.get("after") == "CUR2" for s_, a in calls12), hit)
+    check("отказ participants запомнен", ig._CONV_FIELDS_OK is False)
+    miss = await ig.find_thread("u", "nobody", {OWN}, "salon", max_threads=100, page_size=2)
+    check("чужого клиента нет — found=None, видны даты", miss["found"] is None and miss["scanned"] == 3
+          and miss["newest"] and miss["oldest"] and miss["newest"] > miss["oldest"], miss)
+
+    # participants отданы — сообщения не запрашиваются
+    calls12.clear()
+    async def fake_exec_part(slug, args, uid):
+        calls12.append(slug)
+        return {"ok": True, "data": {"data": [
+            {"id": "q1", "updated_time": iso(now), "participants": {"data": [{"username": "salon"}, {"username": "Aigerim_K"}]}}]}}
+    composio_service.execute = fake_exec_part
+    ig._CONV_FIELDS_OK = True
+    hit = await ig.find_thread("u", "aigerim_k", {OWN}, "salon")
+    check("найден по participants без запроса сообщений", (hit["found"] or {}).get("id") == "q1"
+          and "INSTAGRAM_LIST_ALL_MESSAGES" not in calls12, calls12)
+
+    # список не получен вовсе
+    async def fake_exec_err(slug, args, uid):
+        return {"ok": False, "error": "connection expired"}
+    composio_service.execute = fake_exec_err
+    hit = await ig.find_thread("u", "x", {OWN}, "salon")
+    check("ошибка списка — ok=False с текстом", hit["ok"] is False and "expired" in str(hit["error"]), hit)
+    composio_service.execute = real_exec
+    ig._CONV_FIELDS_OK, ig._FIELDS_LEVEL = True, 0
+
 asyncio.run(run())
 print("\nOK" if not failures else f"\nFAILURES: {failures}")
 sys.exit(1 if failures else 0)
