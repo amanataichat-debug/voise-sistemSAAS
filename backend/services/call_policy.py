@@ -292,7 +292,7 @@ def no_followups(agent) -> bool:
 
 def has_booking_soon(db, contact, days_back: int = 3) -> bool:
     """У клиента есть запись впереди или визит за последние дни — он записан, его не «оживляем»."""
-    if contact is None:
+    if contact is None or db is None or getattr(contact, "id", None) is None:
         return False
     try:
         from backend.models.booking import Booking, ACTIVE_STATUSES
@@ -301,7 +301,10 @@ def has_booking_soon(db, contact, days_back: int = 3) -> bool:
             Booking.contact_id == contact.id, Booking.status.in_(list(ACTIVE_STATUSES)),
             Booking.start_at >= since).first() is not None
     except Exception:
-        db.rollback()
+        try:
+            db.rollback()
+        except Exception:
+            pass
         return False
 
 
