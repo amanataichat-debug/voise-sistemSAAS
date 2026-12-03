@@ -1301,6 +1301,10 @@ class PostCallOrchestrator:
             "   Время заняли — подбери ближайшее через find_booking_slots и напиши клиенту в мессенджер,\n"
             "   что предлагаешь вместо. Обе ситуации — коротко владельцу (notify_owner_handoff не нужен,\n"
             "   достаточно итога разбора).\n"
+            "   ПРЕДОПЛАТА ПОСЛЕ ЗВОНКА: запись клиента ждёт предоплату (в list_bookings есть prepay) и в\n"
+            "   переписке QR ещё не отправляли — напиши в мессенджер итог записи одним сообщением, следом QR\n"
+            "   файлом (prepay.qr_file_id) с короткой подписью: сумма и «после оплаты пришлите чек». Нет\n"
+            "   qr_file_id — одно короткое сообщение: сумма и как внести (prepay.how).\n"
             "   ОТКАЗ ОТ ЗАПИСИ: клиент на звонке сказал, что передумал или не хочет услугу, на которую\n"
             "   записан, а запись в list_bookings осталась и про отмену не договорились — сам не отменяй:\n"
             "   одним сообщением в мессенджер спроси, отменить ли запись (когда, услуга), и коротко\n"
@@ -1379,6 +1383,9 @@ class PostCallOrchestrator:
             beauty_owner = False
         if beauty_owner:
             for old in (
+                "   - ОДНО СООБЩЕНИЕ ЗА ОТВЕТ. Максимум две части через «---», и только если вторая\n"
+                "     часть — это вопрос или ссылка. Серия блоков подряд запрещена. Ответ по сути —\n"
+                "     в ПЕРВОЙ части: нельзя писать «сейчас расскажу», а суть оставлять на потом.\n",
                 "   - КОРОТКО: 1–3 короткие строки. Не объясняй всё текстом, не перечисляй\n"
                 "     возможности списком, не рассказывай, как всё устроено. Подробности — на звонке\n"
                 "     или по ссылке. Хочет почитать — ссылка или файл, а не простыня в чате.\n",
@@ -1754,6 +1761,12 @@ class PostCallOrchestrator:
                     from backend.services.agent_tools import agent_can_call_contact
                     _owner = db.query(_User).filter(_User.id == agent_call.user_id).first()
                     can_call, call_reason = agent_can_call_contact(db, _owner, agent_contact)
+                    from backend.services import call_policy as _cp_ability
+                    if not can_call and call_reason == _cp_ability.REASON_SILENCE_ONLY:
+                        # звонок по просьбе клиента возможен, только если технически можно позвонить
+                        _tech, _why = agent_can_call_contact(db, _owner, agent_contact, initiative=False)
+                        if not _tech:
+                            call_reason = _why
                 except Exception as e:
                     logger.warning(f"[POSTCALL] can-call check failed: {e}")
                 situation_text = chat_conscience.situation_block(
@@ -1983,6 +1996,9 @@ AGENT_CONTACT_ID: {str(agent_contact.id)}{situation_text}
         - v2 (FALSE): OpenAI Responses API (старые агенты).
         """
         call_id = agent_call.id
+        # Окно «запись появилась в этом разборе»: у звонка — с начала звонка (голосовой агент записал на нём)
+        run_started = datetime.utcnow() - timedelta(
+            seconds=(float(duration_seconds or 0) + 300) if is_voice_direction(call_direction) else 60)
         try:
             if getattr(agent_config, "uses_hardcoded_prompt", False):
                 return await self._analyze_v3_openrouter(
@@ -1994,6 +2010,9 @@ AGENT_CONTACT_ID: {str(agent_contact.id)}{situation_text}
                 transcript, call_status, duration_seconds, openai_key, db, call_direction
             )
         finally:
+            # Запись ждёт предоплату, а агент QR не отправил — отправляет код (своя сессия, без исключений)
+            from backend.services import prepay_setup
+            await prepay_setup.ensure_qr_after_run(call_id, call_direction, run_started)
             # Оповещение владельцу: новый клиент / итог звонка (своя сессия, без исключений)
             from backend.services import owner_notifications
             first_text = transcript if (call_direction or "").endswith("_inbound") else ""
@@ -2136,6 +2155,7 @@ AGENT_CONTACT_ID: {str(agent_contact.id)}{situation_text}
             "current_contact_id": str(agent_call.agent_contact_id) if agent_call.agent_contact_id else None,
             "call_direction": (call_direction or "outbound").lower(),
             "call_status": call_status,   # недозвон → при «только один звонок» клиенту не пишем (call_policy)
+            "transcript": transcript or "",   # просил ли клиент перезвонить (call_policy.client_call_request)
         }
 
         messages: List[Dict[str, Any]] = [
@@ -2421,6 +2441,7 @@ AGENT_CONTACT_ID: {str(agent_contact.id)}{situation_text}
                 "current_contact_id": str(agent_call.agent_contact_id) if agent_call.agent_contact_id else None,
                 "call_direction": (call_direction or "outbound").lower(),
                 "call_status": call_status,   # недозвон → при «только один звонок» клиенту не пишем (call_policy)
+                "transcript": transcript or "",
             }
 
             post_call_decision = None

@@ -100,6 +100,34 @@ check("стиль салона: приветствие от салона, пол
       and "по-кыргызски" in cc.BEAUTY_CHAT_STYLE)
 check("стиль салона нейтрален: нет названия Тай Сабай", "Тай Сабай" not in cc.BEAUTY_CHAT_STYLE)
 
+# 03.12.2026, салон Анэль: ответ про чек ушёл 4 сообщениями, итог записи — двумя («не надо спамить»)
+cs = _load("cs", "backend/services/chat_split.py")
+long_reply = ("Алина, добрый вечер! 🙏\n\nПосмотрела ваш чек, к сожалению, он не подходит.\n\n"
+              "Оплата прошла на Фастфуд Оливье, а нужно на ИП Акелбаева А. М. И сумма 265 сом вместо 300 сом.\n\n"
+              "Проверьте, пожалуйста, и пришлите верный чек, я сразу подтвержу запись.")
+check("не салон: длинный ответ режется на несколько сообщений (как раньше)", len(cs.split_reply(long_reply)) > 1)
+# 03.12.2026, владелец: «короткие сообщения по 5–9 слов, на 2–3 куска, а не одним залпом»
+sh = cs.split_reply(long_reply, short=True)
+check("салон: длинный ответ — не больше трёх сообщений", 2 <= len(sh) <= 3, sh)
+check("салон: «А. М.» не рвёт фразу", any("Акелбаева А. М." in x for x in sh), sh)
+sh = cs.split_reply("Здравствуйте! Я Алина, администратор салона Анэль ✨\n---\nНа какую услугу и время вас записать?", short=True)
+check("салон: приветствие — короткими фразами, вопрос последним",
+      len(sh) == 3 and sh[0] == "Здравствуйте!" and sh[-1].endswith("?"), sh)
+sh = cs.split_reply("Маникюр с покрытием стоит 1 200 сом ✨ На какое время вас записать: сегодня или завтра?", short=True)
+check("салон: смайлик вместо точки тоже конец фразы", len(sh) == 2 and sh[0].endswith("✨"), sh)
+card = "Камила, добрый вечер! Подтверждаю запись:\n---\n💆 Маникюр с покрытием\n📅 Завтра, 13:00\n💰 1 200 сом"
+sh = cs.split_reply(card, short=True)
+check("салон: итог записи целиком и вместе с «Подтверждаю запись:»",
+      len(sh) == 2 and sh[1].startswith("Подтверждаю запись:\n💆") and "1 200 сом" in sh[1] and "---" not in sh[1], sh)
+check("салон: короткий ответ — одним сообщением", cs.split_reply("Хорошо, ждём вас 🙏", short=True) == ["Хорошо, ждём вас 🙏"])
+check("салон: одинокий смайлик не уходит отдельным сообщением",
+      cs.split_reply("Спасибо!\n---\n🙏", short=True) == ["Спасибо! 🙏"])
+check("салон: огромный прайс делится по строкам под лимит Telegram",
+      all(len(x) <= cs.SINGLE_MAX for x in cs.split_reply("Прайс:\n" + "Строка прайса: 1 000 сом\n" * 400, short=True)))
+check("стиль салона: короткие сообщения 5–9 слов, 1–3 сообщения, итог и прайс не делить",
+      "5–9 слов" in cc.BEAUTY_CHAT_STYLE and "1–3 коротких сообщения" in cc.BEAUTY_CHAT_STYLE
+      and "их не дели" in cc.BEAUTY_CHAT_STYLE and "Одно сообщение за ответ" not in cc.BEAUTY_CHAT_STYLE)
+
 if not PG:
     print("SKIP часть 2: BEAUTY_CHAT_TEST_DATABASE_URL не задан")
     print(f"ПРОВАЛОВ: {failures}")
@@ -216,6 +244,13 @@ check("после «да» — три записи на одно время, т�
 check("имена гостей: Бермет, Айжан, третий — «Бермет, гость 3»",
       sorted(r.client_name for r in rows) == ["Айжан", "Бермет", "Бермет, гость 3"], [r.client_name for r in rows])
 check("после записи — QR из файлов салона", (out.get("prepay") or {}).get("qr_file_id") == str(qr.id), out.get("prepay"))
+check("подпись к QR и есть сообщение о предоплате (без отдельного текста)",
+      "отдельным текстом её не повторяй" in ((out.get("prepay") or {}).get("qr_hint") or ""), out.get("prepay"))
+# 03.12.2026: запись сделали на звонке — разбор после звонка не знал QR и прислал только текст про предоплату
+lst = tool("list_bookings", {})
+check("записи клиента, ждущие предоплату, — с QR и суммой за всю группу (разбор после звонка)",
+      (lst.get("prepay") or {}).get("qr_file_id") == str(qr.id) and (lst.get("prepay") or {}).get("amount") == 1500
+      and all(b.get("prepay_due") == 500 for b in lst.get("bookings") or []), lst)
 
 # чек: чужой получатель
 bad = AgentFile(user_id=u.id, agent_config_id=agent.id, source="inbound", kind="image", filename="r1.jpg",
@@ -237,6 +272,9 @@ db.expire_all()
 rows = db.query(Booking).filter(Booking.contact_id == client.id).all()
 check("верный чек → предоплата у всех троих, «подтвердил»", out.get("ok") and all(r.prepaid_at for r in rows)
       and all(r.status == "confirmed" for r in rows), (out, [(r.prepaid_at, r.status) for r in rows]))
+lst = tool("list_bookings", {})
+check("предоплата получена — list_bookings больше не просит QR", "prepay" not in lst
+      and not any("prepay_due" in b for b in lst.get("bookings") or []), lst)
 from backend.models.cashbox import CashReceipt  # noqa: E402
 recs = db.query(CashReceipt).filter(CashReceipt.user_id == u.id).all()
 check("в кассе — чеки предоплаты QR на 1 500", recs and abs(sum(float(r.total) for r in recs) - 1500) < 0.01
@@ -274,6 +312,86 @@ for it in q:
 check("компания из трёх: одно напоминание накануне и одно в день визита", by_rule.get("reminder_24h") == 1
       and by_rule.get("reminder_2h") == 1, by_rule)
 check("повторный план ничего не добавляет", automations.plan_bookings(db, grp_start - timedelta(minutes=80)) == 0)
+
+# ───── 03.12.2026, салон Анэль: QR в «Настройках записи», предоплата всем услугам, QR после звонка ─────
+from backend.services import prepay_setup  # noqa: E402
+from backend.services import agent_tools as at_mod  # noqa: E402
+from backend.models.agent_call import AgentCall  # noqa: E402
+plain_qr = AgentFile(user_id=u.id, agent_config_id=agent.id, source="library", kind="image",
+                     filename="WhatsApp Image 2026-12-03.jpeg", status="ready", storage_key="y",
+                     title=prepay_setup.QR_TITLE)
+nail = AgentKnowledgeEntry(user_id=u.id, agent_config_id=agent.id, kind="product", title="Маникюр с покрытием",
+                           body="", price=1200, duration_min=90)
+qr_item = AgentKnowledgeEntry(user_id=u.id, agent_config_id=agent.id, kind="product", title="QR код", body="")
+db.add_all([plain_qr, nail, qr_item])
+db.commit()
+page = bs.get_page(db, u)
+page.settings = dict(page.settings or {}, prepay_qr_file_id=str(plain_qr.id))
+db.commit()
+check("QR из «Настроек записи» главнее файла с «QR» в названии",
+      (booking_tools.prepay_qr_file(db, u.id) or {}).get("file_id") == str(plain_qr.id))
+st_ = prepay_setup.status(db, u)
+check("статус: QR из настроек, услуга без предоплаты видна, «QR код» в прайсе — предупреждение",
+      (st_.get("qr") or {}).get("where") == "settings" and "Маникюр с покрытием" in st_["without_prepay"]
+      and [x["title"] for x in st_["qr_in_price"]] == ["QR код"] and st_["services_with_prepay"] == 1, st_)
+out = prepay_setup.set_all_services(db, u, 300)
+db.expire_all()
+nail = db.query(AgentKnowledgeEntry).filter(AgentKnowledgeEntry.id == nail.id).first()
+qr_item = db.query(AgentKnowledgeEntry).filter(AgentKnowledgeEntry.id == qr_item.id).first()
+check("«Поставить всем услугам»: 300 сом у каждой услуги, позиция «QR код» не тронута",
+      nail.prepay == {"type": "fixed", "value": 300.0} and qr_item.prepay is None
+      and out["services_with_prepay"] == out["services_total"] == 2, (nail.prepay, qr_item.prepay, out))
+try:
+    prepay_setup.set_all_services(db, u, "abc")
+    check("неверная сумма — понятный отказ", False)
+except prepay_setup.PrepayError as e:
+    check("неверная сумма — понятный отказ", "цифрами" in str(e), str(e))
+
+# звонок: голосовой агент записал Камилу, после разбора агент QR не отправил — отправляет код
+kamila = AgentContact(user_id=u.id, agent_config_id=agent.id, name="Камила", phone="+996707631000", status="new")
+db.add(kamila)
+db.commit()
+call_started = datetime.utcnow() - timedelta(minutes=3)
+bk = bs.create_booking(db, u, start=datetime.combine(day + timedelta(days=1), time(13, 0), B).isoformat(),
+                       service_id=nail.id, contact_id=kamila.id, client_name="Камила", source="call")
+db.commit()
+check("запись на маникюр после «всем услугам» — с предоплатой 300", float(bk.prepay_amount or 0) == 300, bk.prepay_amount)
+call = AgentCall(agent_contact_id=kamila.id, agent_config_id=agent.id, user_id=u.id, status="completed",
+                 direction="inbound", duration_seconds=120)
+db.add(call)
+db.commit()
+sent_files = []
+
+
+async def _fake_send(args, user_id, agent_config, db_, skip_rate_limit=False):
+    sent_files.append(dict(args, skip=skip_rate_limit))
+    db_.add(AgentWhatsAppMessage(agent_config_id=agent_config.id, agent_contact_id=args["agent_contact_id"],
+                                 direction="outbound", body=args.get("caption") or "", attachment_id=args["file_id"]))
+    db_.commit()
+    return {"ok": True}
+
+
+real_send = at_mod.fn_whatsapp_send_file
+at_mod.fn_whatsapp_send_file = _fake_send
+try:
+    asyncio.run(prepay_setup.ensure_qr_after_run(call.id, "inbound", call_started))
+    check("после звонка QR ушёл кодом: файл из настроек, «Предоплата 300 сом», без лимита «два подряд»",
+          len(sent_files) == 1 and sent_files[0]["file_id"] == str(plain_qr.id)
+          and sent_files[0]["caption"].startswith("Предоплата 300 сом") and sent_files[0]["skip"], sent_files)
+    asyncio.run(prepay_setup.ensure_qr_after_run(call.id, "inbound", call_started))
+    check("QR уже ушёл — второй раз не шлём", len(sent_files) == 1, sent_files)
+    # старая запись, не тронутая в этом разборе, QR не вызывает
+    old_call = AgentCall(agent_contact_id=other.id, agent_config_id=agent.id, user_id=u.id, status="completed",
+                         direction="whatsapp_inbound", duration_seconds=0)
+    db.add(old_call)
+    db.commit()
+    asyncio.run(prepay_setup.ensure_qr_after_run(old_call.id, "whatsapp_inbound", datetime.utcnow()))
+    check("переписка без новой записи — QR не шлём", len(sent_files) == 1, sent_files)
+finally:
+    at_mod.fn_whatsapp_send_file = real_send
+check("QR предоплаты в инструменте не держит лимит подряд", at_mod._is_prepay_qr(db, u.id, {"file_id": str(plain_qr.id)})
+      and not at_mod._is_prepay_qr(db, u.id, {"file_id": str(qr.id)}))
+check("ответ салону короткими фразами (rich_for)", at_mod._short_parts(db, u.id))
 
 db.close()
 print(f"ПРОВАЛОВ: {failures}")

@@ -664,7 +664,8 @@ def booking_settings(body: SettingsIn, current_user: User = Depends(get_current_
     if body.settings is not None:
         merged = dict(page.settings or {})
         for k, v in body.settings.items():
-            if k in bs.DEFAULT_SETTINGS:
+            # QR предоплаты меняют только /prepay/qr (загрузка файла): чужой id сюда не подсунуть
+            if k in bs.DEFAULT_SETTINGS and k != "prepay_qr_file_id":
                 merged[k] = v
         page.settings = bs.settings_of(type("P", (), {"settings": merged})())
     if body.enabled is not None:
@@ -680,6 +681,56 @@ def booking_settings(body: SettingsIn, current_user: User = Depends(get_current_
     _log_settings(db, current_user, before, dict(bs.settings_of(page), enabled=bool(page.enabled), slug=page.slug))
     db.commit()
     return {"ok": True, "page": _page_dict(page, current_user.business_niche)}
+
+
+# ─────────────── предоплата: QR-код и сумма всем услугам («Настройки записи → Правила») ───────────────
+
+def _prepay_fail(e: Exception):
+    raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.get("/prepay")
+def prepay_status(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)) -> Dict[str, Any]:
+    from backend.services import prepay_setup
+    return prepay_setup.status(db, current_user)
+
+
+@router.post("/prepay/qr")
+async def prepay_qr_upload(file: UploadFile = File(...), current_user: User = Depends(get_current_user),
+                           db: Session = Depends(get_db)) -> Dict[str, Any]:
+    from backend.services import prepay_setup
+    data = await file.read()
+    try:
+        return await prepay_setup.upload_qr(db, current_user, data, file.filename or "qr.jpg", file.content_type)
+    except prepay_setup.PrepayError as e:
+        db.rollback()
+        _prepay_fail(e)
+
+
+@router.delete("/prepay/qr")
+async def prepay_qr_delete(current_user: User = Depends(get_current_user),
+                           db: Session = Depends(get_db)) -> Dict[str, Any]:
+    from backend.services import prepay_setup
+    return await prepay_setup.remove_qr(db, current_user)
+
+
+class PrepayAllIn(BaseModel):
+    value: float = Field(..., ge=0, le=1_000_000)
+
+
+@router.post("/prepay/services")
+def prepay_all_services(body: PrepayAllIn, current_user: User = Depends(get_current_user),
+                        db: Session = Depends(get_db)) -> Dict[str, Any]:
+    from backend.services import beauty_services as bsv
+    from backend.services import prepay_setup
+    try:
+        out = prepay_setup.set_all_services(db, current_user, body.value)
+    except prepay_setup.PrepayError as e:
+        db.rollback()
+        _prepay_fail(e)
+    if out.get("changed"):
+        bsv.after_change(db, current_user)
+    return out
 
 
 _SETTINGS_LOG = {"step_min": "шаг сетки, мин", "buffer_min": "перерыв между записями, мин",

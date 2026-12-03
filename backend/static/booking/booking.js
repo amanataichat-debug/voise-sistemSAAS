@@ -1134,7 +1134,15 @@
         '<input class="input" id="bk-pprn" maxlength="120" value="' + esc(cfg.prepay_recipient_name || '') + '" placeholder="Например: Айпери С."></div>' +
         '<div class="field"><label class="label" for="bk-pprp">Номер получателя</label>' +
         '<input class="input" id="bk-pprp" maxlength="40" inputmode="tel" value="' + esc(cfg.prepay_recipient_phone || '') + '" placeholder="0700 123 456"></div></div>' +
-        '<div class="hint">Бот сверяет с ними чек клиента: получатель, сумма, дата. Сошлось — запись подтверждена, чек в «Кассе». QR для оплаты положите в файлы бота с «QR» в названии.</div>' +
+        '<div class="hint">Бот сверяет с ними чек клиента: получатель, сумма, дата. Сошлось — запись подтверждена, чек в «Кассе».</div>' +
+        // QR и сумма предоплаты — здесь же (03.12.2026, салон Анэль: QR лежал в каталоге, бот его не нашёл и не прислал)
+        '<div class="st-sub-h" style="margin-top:14px">QR-код для оплаты</div>' +
+        '<div class="bk-ppqr" id="bk-ppqr"><div class="muted">Загружаем…</div></div>' +
+        '<input type="file" id="bk-qrfile" accept="image/*,application/pdf" hidden>' +
+        '<div class="st-sub-h" style="margin-top:14px">Сумма предоплаты</div>' +
+        '<div id="bk-ppsvc" class="hint" style="margin:-2px 0 8px">Загружаем…</div>' +
+        '<div class="bk-ppall"><input class="input" id="bk-ppval" inputmode="decimal" maxlength="9" placeholder="300"><span>сом</span>' +
+        '<button class="btn" type="button" id="bk-ppall">Поставить всем услугам</button></div>' +
         '<button class="btn btn-primary" type="button" id="bk-save-r" style="margin-top:10px">Сохранить правила</button></div>' +
         '<div data-pane="l" hidden>' +
         '<p class="muted">Клиент сам выбирает услугу, мастера и время — запись появится у вас в календаре, а вам придёт уведомление.</p>' +
@@ -1195,6 +1203,7 @@
         });
       });
     });
+    drawPrepay(d);
     var remLoaded = false;
     function remExample() {
       var h2 = +S.$('#bk-r2', d.el).value || 0, h24 = +S.$('#bk-r24', d.el).value || 0, ex = S.$('#bk-remex', d.el);
@@ -1238,6 +1247,84 @@
         d._kit = false; drawLinkKit(d);
       });
     });
+  }
+  // Предоплата: QR, который бот отправляет клиенту после записи, и одна сумма всем услугам
+  function drawPrepay(d) {
+    var box = S.$('#bk-ppqr', d.el), svc = S.$('#bk-ppsvc', d.el), inp = S.$('#bk-qrfile', d.el);
+    if (!box) return;
+    function render(p) {
+      var q = p.qr;
+      if (q) {
+        var pic = q.url && q.kind === 'image' ? '<img class="bk-ppqr-img" src="' + esc(q.url) + '" alt="QR-код">'
+          : '<div class="bk-ppqr-img bk-ppqr-doc">' + icon('qr-code') + '</div>';
+        box.innerHTML = pic + '<div class="bk-ppqr-txt">' +
+          (q.where === 'settings'
+            ? '<b>QR загружен</b><span>Бот отправляет его клиенту сразу после записи с подписью «Предоплата … сом. После оплаты пришлите чек».</span>'
+            : '<b>Сейчас бот берёт «' + esc(q.title || 'файл') + '» из файлов</b><span>Загрузите QR сюда — так бот точно отправит нужную картинку.</span>') +
+          '<div class="bk-actions"><button class="btn btn-sm" type="button" data-qr-up>' + icon('upload') + (q.where === 'settings' ? 'Заменить' : 'Загрузить QR-код') + '</button>' +
+          (q.where === 'settings' ? '<button class="btn btn-sm" type="button" data-qr-del>' + icon('trash-2') + 'Убрать</button>' : '') + '</div></div>';
+      } else {
+        box.innerHTML = '<div class="bk-ppqr-img bk-ppqr-doc">' + icon('qr-code') + '</div><div class="bk-ppqr-txt">' +
+          '<b>QR не загружен</b><span>' + (p.has_agent === false ? 'Сначала создайте бота — QR отправляет он.' : 'Загрузите картинку QR из банка — бот пришлёт её клиенту после записи.') + '</span>' +
+          (p.has_agent === false ? '' : '<div class="bk-actions"><button class="btn btn-primary btn-sm" type="button" data-qr-up>' + icon('upload') + 'Загрузить QR-код</button></div>') + '</div>';
+      }
+      var n = p.services_total || 0, w = p.services_with_prepay || 0;
+      svc.innerHTML = !n ? 'В прайсе пока нет услуг.'
+        : w === n ? 'Предоплата стоит у всех услуг (' + n + ').' + (p.common_amount ? ' Чаще всего — ' + esc(money(p.common_amount)) + '.' : '')
+        : 'Предоплата стоит у ' + w + ' из ' + n + ' услуг. Без неё бот записывает без предоплаты и QR не присылает' +
+          (p.without_prepay && p.without_prepay.length ? ': ' + esc(p.without_prepay.slice(0, 6).join(', ')) + (n - w > 6 ? '…' : '') : '') + '.';
+      if (p.qr_in_price && p.qr_in_price.length) {
+        svc.innerHTML += '<div class="bk-ppwarn">«' + esc(p.qr_in_price.map(function (x) { return x.title; }).join('», «')) +
+          '» стоит в прайсе как услуга — бот может предложить её клиенту. QR загрузите выше, а эту позицию уберите из прайса. ' +
+          '<button class="btn btn-sm" type="button" data-qr-off>Убрать из прайса</button></div>';
+        S.$('[data-qr-off]', svc).addEventListener('click', function () {
+          Promise.all(p.qr_in_price.map(function (x) {
+            return S.api('/api/booking/services/' + encodeURIComponent(x.id), { method: 'PATCH', body: { is_active: false } });
+          })).then(function (res) {
+            var bad = res.filter(function (x) { return !x.ok; })[0];
+            S.toast(bad ? S.apiError(bad) : 'Убрано из прайса', bad ? 'error' : '');
+            load();
+          });
+        });
+      }
+      var v = S.$('#bk-ppval', d.el);
+      if (v && !v.value && p.common_amount) v.value = String(p.common_amount);
+      var up = S.$('[data-qr-up]', box);
+      if (up) up.addEventListener('click', function () { inp.value = ''; inp.click(); });
+      var del = S.$('[data-qr-del]', box);
+      if (del) del.addEventListener('click', function () {
+        S.api('/api/booking/prepay/qr', { method: 'DELETE' }).then(function (r) {
+          if (!r.ok) { S.toast(S.apiError(r), 'error'); return; }
+          render(r.data); S.toast('QR убран');
+        });
+      });
+    }
+    inp.onchange = function () {
+      var f = inp.files && inp.files[0];
+      if (!f) return;
+      box.innerHTML = '<div class="muted">Загружаем QR…</div>';
+      S.upload('/api/booking/prepay/qr', f).then(function (r) {
+        if (!r.ok) { S.toast(S.apiError(r), 'error'); load(); return; }
+        render(r.data); S.toast('QR загружен — бот будет отправлять его клиентам');
+      });
+    };
+    S.$('#bk-ppall', d.el).addEventListener('click', function () {
+      var raw = (S.$('#bk-ppval', d.el).value || '').replace(/\s/g, '').replace(',', '.');
+      var v = +raw;
+      if (!raw || isNaN(v) || v < 0) { S.toast('Введите сумму цифрами, например 300', 'error'); return; }
+      S.api('/api/booking/prepay/services', { method: 'POST', body: { value: v } }).then(function (r) {
+        if (!r.ok) { S.toast(S.apiError(r), 'error'); return; }
+        render(r.data);
+        S.toast(v ? 'Предоплата ' + money(v) + ' — у всех услуг' : 'Предоплата убрана у всех услуг');
+      });
+    });
+    function load() {
+      S.api('/api/booking/prepay').then(function (r) {
+        if (!r.ok) { box.innerHTML = '<div class="muted">Не загрузилось — откройте окно ещё раз</div>'; svc.textContent = ''; return; }
+        render(r.data);
+      });
+    }
+    load();
   }
   // Кабинеты, кресла, аппараты: название, вид, включён, удалить (с будущими записями — выключается)
   var ROOM_ICON = { room: 'door-open', chair: 'user-round', device: 'zap' };

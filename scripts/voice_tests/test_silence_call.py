@@ -255,6 +255,63 @@ check("КП ушло при «один звонок» → «Думает» бе�
       st == "thinking" and client.status == "thinking" and "nurture" not in (client.memory or {})
       and client.next_step_at is None and "ждём" in (client.next_step_text or ""), (st, client.next_step_text))
 
+# 03.12.2026 (владелец): «клиент сказал „давайте я попозже“, „я сам позвоню“ — ждём; назвал время — агент ставит
+# звонок на это время; не взял — всё, ждём». Звонок «клиент замолчал» в этих случаях не нужен.
+agent.silence_call_minutes = 30
+db.commit()
+
+
+def new_client(name, phone):
+    c = AgentContact(user_id=u.id, agent_config_id=agent.id, name=name, phone=phone, status="active")
+    db.add(c)
+    db.commit()
+    return c
+
+
+def wmsg(c, direction, body, minutes_ago, sent_by=None):
+    db.add(AgentWhatsAppMessage(agent_config_id=agent.id, agent_contact_id=c.id, direction=direction, body=body,
+                                sent_by=sent_by, created_at=now - timedelta(minutes=minutes_ago)))
+    db.commit()
+
+
+c_self = new_client("Айгуль", "+996700111001")
+wmsg(c_self, "inbound", "Давайте я сам позвоню попозже", 50)
+wmsg(c_self, "outbound", "Хорошо, будем ждать вашего звонка", 45)
+check("«я сам позвоню» → звонок «замолчал» не ставим", silence_call.due(db, agent, c_self, now) is None)
+c_later = new_client("Бакыт", "+996700111002")
+wmsg(c_later, "inbound", "Сейчас на работе, подумаю", 50)
+wmsg(c_later, "outbound", "Конечно, пишите, когда будет удобно", 45)
+check("«на работе, подумаю» → ждём", silence_call.due(db, agent, c_later, now) is None)
+c_ky = new_client("Нурлан", "+996700111003")
+wmsg(c_ky, "inbound", "Кийин өзүм чалам", 50)
+wmsg(c_ky, "outbound", "Макул, күтөбүз", 45)
+check("«кийин өзүм чалам» → ждём", silence_call.due(db, agent, c_ky, now) is None)
+c_time = new_client("Жылдыз", "+996700111004")
+wmsg(c_time, "inbound", "Позвоните мне через 2 часа", 50)
+wmsg(c_time, "outbound", "Хорошо, позвоню в 16:00", 45)
+check("клиент сам назвал время звонка → «замолчал» не звоним (звонок на его время ставит агент)",
+      silence_call.due(db, agent, c_time, now) is None)
+c_plain = new_client("Сезим", "+996700111005")
+wmsg(c_plain, "inbound", "Сколько стоит массаж спины?", 50)
+wmsg(c_plain, "outbound", "1 500 сом за 40 минут. Записать вас?", 45)
+check("обычное молчание после ответа бота → звоним один раз", silence_call.due(db, agent, c_plain, now) is not None)
+# после его сообщения уже был звонок (по его просьбе — взял или нет) → второй не ставим
+_t = Task(is_agent_task=True, agent_contact_id=c_plain.id, user_id=u.id, status=TaskStatus.COMPLETED,
+          scheduled_time=now - timedelta(minutes=40), title="Звонок по просьбе клиента",
+          description=call_policy.CLIENT_ASKED_MARK)
+db.add(_t)
+db.flush()
+db.add(sg.SipCall(direction="outbound", status="completed", user_id=u.id, task_id=_t.id, to_number="+996700111005",
+                  created_at=now - timedelta(minutes=40)))
+db.commit()
+check("после сообщения клиента уже звонили → «замолчал» второй раз не звоним",
+      silence_call.due(db, agent, c_plain, now) is None)
+sent.clear()
+asyncio.run(silence_call.after_missed(db, agent, c_plain, _t))
+db.refresh(c_plain)
+check("звонок по просьбе клиента не взяли → «Не ответили», владельцу «просил позвонить»",
+      c_plain.status == "no_answer" and sent and "Просил позвонить" in sent[0], (c_plain.status, sent[:1]))
+
 # выключено → не звоним
 agent.silence_call_minutes = 0
 db.commit()

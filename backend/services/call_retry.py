@@ -146,9 +146,10 @@ async def ensure_retry_after_no_answer(db, agent_config, agent_contact, user, tr
         from backend.services import call_policy, silence_call
         if call_policy.silence_only(agent_config) or call_policy.asked_no_calls(agent_contact):
             # «Агент звонит только один раз» (03.12.2026): ни второго канала, ни повтора. Не взяли звонок
-            # «клиент замолчал» — владельцу, как раньше.
+            # «клиент замолчал» или звонок по просьбе клиента — этап «Не ответили» и владельцу; дальше ждём.
             _, last_task = _last_outbound(db, agent_contact.id)
-            if silence_call.is_silence_task(last_task) and not call_policy.asked_no_calls(agent_contact):
+            if ((silence_call.is_silence_task(last_task) or call_policy.is_client_asked_task(last_task))
+                    and not call_policy.asked_no_calls(agent_contact)):
                 await silence_call.after_missed(db, agent_config, agent_contact, last_task)
                 return {"ok": False, "reason": "silence_owner_notified"}
             return {"ok": False, "reason": "calls_off"}
