@@ -9,6 +9,9 @@ Composio видит только «Основные»/«Общие», поэто
 база — SQLite в памяти. Проверяется:
   — шифрование сессии, пароль нигде не сохраняется;
   — вход без кода, с кодом 2FA (и неверным кодом), с «Это вы?» по почте, отмена, неверный пароль;
+  — повторный вход с того же «устройства» (device_enc без входа внутри);
+  — «Это вы? Выберите число» (03.12.2026): число с экрана входа в кабинете, «Я подтвердил» → продолжаем
+    тот же экран или входим ещё раз с того же устройства; код из цифр вместо подтверждения; таймаут;
   — проверка «Запросов»: только личные диалоги, «Скрытые» — реже, лимит, обновлённые cookies,
     поллер Instagram переопрашивается сразу;
   — Instagram завершил вход → «войти заново» + сообщение владельцу; «подождите» → пауза, не выход;
@@ -92,13 +95,25 @@ class ChallengeRequired(Exception):
     pass
 
 
+class ClientError(Exception):
+    pass
+
+
+# экран входа Instagram «подтвердите на другом устройстве» (как приходит от Bloks)
+APPROVE_SCREEN = {"layout": {"bloks_payload": {"tree": {"bk.components.Flexbox": {"children": [
+    {"bk.components.Text": {"text": "Проверьте уведомления на другом устройстве", "text_size": "16"}},
+    {"bk.components.Text": {"text": "34"}},
+    {"bk.components.Text": {"text": "Нажмите это число в уведомлении Instagram"}},
+]}}, "action": "(bk.action.core.TakeLast, \"com.bloks.www.ap.two_step_verification.entrypoint_async\")"}}}
+
+
 SCRIPT = {}
 CLIENTS = []
 
 
 class FakeClient:
     def __init__(self):
-        self.settings = {}
+        self.settings = {"uuids": {"uuid": "dev-" + uuid.uuid4().hex[:8]}, "cookies": {"mid": "M1"}}
         self.user_id = None
         self.calls = []
         self.challenge_code_handler = None
@@ -108,9 +123,37 @@ class FakeClient:
     def login(self, username, password, relogin=False, verification_code=""):
         self.calls.append(("login", username, password, verification_code))
         SCRIPT.get("login", lambda *a: None)(self, username, password, verification_code)
+        self._logged_in()
+        return True
+
+    def _logged_in(self):
         self.user_id = "4242"
-        self.settings = {"authorization_data": {"ds_user_id": "4242", "sessionid": "SESSION-1"},
-                         "cookies": {"sessionid": "SESSION-1"}, "uuids": {"uuid": "dev-1"}}
+        self.settings = dict(self.settings, authorization_data={"ds_user_id": "4242", "sessionid": "SESSION-1"},
+                             cookies={"sessionid": "SESSION-1", "mid": "M1"})
+
+    # экраны Bloks (их подменяет _arm_capture, чтобы достать число с экрана входа)
+    def bloks_async_action(self, name, params=None, **kw):
+        return SCRIPT.get("bloks", lambda n: {})(name)
+
+    def bloks_app(self, name, params=None, **kw):
+        return {}
+
+    def bloks_ap_two_step_verification_entrypoint(self, context_data, **kw):
+        self.calls.append(("entry", context_data))
+        return self.bloks_async_action("com.bloks.www.ap.two_step_verification.entrypoint_async")
+
+    def bloks_apply_login_response(self, res):
+        if isinstance(res, dict) and res.get("login_response"):
+            self._logged_in()
+            return True
+        return False
+
+    def challenge_bloks_redirect_dismiss(self):
+        self.calls.append(("dismiss",))
+        return True
+
+    def login_flow(self):
+        self.calls.append(("login_flow",))
         return True
 
     def get_settings(self):
@@ -225,6 +268,11 @@ join_logins()
 a = fresh(ACC_ID)
 check("сохранены настройки входа (sessionid внутри шифра)", svc.decrypt_settings(a.session_enc)["cookies"]["sessionid"] == "SESSION-1")
 check("id аккаунта запомнен", a.ig_user_id == "4242")
+dev = svc.decrypt_settings(a.device_enc) if a.device_enc else {}
+FIRST_UUID = (dev.get("uuids") or {}).get("uuid")
+check("«устройство» сохранено для повторного входа", bool(FIRST_UUID), dev)
+check("в «устройстве» нет входа (sessionid, authorization)",
+      "sessionid" not in (dev.get("cookies") or {}) and not dev.get("authorization_data") and dev["cookies"].get("mid") == "M1", dev)
 dump = " ".join(str(getattr(a, c.name)) for c in AgentIgRequestsAccount.__table__.columns)
 check("пароль НЕ хранится ни в одном поле", PASSWORD not in dump)
 check("первая проверка — сразу", a.next_check_at is not None)
@@ -240,6 +288,8 @@ def login_2fa(self, u, p, code):
 SCRIPT["login"] = login_2fa
 svc.start_login(db, AGENT, "salon_bishkek", PASSWORD)
 check("2FA → ждём код", wait_status(ACC_ID, {St.NEED_CODE}) == St.NEED_CODE)
+check("повторный вход — с того же «устройства»", CLIENTS[-1].settings["uuids"]["uuid"] == FIRST_UUID,
+      CLIENTS[-1].settings.get("uuids"))
 st = svc.state(fresh_db(), AGENT)
 check("кабинет видит, какой код нужен", st["code_kind"] == "2fa" and "код" in (st["code_hint"] or ""), st["code_hint"])
 db.expire_all()
@@ -279,6 +329,8 @@ join_logins()
 a = fresh(ACC_ID)
 check("отключение во время входа: поток вышел, статус «выключено», сессия стёрта",
       a.status == St.OFF and a.session_enc is None, a.status)
+check("после отключения «устройство» остаётся (новый вход — не новый телефон)",
+      (svc.decrypt_settings(a.device_enc).get("uuids") or {}).get("uuid") == FIRST_UUID)
 
 def login_bad(self, u, p, code):
     raise BadPassword("The password you entered is incorrect")
@@ -295,6 +347,138 @@ a.login_started_at = datetime.now(timezone.utc) - timedelta(minutes=30)
 db.commit()
 st = svc.state(fresh_db(), AGENT)
 check("зависший вход → «начните заново»", st["status"] == St.ERROR and "Включить" in (st["last_error"] or ""), st)
+
+# ---------------------------------------------------------------- 5б. «Это вы? Выберите число»
+info = svc.screen_info([APPROVE_SCREEN])
+check("экран входа: число найдено", info["numbers"] == ["34"], info)
+check("экран входа: распознан как подтверждение", info["approval"] and "Проверьте уведомления на другом устройстве" in info["texts"], info)
+check("экран входа: id Bloks для журнала", "com.bloks.www.ap.two_step_verification.entrypoint_async" in info["apps"], info)
+script_screen = {"layout": {"bloks_payload": {"action": '(bk.action.i18n.String, "Check your notifications on another device") '
+                                                        '(bk.action.i18n.String, "57") (f4i (dkc "context_data") (dkc "AbCdEf0123456789AbCdEf0123456789xyz"))'}}}
+check("число из кода экрана Bloks", svc.screen_info([script_screen])["numbers"] == ["57"], svc.screen_info([script_screen]))
+check("размеры и id — не число входа", svc.screen_info([{"layout": {"bloks_payload": {
+    "tree": {"bk.components.Text": {"text": "Войти", "text_size": "16"}}, "data": [{"id": "12", "initial": "16"}]}}}])["numbers"] == [])
+check("JSON внутри строки тоже читаем", svc.screen_info([{"tree": '{"bk.components.Text": {"text": "81"}}'}])["numbers"] == ["81"])
+check("несколько разных чисел — все", svc.screen_info([{"a": {"text": "12"}, "b": {"text": "47"}}])["numbers"] == ["12", "47"])
+check("«missing code_entry» → подтверждение на телефоне", svc.approval_kind(ClientError("missing code_entry context_data"), {}) == "push")
+check("проверка Bloks → redirect", svc.approval_kind(ChallengeRequired(
+    "Manual verification required via Instagram Bloks redirect checkpoint."), {}) == "redirect")
+check("неверный пароль — не подтверждение", svc.approval_kind(BadPassword("x"), {"numbers": ["34"]}) is None)
+check("обычная ошибка без экрана — не подтверждение", svc.approval_kind(RuntimeError("boom"), {"numbers": [], "approval": False}) is None)
+check("текст: Instagram не подтвердил вход", "не подтвердил вход" in svc.human_error(ClientError("missing code_entry context_data")))
+check("подсказка с числом", "34" in svc.approve_hint(["34"]) and len(svc.approve_hint(["12", "47"])) <= 200)
+
+
+def wait_for(cond, timeout=5.0):
+    end = time.time() + timeout
+    while time.time() < end:
+        if cond():
+            return True
+        time.sleep(0.03)
+    return cond()
+
+
+def approve_db():
+    return svc.get_account(fresh_db(), AGENT.id)
+
+
+PUSH = {"n": 0, "fail_until": 1}
+SCRIPT["bloks"] = lambda name: APPROVE_SCREEN
+
+
+def login_push(self, u, p, code):
+    PUSH["n"] += 1
+    if code:
+        return
+    if PUSH["n"] <= PUSH["fail_until"]:
+        self.bloks_ap_two_step_verification_entrypoint("CTX-%d" % PUSH["n"])
+        raise ClientError("missing code_entry context_data")
+SCRIPT["login"] = login_push
+
+# А. «Я подтвердил»: тот же экран не открылся → вход ещё раз с того же устройства
+svc.start_login(db, AGENT, "salon_bishkek", PASSWORD)
+check("подтверждение → ждём владельца", wait_status(ACC_ID, {St.NEED_CODE, St.ERROR}) == St.NEED_CODE, fresh(ACC_ID).last_error)
+st = svc.state(fresh_db(), AGENT)
+check("кабинет видит «approve» и число 34", st["code_kind"] == "approve" and st["code_numbers"] == ["34"], st)
+check("подсказка называет число", "34" in (st["code_hint"] or ""), st["code_hint"])
+try:
+    api_mod = __import__("backend.api.agent_ig_requests", fromlist=["x"])
+    st = api_mod.approved(agent_id=None, current_user=USER, db=fresh_db())
+    check("API «Я подтвердил» принят", st["status"] in (St.NEED_CODE, St.LOGGING_IN, St.ACTIVE), st["status"])
+except Exception as e:
+    check("API «Я подтвердил» принят", False, repr(e))
+check("после «Я подтвердил» → активен", wait_status(ACC_ID, {St.ACTIVE, St.ERROR}) == St.ACTIVE, fresh(ACC_ID).last_error)
+join_logins()
+cl = CLIENTS[-1]
+check("сначала пробуем продолжить тот же экран", ("entry", "CTX-1") in cl.calls and
+      [c for c in cl.calls if c[0] == "entry"] == [("entry", "CTX-1"), ("entry", "CTX-1")], cl.calls)
+check("потом вход ещё раз — тем же клиентом (то же устройство)", PUSH["n"] == 2 and cl.settings["uuids"]["uuid"] == FIRST_UUID,
+      (PUSH["n"], cl.settings.get("uuids")))
+a = fresh(ACC_ID)
+check("число стёрто после входа", a.code_number is None and a.code_kind is None)
+
+# Б. тот же экран после «Это я» отдал вход — второй вход не нужен
+PUSH.update(n=0, fail_until=1)
+SCRIPT["bloks"] = lambda name: {"login_response": True} if PUSH["n"] >= 1 and PUSH.get("approved") else APPROVE_SCREEN
+svc.start_login(db, AGENT, "salon_bishkek", PASSWORD)
+wait_status(ACC_ID, {St.NEED_CODE})
+PUSH["approved"] = True
+check("Я подтвердил (сервис)", svc.confirm_approval(fresh_db(), approve_db()))
+check("тот же экран дал вход → активен", wait_status(ACC_ID, {St.ACTIVE, St.ERROR}) == St.ACTIVE, fresh(ACC_ID).last_error)
+join_logins()
+check("второго входа не было, login_flow выполнен", PUSH["n"] == 1 and ("login_flow",) in CLIENTS[-1].calls, (PUSH["n"], CLIENTS[-1].calls))
+PUSH.pop("approved", None)
+SCRIPT["bloks"] = lambda name: APPROVE_SCREEN
+
+# В. экрана с числом нет, «подтвердите в приложении»; владелец вводит код из цифр
+PUSH.update(n=0)
+
+
+def login_app(self, u, p, code):
+    PUSH["n"] += 1
+    PUSH.setdefault("codes", []).append(code)
+    if code == "123456":
+        return
+    raise ChallengeRequired("Manual verification required via Instagram native challenge flow. "
+                            "Complete it in the official Instagram app or web flow on a trusted device.")
+SCRIPT["login"] = login_app
+SCRIPT["bloks"] = lambda name: {}
+svc.start_login(db, AGENT, "salon_bishkek", PASSWORD)
+check("без числа → тоже ждём подтверждения", wait_status(ACC_ID, {St.NEED_CODE, St.ERROR}) == St.NEED_CODE, fresh(ACC_ID).last_error)
+st = svc.state(fresh_db(), AGENT)
+check("без числа: approve, чисел нет", st["code_kind"] == "approve" and st["code_numbers"] == [], st)
+check("код из цифр в режиме подтверждения", svc.submit_code(fresh_db(), approve_db(), "123456"))
+check("код подошёл → активен", wait_status(ACC_ID, {St.ACTIVE, St.ERROR}) == St.ACTIVE, fresh(ACC_ID).last_error)
+join_logins()
+check("вход повторён с кодом владельца", PUSH["codes"] == ["", "123456"], PUSH["codes"])
+PUSH.pop("codes", None)
+
+# Г. Instagram раз за разом просит подтвердить — после APPROVE_ROUNDS сдаёмся с понятным текстом
+SCRIPT["login"] = login_push
+SCRIPT["bloks"] = lambda name: APPROVE_SCREEN
+PUSH.update(n=0, fail_until=99)
+svc.start_login(db, AGENT, "salon_bishkek", PASSWORD)
+ok_rounds = True
+for k in range(1, svc.APPROVE_ROUNDS + 1):
+    ok_rounds &= wait_for(lambda: PUSH["n"] == k and fresh(ACC_ID).status == St.NEED_CODE and not fresh(ACC_ID).pending_code)
+    ok_rounds &= svc.confirm_approval(fresh_db(), approve_db())
+check("каждый раз ждём «Я подтвердил»", ok_rounds, PUSH["n"])
+check("после трёх раз — ошибка", wait_status(ACC_ID, {St.ERROR, St.ACTIVE}) == St.ERROR)
+join_logins()
+check("текст: не подтвердил, «Включить» ещё раз", "не подтвердил вход" in (fresh(ACC_ID).last_error or ""), fresh(ACC_ID).last_error)
+check("попыток входа ровно 1 + APPROVE_ROUNDS", PUSH["n"] == 1 + svc.APPROVE_ROUNDS, PUSH["n"])
+
+# Д. владелец не подтвердил за отведённое время
+old_wait = svc.CODE_WAIT_SECONDS
+svc.CODE_WAIT_SECONDS = 0.4
+PUSH.update(n=0, fail_until=99)
+svc.start_login(db, AGENT, "salon_bishkek", PASSWORD)
+check("не подтвердили вовремя → ошибка", wait_status(ACC_ID, {St.ERROR, St.ACTIVE}) == St.ERROR)
+join_logins()
+check("текст про подтверждение в приложении", "не подтвердили в приложении" in (fresh(ACC_ID).last_error or ""), fresh(ACC_ID).last_error)
+svc.CODE_WAIT_SECONDS = old_wait
+check("«Я подтвердил», когда не ждём — отказ", not svc.confirm_approval(fresh_db(), approve_db()))
+SCRIPT.pop("bloks", None)
 
 # ---------------------------------------------------------------- 6. проверка «Запросов»
 SCRIPT["login"] = lambda *a: None
@@ -457,6 +641,11 @@ try:
 except HTTPException as e:
     check("API: код, когда его не ждём — 409", e.status_code == 409)
 try:
+    api.approved(agent_id=None, current_user=USER, db=db)
+    check("API: «Я подтвердил», когда не ждём — 409", False)
+except HTTPException as e:
+    check("API: «Я подтвердил», когда не ждём — 409", e.status_code == 409)
+try:
     api.code(api.CodeRequest(code="12"), agent_id=None, current_user=USER, db=db)
     check("API: короткий код — 400", False)
 except HTTPException as e:
@@ -469,6 +658,10 @@ check("API: «проверить сейчас» ставит срок", fresh(AC
 st = api.disconnect(agent_id=None, current_user=USER, db=db)
 a = fresh(ACC_ID)
 check("API: отключить — вход стёрт", st["status"] == St.OFF and a.session_enc is None)
+check("ig-requests.js: число и «Я подтвердил»", all(x in open(os.path.join(ROOT, "backend/static/js/ig-requests.js"),
+      encoding="utf-8").read() for x in ("code_numbers", "/approved", "Я подтвердил", "igr-num")))
+check("app.py: колонки device_enc и code_number", all(x in open(os.path.join(ROOT, "app.py"), encoding="utf-8").read()
+      for x in ('("device_enc", "TEXT")', '("code_number", "VARCHAR(40)")')))
 other = User(id=uuid.uuid4(), email=f"z{uuid.uuid4().hex[:6]}@x.kg", password_hash="h")
 db.add(other)
 db.commit()
@@ -506,6 +699,19 @@ try:
     for m in ("direct_pending_approve", "private_request", "get_settings", "set_settings", "set_proxy"):
         check(f"instagrapi: есть {m}", callable(getattr(real, m, None)))
     check("instagrapi: обработчик кода — атрибут клиента", hasattr(real, "challenge_code_handler"))
+    for m in ("bloks_async_action", "bloks_app", "bloks_ap_two_step_verification_entrypoint",
+              "bloks_apply_login_response", "challenge_bloks_redirect_dismiss", "login_flow"):
+        check(f"instagrapi: есть {m} (подтверждение в приложении)", callable(getattr(real, m, None)))
+    src = inspect.getsource(type(real).bloks_caa_login_send_request) + inspect.getsource(type(real).bloks_caa_resolve_two_step_verification)
+    check("instagrapi: экраны входа идут через self.bloks_async_action (их видит _arm_capture)",
+          "self.bloks_async_action(" in src and "self.bloks_ap_two_step_verification_entrypoint(" in src)
+    check("instagrapi: текст ошибки экрана подтверждения не изменился", "missing code_entry context_data" in src)
+    svc._arm_capture(real)
+    check("instagrapi: подмена на экземпляре работает", real.bloks_async_action.__name__ == "wrapped"
+          and real.bloks_ap_two_step_verification_entrypoint.__name__ == "entry_wrapped")
+    dev = svc.device_settings_of(real)
+    check("instagrapi: «устройство» без входа, но с id телефона",
+          dev["authorization_data"] == {} and dev["uuids"].get("uuid") and "sessionid" not in dev["cookies"])
     import instagrapi.exceptions as ex
     for n in ("TwoFactorRequired", "BadPassword", "LoginRequired", "ChallengeRequired", "PleaseWaitFewMinutes"):
         check(f"instagrapi: исключение {n}", hasattr(ex, n))

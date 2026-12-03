@@ -4,6 +4,7 @@ Instagram: авто-принятие «Запросов на переписку�
   GET    /api/agent/instagram-requests            — состояние: вход, папки, сколько принято, ошибка
   POST   /api/agent/instagram-requests/login      — {username, password}: вход в Instagram (поток входа)
   POST   /api/agent/instagram-requests/code       — {code}: код подтверждения (2FA / «Это вы?»)
+  POST   /api/agent/instagram-requests/approved   — «Я подтвердил»: выбрал число в приложении Instagram
   PATCH  /api/agent/instagram-requests/settings   — {accept_requests, accept_hidden}
   POST   /api/agent/instagram-requests/check      — проверить «Запросы» сейчас
   DELETE /api/agent/instagram-requests            — отключить и стереть сохранённый вход
@@ -109,6 +110,16 @@ def code(body: CodeRequest, agent_id: Optional[str] = Query(None),
     acc = svc.get_account(db, agent.id)
     if not svc.submit_code(db, acc, value):
         raise HTTPException(status_code=409, detail="Код сейчас не ждём. Нажмите «Включить» и начните вход заново")
+    return svc.state(db, agent)
+
+
+@router.post("/approved")
+def approved(agent_id: Optional[str] = Query(None), current_user: User = Depends(get_current_user),
+             db: Session = Depends(get_db)):
+    agent = _agent(db, current_user, agent_id)
+    acc = svc.get_account(db, agent.id)
+    if not svc.confirm_approval(db, acc):
+        raise HTTPException(status_code=409, detail="Подтверждение сейчас не ждём. Нажмите «Включить» и начните вход заново")
     return svc.state(db, agent)
 
 

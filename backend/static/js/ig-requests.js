@@ -8,6 +8,8 @@
  * Зачем: новые клиенты Instagram попадают в «Запросы» / «Скрытые запросы», а бот видит
  * только «Основные» и «Общие». Модуль входит в Instagram владельца (логин и пароль, код
  * подтверждения — здесь же) и раз в минуту принимает такие запросы — бот отвечает.
+ * Подтверждение в приложении («Это вы? Выберите число»): показываем число с экрана входа
+ * (code_kind = approve, code_numbers) и кнопку «Я подтвердил» → POST /approved.
  * Бэкенд — /api/agent/instagram-requests (backend/api/agent_ig_requests.py). IIFE.
  * ========================================================================== */
 (function () {
@@ -85,6 +87,10 @@
       '.igr-big{color:var(--vf-success,#15803d)}.igr-big svg{width:44px;height:44px}' +
       '.igr-code{font-size:22px;letter-spacing:6px;text-align:center;max-width:220px;margin:0 auto;display:block}' +
       '.igr-list{margin:6px 0 0;padding:0;list-style:none;font-size:13px}.igr-list li{padding:4px 0;border-bottom:1px dashed var(--vf-border,#e2e8f0)}' +
+      '.igr-nums{display:flex;justify-content:center;gap:12px;flex-wrap:wrap;margin:4px 0 14px}' +
+      '.igr-num{min-width:84px;padding:10px 16px;border-radius:16px;border:2px solid var(--vf-primary,#2a5ce8);color:var(--vf-primary,#2a5ce8);font-size:40px;font-weight:700;line-height:1.1;text-align:center;font-variant-numeric:tabular-nums}' +
+      '.igr-nums.many .igr-num{min-width:64px;font-size:30px}' +
+      '.igr-more{margin-top:14px;font-size:13px}.igr-more summary{cursor:pointer;color:var(--vf-text-muted,#64748b)}' +
       '@media (max-width:760px){.igr-row{flex-wrap:wrap}.igr-act{width:100%;justify-content:flex-start}}';
     document.head.appendChild(st);
   }
@@ -101,7 +107,9 @@
       else if (s.last_error) { sub += '<br>⚠ ' + esc(s.last_error); cls = 'warn'; }
       act = '<button class="btn btn-sm" type="button" data-igr="settings">' + ic('settings') + ' Настройки</button>';
     } else if (st === 'logging_in' || st === 'need_code') {
-      sub = st === 'need_code' ? 'Instagram ждёт код подтверждения' : 'Входим в Instagram…'; cls = 'warn';
+      sub = st !== 'need_code' ? 'Входим в Instagram…' : (s.code_kind === 'approve'
+        ? 'Подтвердите вход в приложении Instagram' + ((s.code_numbers || []).length === 1 ? ': число ' + esc(s.code_numbers[0]) : '')
+        : 'Instagram ждёт код подтверждения'); cls = 'warn';
       act = '<button class="btn btn-sm btn-primary" type="button" data-igr="continue">Продолжить</button>';
     } else if (st === 'relogin' || st === 'error') {
       sub = (st === 'relogin' ? 'Instagram завершил вход — новые клиенты из «Запросов» снова без ответа' : 'Вход не удался') +
@@ -172,7 +180,7 @@
       '<div class="igr-hint">Тот же аккаунт, что подключён в «Каналах» → Instagram.</div></div>' +
       '<div class="igr-field"><label class="l" for="igr-p">Пароль Instagram</label><input class="input" id="igr-p" type="password" autocomplete="current-password">' +
       '<div class="igr-hint">Пароль нужен один раз для входа и не сохраняется. Если Instagram пришлёт код — введёте его здесь.</div></div>' +
-      '<div class="note note-warning" style="margin-top:14px"><b>Важно:</b> вход неофициальный (как приложение Instagram на ещё одном телефоне). Instagram может попросить подтвердить вход («Это я») — подтвердите в приложении. Если Instagram завершит вход, пришлём сообщение в Telegram-бот.</div>',
+      '<div class="note note-warning" style="margin-top:14px"><b>Важно:</b> вход неофициальный (как приложение Instagram на ещё одном телефоне). Instagram может попросить подтвердить вход в приложении и выбрать число — это число мы покажем здесь. Если Instagram завершит вход, пришлём сообщение в Telegram-бот.</div>',
       '<button class="btn" type="button" data-close>Отмена</button><button class="btn btn-primary" type="button" id="igr-go">Войти и включить</button>');
     var go = d.el.querySelector('#igr-go');
     function submit() {
@@ -198,6 +206,13 @@
       '<button class="btn" type="button" data-close>Закрыть</button>', function () { stopPoll(); load(true); });
     function paint(s) {
       var box = d.el.querySelector('#igr-box'); if (!box || !s) return;
+      if (s.status === 'need_code' && s.code_kind === 'approve') {
+        var key = 'approve:' + (s.code_numbers || []).join(',') + '|' + (s.code_hint || '');
+        if (shownKind === key) return;   // не перерисовывать, пока владелец в приложении
+        shownKind = key;
+        paintApprove(box, s);
+        return;
+      }
       if (s.status === 'need_code') {
         if (shownKind === 'code:' + (s.code_hint || '')) return;   // не перерисовывать поле, пока вводят код
         shownKind = 'code:' + (s.code_hint || '');
@@ -236,7 +251,49 @@
         box.querySelector('#igr-again').addEventListener('click', function () { d.close(); openConnect(); });
         return;
       }
-      box.innerHTML = '<div class="igr-wait"><span class="spin" style="width:28px;height:28px;border-color:rgba(100,116,139,.25);border-top-color:var(--vf-primary,#2a5ce8)"></span><b>Входим в Instagram…</b><div class="igr-hint">Обычно 10–30 секунд. Если Instagram попросит подтвердить вход — откройте приложение и нажмите «Это я».</div></div>';
+      box.innerHTML = '<div class="igr-wait"><span class="spin" style="width:28px;height:28px;border-color:rgba(100,116,139,.25);border-top-color:var(--vf-primary,#2a5ce8)"></span><b>Входим в Instagram…</b><div class="igr-hint">Обычно 10–30 секунд. Если Instagram попросит подтвердить вход, здесь появится число — его нужно будет выбрать в приложении Instagram.</div></div>';
+    }
+    // «Это вы? Выберите число»: число с экрана входа, «Я подтвердил», запасной код из цифр
+    function paintApprove(box, s) {
+      var nums = s.code_numbers || [];
+      var head = nums.length ? '<div class="igr-nums' + (nums.length > 1 ? ' many' : '') + '">' +
+        nums.map(function (n) { return '<span class="igr-num">' + esc(n) + '</span>'; }).join('') + '</div>' : '';
+      var pick = nums.length === 1 ? '<li>Нажмите «Да, это я» и выберите число <b>' + esc(nums[0]) + '</b>.</li>'
+        : nums.length ? '<li>Нажмите «Да, это я». Из чисел на телефоне выберите то, которое есть и здесь. Если совпадают два — ничего не выбирайте и нажмите «Начать заново».</li>'
+        : '<li>Нажмите «Да, это я».</li>';
+      box.innerHTML = head +
+        '<p style="margin-top:0"><b>Подтвердите вход в приложении Instagram</b></p>' +
+        '<ol class="igr-steps"><li>Откройте Instagram на телефоне — там уведомление о входе («Это вы?»).</li>' + pick +
+        '<li>Вернитесь сюда и нажмите «Я подтвердил».</li></ol>' +
+        (nums.length ? '' : '<div class="note note-warning" style="margin-top:12px">Если Instagram просит выбрать число, а здесь его нет — не выбирайте наугад: неверное число отклоняет вход. Закройте уведомление и нажмите «Начать заново».</div>') +
+        '<div style="text-align:center;margin-top:14px"><button class="btn btn-primary" type="button" id="igr-ok">Я подтвердил</button></div>' +
+        '<details class="igr-more"><summary>Instagram прислал код из цифр (почта, SMS, WhatsApp)?</summary>' +
+        '<input class="input igr-code" id="igr-c" inputmode="numeric" autocomplete="one-time-code" maxlength="8" placeholder="123456" style="margin-top:10px">' +
+        '<div style="text-align:center;margin-top:8px"><button class="btn btn-sm" type="button" id="igr-send">Отправить код</button></div></details>' +
+        '<div class="igr-hint" style="text-align:center;margin-top:12px">Не пришло уведомление или число не совпало — <a href="#" id="igr-restart">начать заново</a>. Мы войдём с того же устройства, Instagram покажет новое число.</div>';
+      var ok = box.querySelector('#igr-ok');
+      ok.addEventListener('click', function () {
+        ok.disabled = true;
+        api('/approved', 'POST').then(function (r) {
+          ok.disabled = false;
+          if (!r.ok) { toast(errOf(r.data), 'error'); return; }
+          state = r.data; shownKind = null; paint(state); drawAll();
+        });
+      });
+      var inp = box.querySelector('#igr-c'), btn = box.querySelector('#igr-send');
+      function send() {
+        var v = inp.value.replace(/\D/g, '');
+        if (v.length < 4) { toast('Введите код из цифр', 'error'); return; }
+        btn.disabled = true;
+        api('/code', 'POST', { code: v }).then(function (r) {
+          btn.disabled = false;
+          if (!r.ok) { toast(errOf(r.data), 'error'); return; }
+          state = r.data; shownKind = null; paint(state); drawAll();
+        });
+      }
+      btn.addEventListener('click', send);
+      inp.addEventListener('keydown', function (e) { if (e.key === 'Enter') send(); });
+      box.querySelector('#igr-restart').addEventListener('click', function (e) { e.preventDefault(); d.close(); openConnect(); });
     }
     paint(state);
     stopPoll();

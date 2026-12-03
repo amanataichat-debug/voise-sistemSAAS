@@ -2344,6 +2344,23 @@ def ensure_ig_requests_tables():
         if "agent_ig_requests_accounts" not in existing:
             ModelsBase.metadata.create_all(bind=engine, tables=[AgentIgRequestsAccount.__table__], checkfirst=True)
             logger.info("✅ Created agent_ig_requests_accounts")
+            return
+        if engine.dialect.name != "postgresql":
+            return
+        from sqlalchemy import text as _tx
+        # 03.12.2026: «устройство» для повторного входа и число для подтверждения в приложении.
+        # ALTER — только когда колонки нет и не дольше 5 с (иначе старт воркера встал бы за чужой транзакцией).
+        for col, ddl in (("device_enc", "TEXT"), ("code_number", "VARCHAR(40)")):
+            try:
+                with engine.begin() as conn:
+                    has = conn.execute(_tx("SELECT 1 FROM information_schema.columns WHERE table_name = "
+                                           "'agent_ig_requests_accounts' AND column_name = :c"), {"c": col}).first()
+                    if not has:
+                        conn.execute(_tx("SET LOCAL lock_timeout = '5s'"))
+                        conn.execute(_tx(f"ALTER TABLE agent_ig_requests_accounts ADD COLUMN IF NOT EXISTS {col} {ddl}"))
+                        logger.info(f"✅ agent_ig_requests_accounts.{col} added")
+            except Exception as e:
+                logger.error(f"❌ ensure_ig_requests_tables: column {col}: {e}")
     except Exception as e:
         logger.error(f"❌ ensure_ig_requests_tables: {e}")
 

@@ -26,7 +26,7 @@ from .base import Base
 
 class IgRequestsStatus:
     LOGGING_IN = "logging_in"   # вход идёт (поток входа держит соединение)
-    NEED_CODE = "need_code"     # Instagram просит код (2FA / «Это вы?») — ждём его в кабинете
+    NEED_CODE = "need_code"     # Instagram просит код (2FA / «Это вы?») или подтверждение в приложении — ждём владельца
     ACTIVE = "active"           # вход есть, «Запросы» проверяются
     RELOGIN = "relogin"         # Instagram завершил сессию — нужен новый вход
     ERROR = "error"             # вход не удался (причина в last_error)
@@ -45,11 +45,19 @@ class AgentIgRequestsAccount(Base):
     ig_user_id = Column(String(32), nullable=True)
     # Зашифрованные настройки клиента instagrapi (cookies, устройство) — без пароля
     session_enc = Column(Text, nullable=True)
+    # Зашифрованное «устройство» (id телефона, cookies без входа): повторный вход идёт с того же
+    # устройства — после «Это я» в приложении Instagram его уже знает (03.12.2026: каждое «Включить»
+    # было новым телефоном, и подтверждение в приложении не помогало). Колонку добавляет
+    # app.ensure_ig_requests_tables().
+    device_enc = Column(Text, nullable=True)
 
     status = Column(String(20), nullable=False, default=IgRequestsStatus.OFF)
-    # Код подтверждения: какой просит Instagram (2fa / email / sms), подсказка и сам код от владельца
+    # Код подтверждения: какой просит Instagram (2fa / email / sms / approve — «Это я» в приложении),
+    # подсказка и сам код от владельца («approved» — владелец нажал «Я подтвердил»)
     code_kind = Column(String(16), nullable=True)
     code_hint = Column(String(200), nullable=True)
+    # Число с экрана входа для подтверждения в приложении («выберите число 34»); несколько — через запятую
+    code_number = Column(String(40), nullable=True)
     pending_code = Column(String(16), nullable=True)
     # Метка текущей попытки входа: новая попытка или отключение меняют её — старый поток выходит
     attempt = Column(String(32), nullable=True)
