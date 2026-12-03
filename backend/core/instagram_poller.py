@@ -80,6 +80,16 @@ MAX_CONVERSATION_FETCH_PER_TICK = 10
 # этого окна, остальные — baseline. Поллер ходит каждые ~45 с, так что живые
 # новые сообщения в окно попадают всегда.
 NEW_CONVERSATION_LOOKBACK_MINUTES = 60   # было 15: опрос, вставший на 15+ мин, навсегда пропускал новых клиентов
+# …но если последним в треде написал КЛИЕНТ и ему никто не ответил — берём весь его «хвост» за сутки
+# (окно ответа Instagram — 24 ч, час запаса на опрос и разбор). 03.12.2026: подключение устарело,
+# владелец переподключил Instagram — все, кто написал за время сбоя (дольше часа назад), так и
+# остались без ответа: их треды становились «базой» и бот их не трогал.
+UNANSWERED_LOOKBACK_HOURS = 23
+# Окно ответа Instagram: на сообщение старше бот ответить уже не сможет (ошибка 2534022) —
+# сообщение сохраняем в тред, разбор не запускаем (кредиты не тратим).
+REPLY_WINDOW_HOURS = 24
+# Сколько тредов снимаем параллельно (каждый запрос к Composio — 1–2 с; по очереди 10 тредов = 15+ с).
+FETCH_CONCURRENCY = 4
 
 # Автоответ Instagram («Мгновенный ответ», ответы на частые вопросы рекламы) приходит от своего аккаунта —
 # раньше считался «владелец ответил сам» и ставил бота на паузу: клиент из рекламы получал автоответ и
@@ -303,6 +313,9 @@ def _parse_messages(messages) -> list:
             "to": to,
             "text": (m.get("message") or "").strip(),
             "attachments": ig.parse_attachments(m),
+            # репост публикации / ответ на историю — дописывается к сообщению КЛИЕНТА (_client_text)
+            "extra": ig.message_extras_text(m),
+            "unsupported": bool(m.get("is_unsupported")),
         })
     parsed = [m for m in parsed if m["mid"] and m["ts"]]
     parsed.sort(key=lambda m: m["ts"])
@@ -436,7 +449,7 @@ async def _poll_connector(db, connector):
 
     # Сначала снимаем сообщения изменившихся тредов, потом по ним доучиваем
     # свои id и только после этого разбираем направление.
-    fetched = []
+    candidates = []
     for conv in convs.get("conversations", []):
         conv_id = str(conv.get("id") or "")
         if not conv_id:
@@ -450,14 +463,23 @@ async def _poll_connector(db, connector):
                 and updated_at <= row.last_processed_at \
                 and not _row_broken(row, own_ids, own_username):
             continue
-        if len(fetched) >= MAX_CONVERSATION_FETCH_PER_TICK:
+        if len(candidates) >= MAX_CONVERSATION_FETCH_PER_TICK:
             break
+        candidates.append((conv_id, row))
 
-        msgs = await ig.list_messages(
-            composio_user_id, conv_id, limit=POLL_MESSAGES_PER_CONVERSATION
-        )
-        if not msgs.get("ok"):
-            logger.warning(f"[IG-POLLER] list_messages failed conv={conv_id}: {msgs.get('error')}")
+    # Сообщения тредов — параллельно (FETCH_CONCURRENCY), порядок тредов сохраняется.
+    sem = asyncio.Semaphore(FETCH_CONCURRENCY)
+
+    async def _fetch(conv_id):
+        async with sem:
+            return await ig.list_messages(composio_user_id, conv_id, limit=POLL_MESSAGES_PER_CONVERSATION)
+
+    results = await asyncio.gather(*[_fetch(cid) for cid, _r in candidates], return_exceptions=True)
+    fetched = []
+    for (conv_id, row), msgs in zip(candidates, results):
+        if isinstance(msgs, Exception) or not msgs.get("ok"):
+            err = msgs if isinstance(msgs, Exception) else msgs.get("error")
+            logger.warning(f"[IG-POLLER] list_messages failed conv={conv_id}: {err}")
             continue
         parsed = _parse_messages(msgs.get("messages", []))
         if parsed:
@@ -497,6 +519,8 @@ async def _process_conversation(db, connector, row, conv_id, parsed, own_ids, ow
         return False
     for m in parsed:
         m["own"] = _is_own(m, own_ids, own_username)
+        if not m["own"]:
+            _client_text(m)
 
     newest_ts = parsed[-1]["ts"]
 
@@ -568,7 +592,7 @@ async def _process_conversation(db, connector, row, conv_id, parsed, own_ids, ow
     # чтобы не отвечать на старую переписку после подключения.
     threshold = row.last_processed_at
     if threshold is None:
-        threshold = datetime.utcnow() - timedelta(minutes=NEW_CONVERSATION_LOOKBACK_MINUTES)
+        threshold = _first_look_threshold(parsed, datetime.utcnow())
 
     fresh = [
         m for m in parsed
@@ -637,6 +661,13 @@ async def _process_conversation(db, connector, row, conv_id, parsed, own_ids, ow
 
     if not inbound or contact is None:
         return False
+    age = now - inbound[-1]["ts"]
+    if age > timedelta(hours=REPLY_WINDOW_HOURS):
+        logger.warning(
+            f"[IG-POLLER] conv {conv_id}: последнее сообщение клиента {int(age.total_seconds() // 3600)} ч назад — "
+            f"окно ответа Instagram (24 ч) закрыто, сообщения сохранены в тред, бот не отвечает"
+        )
+        return False
 
     logger.info(
         f"[IG-POLLER] {len(inbound)} new message(s) in conv {conv_id} "
@@ -653,6 +684,43 @@ async def _process_conversation(db, connector, row, conv_id, parsed, own_ids, ow
             str(connector.agent_config_id), str(contact.id), text_joined
         ))
     return True
+
+
+def _client_text(m) -> None:
+    """Сообщение клиента: репост публикации / ответ на историю — к тексту; пустое неподдерживаемое — подсказка боту."""
+    if m.get("_client_text"):
+        return
+    m["_client_text"] = True
+    extra = m.get("extra") or ""
+    if extra:
+        m["text"] = (m["text"] + "\n" + extra) if m.get("text") else extra
+    elif not m.get("text") and not m.get("attachments") and m.get("unsupported"):
+        m["text"] = ig.UNSUPPORTED_NOTE
+
+
+def _first_look_threshold(parsed, now: datetime) -> datetime:
+    """
+    С какого времени разбирать тред, который поллер видит впервые (нет watermark).
+
+    Обычно — последний час (NEW_CONVERSATION_LOOKBACK_MINUTES): при подключении бот не
+    бросается отвечать на всю старую переписку. Но если последним написал клиент и после
+    него в треде нет ни одного нашего сообщения, берём весь этот «хвост» клиента, не старше
+    UNANSWERED_LOOKBACK_HOURS: клиент ждёт ответа, а окно Instagram ещё открыто.
+    parsed — старые → новые, у каждого уже есть m["own"].
+    """
+    base = now - timedelta(minutes=NEW_CONVERSATION_LOOKBACK_MINUTES)
+    if not parsed or parsed[-1].get("own"):
+        return base
+    tail_start = None
+    for m in reversed(parsed):
+        if m.get("own"):
+            break
+        if m.get("text") or m.get("attachments"):
+            tail_start = m["ts"]
+    oldest_ok = now - timedelta(hours=UNANSWERED_LOOKBACK_HOURS)
+    if tail_start is None or parsed[-1]["ts"] < oldest_ok:
+        return base
+    return min(base, max(tail_start, oldest_ok))
 
 
 def _contact_for_row(db, connector, row, create: bool):

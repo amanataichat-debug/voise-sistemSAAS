@@ -3800,7 +3800,8 @@ async def handle_inbound_telegram(account_id: str, agent_contact_id: str, messag
         # Доступ к агенту (триал/подписка) — как у SMS и планировщика.
         try:
             if not user.has_agent_chat_access():
-                logger.info(f"[AGENT-TG-USER] user {user.id} has no agent access, skip tg message")
+                logger.warning(f"[AGENT-TG-USER] user {user.id} has no agent access, skip tg message")
+                await _notify_blocked_quietly(db, agent, "access")
                 return
         except Exception:
             pass
@@ -3875,6 +3876,21 @@ async def handle_inbound_telegram(account_id: str, agent_contact_id: str, messag
         db.close()
 
 
+async def _notify_blocked_quietly(db, agent, reason: str) -> None:
+    """Владельцу «агент не отвечает клиентам» (раз в сутки). Раньше Telegram и Instagram пропускали
+    сообщение молча: клиент без ответа, владелец не знал почему (03.12.2026). Сбой оповещения
+    не должен пускать разбор дальше — поэтому своя защита."""
+    try:
+        from backend.services import owner_notifications
+        await owner_notifications.agent_blocked(db, agent, reason)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[AGENT-INBOUND] blocked notice failed for agent {getattr(agent, 'id', '?')}: {e}")
+        try:
+            db.rollback()
+        except Exception:
+            pass
+
+
 async def handle_inbound_instagram(agent_config_id: str, agent_contact_id: str, message_body: str):
     """
     Event-driven обработка входящего Instagram DM.
@@ -3905,7 +3921,8 @@ async def handle_inbound_instagram(agent_config_id: str, agent_contact_id: str, 
         # Доступ к агенту (триал/подписка) — как у SMS/Telegram и планировщика.
         try:
             if not user.has_agent_chat_access():
-                logger.info(f"[AGENT-IG] user {user.id} has no agent access, skip ig message")
+                logger.warning(f"[AGENT-IG] user {user.id} has no agent access, skip ig message")
+                await _notify_blocked_quietly(db, agent, "access")
                 return
         except Exception:
             pass
