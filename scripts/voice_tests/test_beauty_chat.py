@@ -216,6 +216,13 @@ check("после «да» — три записи на одно время, т�
 check("имена гостей: Бермет, Айжан, третий — «Бермет, гость 3»",
       sorted(r.client_name for r in rows) == ["Айжан", "Бермет", "Бермет, гость 3"], [r.client_name for r in rows])
 check("после записи — QR из файлов салона", (out.get("prepay") or {}).get("qr_file_id") == str(qr.id), out.get("prepay"))
+check("подпись к QR и есть сообщение о предоплате (без отдельного текста)",
+      "отдельным текстом её не повторяй" in ((out.get("prepay") or {}).get("qr_hint") or ""), out.get("prepay"))
+# 03.12.2026: запись сделали на звонке — разбор после звонка не знал QR и прислал только текст про предоплату
+lst = tool("list_bookings", {})
+check("записи клиента, ждущие предоплату, — с QR и суммой за всю группу (разбор после звонка)",
+      (lst.get("prepay") or {}).get("qr_file_id") == str(qr.id) and (lst.get("prepay") or {}).get("amount") == 1500
+      and all(b.get("prepay_due") == 500 for b in lst.get("bookings") or []), lst)
 
 # чек: чужой получатель
 bad = AgentFile(user_id=u.id, agent_config_id=agent.id, source="inbound", kind="image", filename="r1.jpg",
@@ -237,6 +244,9 @@ db.expire_all()
 rows = db.query(Booking).filter(Booking.contact_id == client.id).all()
 check("верный чек → предоплата у всех троих, «подтвердил»", out.get("ok") and all(r.prepaid_at for r in rows)
       and all(r.status == "confirmed" for r in rows), (out, [(r.prepaid_at, r.status) for r in rows]))
+lst = tool("list_bookings", {})
+check("предоплата получена — list_bookings больше не просит QR", "prepay" not in lst
+      and not any("prepay_due" in b for b in lst.get("bookings") or []), lst)
 from backend.models.cashbox import CashReceipt  # noqa: E402
 recs = db.query(CashReceipt).filter(CashReceipt.user_id == u.id).all()
 check("в кассе — чеки предоплаты QR на 1 500", recs and abs(sum(float(r.total) for r in recs) - 1500) < 0.01

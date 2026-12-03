@@ -223,11 +223,13 @@ PROMPT_BLOCK = (
     "services списком. Перенос — найди новое время и reschedule_booking; отмена по просьбе клиента — "
     "cancel_booking. Напоминание клиенту придёт само. "
     "Цену называй как в поле price_text (диапазон «1 500–2 500 сом» — так и говори, точную назовёт мастер). "
-    "Если в ответе create_booking есть prepay — скажи клиенту сумму предоплаты и как её внести (prepay.how); "
-    "запись подтвердят после оплаты. "
+    "Если в ответе create_booking есть prepay — сразу после итога отправь QR из prepay.qr_file_id файлом с "
+    "короткой подписью: сумма и «после оплаты пришлите чек» (условия отмены — только если клиент спросит); "
+    "нет prepay.qr_file_id — одно короткое сообщение: сумма и как внести (prepay.how). Запись подтвердят после оплаты. "
     "Придут несколько человек ВМЕСТЕ на одно время (пара, подруги, мама с дочкой) — guests=N в find_booking_slots "
     "и в create_booking (имена — guest_names, разные услуги — guest_services): каждому свой мастер, записываешь сам. "
-    "После записи с предоплатой отправь QR из prepay.qr_file_id (это файл салона) и попроси прислать сюда чек. "
+    "Запись сделали на звонке или раньше, а она ждёт предоплату — list_bookings клиента вернёт prepay с "
+    "qr_file_id: отправь QR так же, если в переписке его ещё не отправляли. "
     "Клиент прислал чек — check_prepay_receipt(file_id): код сам сверит получателя, сумму и дату. "
     "Нет prepay.qr_file_id — реквизиты только из prepay.how, свои не придумывай. "
     "Нет подходящего времени — предложи лист ожидания (add_to_waitlist): освободится — клиенту придёт сообщение. "
@@ -377,7 +379,20 @@ async def _execute(tool_name: str, args: Dict[str, Any], context: Dict[str, Any]
                                         include_cancelled=False)
             if args.get("unconfirmed_only"):
                 rows = [b for b in rows if b.status == "booked" and bs._aw(b.start_at) > bs.now_utc()]
-            return json.dumps({"ok": True, "bookings": [_listed(b, names) for b in rows]}, ensure_ascii=False)
+            out = {"ok": True, "bookings": [_listed(b, names) for b in rows]}
+            # 03.12.2026: запись сделали на звонке — после звонка разбор не знал, какой файл QR отправить, и клиент
+            # получил только текст про предоплату. Записи клиента, которые ждут предоплату, отдаём вместе с QR.
+            if _contact_for(context, args) and (context.get("surface") == "postcall" or args.get("agent_contact_id")):
+                due = [b for b in rows if float(b.prepay_amount or 0) > 0 and b.prepaid_at is None
+                       and b.status in ("booked", "confirmed") and bs._aw(b.start_at) > bs.now_utc()]
+                if due:
+                    for d, b in zip(out["bookings"], rows):
+                        if b in due:
+                            d["prepay_due"] = float(b.prepay_amount)
+                    first = bs._aw(min(due, key=lambda b: b.start_at).start_at)
+                    total = sum(float(b.prepay_amount or 0) for b in due if bs._aw(b.start_at) == first)
+                    out["prepay"] = _prepay_block(db, user, total)
+            return json.dumps(out, ensure_ascii=False)
     except bs.BookingError as e:
         db.rollback()
         return json.dumps({"ok": False, "error": str(e)}, ensure_ascii=False)
@@ -724,8 +739,12 @@ def _prepay_block(db: Session, user, amount) -> Dict[str, Any]:
     if qr:
         out["qr_file_id"] = qr["file_id"]
         out["qr_hint"] = ("Отправь клиенту ЭТОТ файл (whatsapp_send_file / telegram_send_file / instagram_send_file, "
-                          f"file_id={qr['file_id']}) с подписью: сумма предоплаты и «пришлите сюда чек». "
+                          f"file_id={qr['file_id']}) с короткой подписью: сумма предоплаты и «после оплаты пришлите "
+                          "чек». Эта подпись и есть сообщение о предоплате — отдельным текстом её не повторяй. "
                           "Другие реквизиты не придумывай.")
+    else:
+        out["qr_hint"] = ("QR-файла салона нет (в файлах бота нет картинки с «QR» в названии) — одним коротким "
+                          "сообщением: сумма предоплаты и как внести (how).")
     return out
 
 
