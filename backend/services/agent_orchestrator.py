@@ -1395,6 +1395,20 @@ class PostCallOrchestrator:
                                         "     Базовый: 1 990 сом в месяц\n"
                                         "     Расширенный: 7 500 сом в месяц", "")
                                + BEAUTY_CHAT_STYLE)
+        # «Агент сам звонит только один раз» (03.12.2026): без «предложи, что позвонишь» и «подробности — на
+        # звонке» — звонка по решению агента нет, консультирует текстом (chat_conscience.silence_only_rules).
+        try:
+            from backend.services import call_policy as _cp
+            _agent_cfg = db.query(AgentConfig).filter(AgentConfig.id == agent_call.agent_config_id).first()
+            if _cp.silence_only(_agent_cfg):
+                from backend.services.chat_conscience import silence_only_rules
+                chat_sales_rule = silence_only_rules(chat_sales_rule, _agent_cfg)
+        except Exception as e:
+            logger.warning(f"[POSTCALL] silence-only chat rules: {e}")
+            try:
+                db.rollback()
+            except Exception:
+                pass
 
         # АНТИСПАМ (владелец 09.11.2026): «пишут не клиенты, а любопытные — какой API, какая модель,
         # какая база данных, какая архитектура; и тролли — „наберите 500 тысяч звонков в день“. Таким

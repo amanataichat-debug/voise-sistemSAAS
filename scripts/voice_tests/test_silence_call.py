@@ -210,6 +210,50 @@ asyncio.run(silence_call.after_missed(db, agent, client, task))
 db.refresh(client)
 check("не взял → владельцу и «свяжитесь сами» в карточке", sent and "не вышел на связь" in sent[0]
       and "свяжитесь" in (client.next_step_text or "").lower(), sent[:1])
+check("нет этапа «Не ответили» — этап не меняется", client.status == "new", client.status)
+
+# 03.12.2026 (Анри): этап «Не ответили» есть → туда; клиент написал сам → снова «В работе»; КП — без касаний
+from backend.core.pipeline_stages import AGENT_CONTACT_STAGES, save_agent_stages  # noqa: E402
+from backend.services import sales_funnel  # noqa: E402
+_stages = [dict(s) for s in AGENT_CONTACT_STAGES]
+_stages.insert(2, {"key": "thinking", "label": "Думает", "kind": "open"})
+_stages.insert(3, {"key": "no_answer", "label": "Не ответили", "color": "#F59E0B", "kind": "lost"})
+save_agent_stages(agent, _stages)
+client.status = "active"
+db.commit()
+sent.clear()
+asyncio.run(silence_call.after_missed(db, agent, client, task))
+db.refresh(client)
+check("не взял → карточка в «Не ответили», «ждём, когда напишет сам», владельцу — что агент больше не пишет",
+      client.status == "no_answer" and (client.memory or {}).get("lost_by") == "no_reply"
+      and "ждём" in (client.next_step_text or "") and sent and "Не ответили" in sent[0]
+      and "больше не звонит и не пишет" in sent[0], (client.status, client.next_step_text, sent[:1]))
+from backend.services import call_stop  # noqa: E402
+check("«Не ответили» — закрытый этап: агент сам не звонит", bool(call_stop.stage_label_if_closed(client, agent)))
+check("в «Не ответили» по тому же молчанию не звоним", silence_call.due(db, agent, client, now + timedelta(hours=3)) is None)
+sales_funnel.on_client_message(db, agent, client)
+db.refresh(client)
+check("клиент написал сам → снова «В работе», причина отказа снята",
+      client.status == "active" and not client.lost_reason and "lost_by" not in (client.memory or {}),
+      (client.status, client.lost_reason))
+client.status = "no_answer"     # владелец сам перетащил в «Не ответили»
+db.commit()
+sales_funnel.on_client_message(db, agent, client)
+db.refresh(client)
+check("перетащен в «Не ответили» вручную, написал → «В работе»", client.status == "active", client.status)
+client.status = "success"
+db.commit()
+check("закрытую карточку (Успех) в «Не ответили» не переводим", sales_funnel.move_no_answer(agent, client) is None
+      and client.status == "success")
+client.status = "active"
+db.commit()
+from backend.services import call_policy  # noqa: E402
+check("салон / «один звонок»: дожима нет", call_policy.no_followups(agent))
+st = sales_funnel.on_proposal_sent(db, agent, client)
+db.refresh(client)
+check("КП ушло при «один звонок» → «Думает» без касаний (ни nurture, ни даты касания)",
+      st == "thinking" and client.status == "thinking" and "nurture" not in (client.memory or {})
+      and client.next_step_at is None and "ждём" in (client.next_step_text or ""), (st, client.next_step_text))
 
 # выключено → не звоним
 agent.silence_call_minutes = 0

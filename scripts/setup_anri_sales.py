@@ -13,6 +13,8 @@
      обратно можно в кабинете).
   5. --prompts (вместе с --apply): записывает инструкцию звонков (Блок 1 из docs/voice_agent_prompt_anri.md) и
      инструкцию переписки (docs/orchestrator_prompt_anri.md). Старые тексты сохраняются в файл-копию.
+     Заодно ставит настройки звонков, на которые рассчитана инструкция переписки (03.12.2026): агент сам звонит
+     только один раз — когда клиент замолчал (через 30 мин, если не задано), этап «Не ответили» в воронке.
 
 Запуск:
   python scripts/setup_anri_sales.py --name Анри                        # только показать
@@ -141,6 +143,51 @@ def find_agent(db, args):
     return None
 
 
+# 03.12.2026, владелец: «клиент пишет — агент консультирует; замолчал — агент звонит один раз через 30 минут;
+# не взял — всё, этап «Не ответили», ждём, пока напишет сам. Повторных касаний, напоминаний и переносов не надо».
+# Инструкция переписки (docs/orchestrator_prompt_anri.md) написана под эти настройки — --prompts ставит их вместе.
+SILENCE_MINUTES = 30
+NO_ANSWER_STAGE = {"key": "no_answer", "label": "Не ответили", "color": "#F59E0B", "kind": "lost"}
+
+
+def call_settings(agent) -> dict:
+    from backend.core.pipeline_stages import get_agent_stages
+    from backend.services import call_policy, sales_funnel, silence_call
+    mode = call_policy.mode_of(agent)
+    minutes = silence_call.minutes_of(agent)
+    stages = get_agent_stages(agent)
+    need = []
+    if mode != "silence_only":
+        need.append("«Кому бот звонит сам» → только когда клиент замолчал")
+    if not minutes:
+        need.append(f"«Клиент замолчал в переписке» → звонок через {SILENCE_MINUTES} мин")
+    if not sales_funnel.no_answer_stage_key(agent):
+        need.append(f"этап «{NO_ANSWER_STAGE['label']}» в воронке")
+    return {"mode": mode, "minutes": minutes, "stages": [s["label"] for s in stages], "needs_change": need,
+            "mode_text": ("агент сам звонит только один раз — когда клиент замолчал" if mode == "silence_only"
+                          else "агент звонит по своему решению (касания и повторные звонки включены)")}
+
+
+def apply_call_settings(agent) -> list:
+    """Поставить настройки звонков под инструкцию переписки. Без commit. Возвращает, что изменилось."""
+    from backend.core.pipeline_stages import get_agent_stages, save_agent_stages
+    from backend.services import call_policy, sales_funnel, silence_call
+    done = []
+    if call_policy.mode_of(agent) != "silence_only" or call_policy.is_auto_mode(agent):
+        agent.call_initiative = "silence_only"
+        done.append("агент сам звонит только один раз — когда клиент замолчал")
+    if not silence_call.minutes_of(agent):
+        agent.silence_call_minutes = SILENCE_MINUTES
+        done.append(f"клиент замолчал — звонок через {SILENCE_MINUTES} мин")
+    if not sales_funnel.no_answer_stage_key(agent):
+        stages = get_agent_stages(agent)
+        at = next((i for i, s in enumerate(stages) if s.get("kind") in ("won", "lost")), len(stages))
+        stages.insert(at, dict(NO_ANSWER_STAGE))
+        save_agent_stages(agent, stages)
+        done.append(f"этап «{NO_ANSWER_STAGE['label']}» добавлен в воронку")
+    return done
+
+
 def report(db, agent, knowledge: dict) -> dict:
     """Что сейчас стоит у агента и что поменяет --apply. Возвращает план для apply()."""
     from backend.models.agent_knowledge import AgentKnowledgeEntry as E
@@ -213,6 +260,14 @@ def report(db, agent, knowledge: dict) -> dict:
         for r in retired:
             print(f"    - «{(r.title or '')[:70]}»")
 
+    calls = call_settings(agent)
+    print(f"\n  Звонки: {calls['mode_text']}; «клиент замолчал» — "
+          + (f"звонок через {calls['minutes']} мин" if calls["minutes"] else "выключено"))
+    print(f"  Воронка: {' · '.join(calls['stages'])}")
+    if calls["needs_change"]:
+        print("  ⚠ Инструкция переписки рассчитана на «агент сам звонит только один раз, когда клиент замолчал» "
+              "и этап «Не ответили» — --prompts поставит: " + "; ".join(calls["needs_change"]))
+
     try:
         _, stats = avc.build_voice_knowledge_block(db, agent)
         print(f"\n  Сейчас в промпт звонка уходит знаний: {stats.get('total', 0)} симв. "
@@ -280,6 +335,9 @@ def apply_prompts(db, agent) -> str:
         "voice_additional_instructions": agent.voice_additional_instructions,
         "inbound_first_phrase": getattr(agent, "inbound_first_phrase", None),
         "voice_goal": getattr(agent, "voice_goal", None),
+        "call_initiative": getattr(agent, "call_initiative", None),
+        "silence_call_minutes": getattr(agent, "silence_call_minutes", None),
+        "pipeline_stages": getattr(agent, "pipeline_stages", None),
         "number_first_phrases": {},
     }
     numbers = []
@@ -300,6 +358,7 @@ def apply_prompts(db, agent) -> str:
         agent.inbound_first_phrase = first_phrase
         for n in numbers:
             n.first_phrase = None
+    calls_done = apply_call_settings(agent)
     card = None
     if getattr(agent, "eleven_assistant_id", None):
         card = db.query(ElevenAssistantConfig).filter(ElevenAssistantConfig.id == agent.eleven_assistant_id).first()
@@ -312,7 +371,11 @@ def apply_prompts(db, agent) -> str:
         print(f"✓ Первая фраза входящего: «{first_phrase}» (у номеров агента своя фраза очищена: {len(numbers)})")
     if goal:
         print(f"✓ Цель звонка: «{goal}»")
-    print(f"  Прежние тексты сохранены: {path}")
+    for line in calls_done:
+        print(f"✓ Звонки: {line}")
+    if not calls_done:
+        print("✓ Звонки: уже настроены под инструкцию (один звонок, когда клиент замолчал; этап «Не ответили»)")
+    print(f"  Прежние тексты сохранены (с настройками звонков): {path}")
     return path
 
 
