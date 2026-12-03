@@ -131,9 +131,13 @@ function renderConnectorsList(){
         ? `<div id="ig-settings" style="padding:4px 0 12px;border-bottom:1px solid var(--border,#e2e8f0)">`
           + messengerSettingsHtml(c, 'igSaveSettings', 'Instagram проверяется раз в 20 секунд, поэтому ответ придёт через указанное время + до 20 секунд.')
           + `</div>`
-        : '');
+        : '')
+      // «Новые клиенты из «Запросов»» — рисует /static/js/ig-requests.js (принимает запросы, чтобы бот их видел)
+      + (c.toolkit === 'instagram' && c.available ? '<div id="ig-requests-row"></div>' : '');
   }).join('');
   mountWaCallsRow();
+  if(window.VoksyIgRequests && document.getElementById('ig-requests-row'))
+    VoksyIgRequests.mount('#ig-requests-row', { agentId: () => currentAgentId || null });
 }
 
 // ── Настройки переписки Instagram (раскрываются под строкой коннектора) ──

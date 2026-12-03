@@ -898,12 +898,16 @@
     if (!ig || !ch.igCfg || !ig.available) html += chRow('#E1306C', 'instagram', 'Instagram', 'Недоступно на сервере, напишите в поддержку', '');
     else if (ig.connected) html += chRow('#E1306C', 'instagram', 'Instagram', ig.poll_error ? '⚠ ' + esc(ig.poll_error) : 'Подключён' + (ig.connected_email ? ': ' + esc(ig.connected_email) : ''), btn('ig-set', 'Настройки') + btn('ig-off', 'Отключить', 'btn-ghost'));
     else html += chRow('#E1306C', 'instagram', 'Instagram', 'Бот отвечает на сообщения в Direct', btn('ig-on', 'Подключить', 'btn-primary'));
+    // Новые клиенты из «Запросов» / «Скрытых запросов» Instagram: бот их не видит, модуль принимает запросы сам
+    // (js/ig-requests.js рисует строку; сервер без библиотеки — строки нет)
+    if (ig && ch.igCfg && ig.available) html += '<div id="ig-requests-row"></div>';
     // Gmail и Google Календарь (через Composio, как у агента Profi)
     html += connRow('gmail', 'mail', '#EA4335', 'Gmail', 'Бот читает письма и отвечает клиентам с вашей почты', 'Подключить', ch.gmail);
     html += connRow('gcal', 'calendar', '#4285F4', 'Google Календарь', 'Бот смотрит свободное время и записывает клиентов в ваш календарь', 'Подключить', ch.gcal);
     b.innerHTML = html + '<div class="st-note" style="margin-top:12px">Бот отвечает клиентам и может писать первым в WhatsApp и Telegram: по вашей команде в чате и в рамках суточного лимита новых чатов. В Instagram первым написать нельзя, только в диалог, который уже есть. Звонить клиентам первым и вести рассылки по расписанию бот на тарифе Старт не будет' + (S.waCalls ? ', но на звонки в WhatsApp отвечает, если подключить «Звонки WhatsApp»' : '') + '.</div>';
 
     if (window.VoksyWaCalls) VoksyWaCalls.mount('#wa-calls-row', { agentId: function () { return S.agentId || null; } });
+    if (window.VoksyIgRequests && S.$('#ig-requests-row')) VoksyIgRequests.mount('#ig-requests-row', { agentId: function () { return S.agentId || null; } });
     on('wa-on', openWa); on('wa-set', function () { settingsDialog('WhatsApp', '/whatsapp/settings', ch.wa, true, false, 'wa'); }); on('wa-off', function () { disconnect('WhatsApp', '/whatsapp'); });
     on('tg-on', openTg); on('tg-set', function () { settingsDialog('Telegram', '/telegram-account/settings', ch.tg, false, false, 'tg'); }); on('tg-off', function () { disconnect('Telegram', '/telegram-account'); });
     on('gmail-on', function () { connectToolkit('gmail'); }); on('gmail-off', function () { disconnect('Gmail', '/connectors/gmail'); });

@@ -87,3 +87,8 @@ yandexcloud>=0.409.0
 google-cloud-speech>=2.33.0,<3.0.0
 # ffmpeg для голосовых агента (PCM/MP3 → OGG/Opus для Telegram), backend/services/agent_voice_service.py
 imageio-ffmpeg>=0.5.1
+
+# Instagram: авто-принятие «Запросов на переписку» (неофициальный вход как приложение Instagram,
+# services/ig_requests_service.py). Тянет curl_cffi, pycryptodomex, PySocks и ограничивает pydantic <2.15;
+# колёса под Python 3.14 есть (проверено 03.12.2026).
+instagrapi==3.2.24

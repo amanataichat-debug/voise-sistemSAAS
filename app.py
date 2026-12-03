@@ -60,6 +60,7 @@ from backend.api import (
     agent_telegram_account,  # ✅ Личный Telegram-аккаунт агента (MTProto)
     agent_whatsapp,  # ✅ WhatsApp агента (Evolution API, wa-gateway-1)
     agent_wa_calls,  # 📞 Звонки WhatsApp агента: подключение по QR и выключатель в кабинете
+    agent_ig_requests,  # Instagram: авто-принятие «Запросов на переписку» (неофициальный вход)
     credits,  # ✅ Система кредитов оркестратора
 )
 from backend.models.base import create_tables
@@ -450,6 +451,7 @@ app.include_router(agent.router, prefix="/api/agent", tags=["Agent"])  # ✅ v5.
 app.include_router(agent_telegram.router, prefix="/api/agent/telegram", tags=["Agent Telegram"])  # ✅ v2.2
 app.include_router(agent_telegram_account.router, prefix="/api/agent/telegram-account", tags=["Agent Telegram Account"])  # ✅ Личный TG-аккаунт агента
 app.include_router(agent_wa_calls.router, prefix="/api/agent/wa-calls", tags=["Agent WhatsApp Calls"])  # 📞 звонки WhatsApp: QR, вкл/выкл
+app.include_router(agent_ig_requests.router, prefix="/api/agent/instagram-requests", tags=["Agent Instagram Requests"])  # Instagram: принимать «Запросы», чтобы бот видел новых клиентов
 app.include_router(agent_whatsapp.router, prefix="/api/agent/whatsapp", tags=["Agent WhatsApp"])  # ✅ WhatsApp агента (QR, настройки)
 app.include_router(agent_whatsapp.webhook_router, prefix="/api/whatsapp", tags=["WhatsApp Webhook"])  # ✅ Webhook Evolution API
 from backend.api import inbox as inbox_api  # инбокс: общий чат по WhatsApp/Telegram/Instagram (ветка 0411-inbox)
@@ -692,6 +694,7 @@ def background_jobs():
     from backend.services.booking_notify import start_booking_reminders_loop
     from backend.services.team_service import start_team_seats_loop
     from backend.services.chat_crm import start_loop as chat_crm_loop
+    from backend.services.ig_requests_service import start_loop as ig_requests_loop
     from backend.core.background_loop import leader_only, job_lane
     from backend.core.worker_memory import monitor_loop as worker_memory_loop
 
@@ -713,6 +716,7 @@ def background_jobs():
         one(start_booking_reminders_loop, "bg-booking"),             # онлайн-запись: напоминания клиентам
         one(start_team_seats_loop, "bg-team"),                       # сотрудники: продление мест с кошелька
         one(chat_crm_loop, "bg-chat-crm"),                           # карточка клиента после переписки (не во время ответа)
+        one(ig_requests_loop, "bg-ig-requests"),                     # Instagram: принять «Запросы», чтобы бот видел новых клиентов
         worker_memory_loop,                                          # память воркера: замер, перезапуск (каждый воркер)
     ]
 
@@ -2325,6 +2329,25 @@ def ensure_wa_call_tables():
         logger.error(f"❌ ensure_wa_call_tables: {e}")
 
 
+def ensure_ig_requests_tables():
+    """
+    Instagram: авто-принятие «Запросов на переписку» (03.12.2026): таблица agent_ig_requests_accounts.
+    Аддитивно, в начале старта в каждом воркере (create_all с checkfirst).
+    """
+    try:
+        from sqlalchemy import inspect
+        from backend.models.base import Base as ModelsBase
+        from backend.models.ig_requests import AgentIgRequestsAccount
+        existing = set(inspect(engine).get_table_names())
+        if not {"users", "agent_configs"} <= existing:
+            return  # пустая база: таблицы создаст общий create_all
+        if "agent_ig_requests_accounts" not in existing:
+            ModelsBase.metadata.create_all(bind=engine, tables=[AgentIgRequestsAccount.__table__], checkfirst=True)
+            logger.info("✅ Created agent_ig_requests_accounts")
+    except Exception as e:
+        logger.error(f"❌ ensure_ig_requests_tables: {e}")
+
+
 def ensure_team_tables():
     """
     Сотрудники кабинета (ветка 1811-niche-admin-speed): таблица team_members. Нужна до первого
@@ -3673,6 +3696,7 @@ async def startup_event():
         ensure_finance_tables()  # расходы бизнеса и оплата мастеров (прибыль)
         ensure_live_voice_table()  # свои голоса GPT-Live (prompt-to-voice)
         ensure_wa_call_tables()  # звонки WhatsApp голосового агента (аккаунты шлюза wa-call-1)
+        ensure_ig_requests_tables()  # Instagram: авто-принятие «Запросов» (вход instagrapi, зашифрованная сессия)
 
         # Векторный поиск по записям базы знаний: клиентов Pinecone/OpenAI создаём заранее,
         # чтобы первый поиск на звонке не платил за их создание. Сбой прогрева не мешает запуску.
