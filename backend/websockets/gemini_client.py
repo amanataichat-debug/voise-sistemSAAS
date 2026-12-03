@@ -276,6 +276,7 @@ class GeminiLiveClient:
         self.function_executor = None
         self.function_behaviors: Dict[str, str] = {}   # имя → BLOCKING / NON_BLOCKING (заполняет setup_session)
         self.system_prompt_chars = 0   # длина итогового промпта сессии (карточка + знания + правила) — для журнала звонка
+        self.ky_speech_rule = False    # в промпте правило кыргызской речи по-кыргызски (voice_hints.KYRGYZ_SPEECH_RULE_KY)
         self.connect_error: Optional[str] = None   # причина отказа Google (код и текст) для сообщения клиенту
         self._pending: list = []                   # сообщения, прочитанные при ожидании setup (первым читает цикл событий)
         # Долгие звонки: ручка возобновления сессии, уровень расширенных полей setup, счётчики обрывов
@@ -519,6 +520,11 @@ class GeminiLiveClient:
                     logger.warning(f"[GEMINI-CLIENT] voice hints skipped: {e}")
 
             self.system_prompt_chars = len(system_message)
+            try:
+                from backend.websockets.voice_hints import KYRGYZ_SPEECH_RULE_KY
+                self.ky_speech_rule = KYRGYZ_SPEECH_RULE_KY in system_message
+            except Exception:
+                self.ky_speech_rule = False
 
             # Send setup message
             if not await self.setup_session(

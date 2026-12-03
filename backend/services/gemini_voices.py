@@ -36,6 +36,20 @@ CLASSIC_MALE_DEFAULT = "Orus"
 LANGUAGE_TITLES = {"ky": "кыргызский", "ru": "русский", "kk": "казахский", "uz": "узбекский", "tg": "таджикский",
                    "tr": "турецкий", "en": "английский"}
 
+# Голоса библиотеки, открытые по умолчанию (03.12.2026, владелец после проб `--sample`: тембр приятнее классических;
+# проверяем звонками). Кыргызских и казахских в библиотеке нет — язык и акцент речи задаёт languageCode звонка,
+# голос даёт тембр. Ставятся при старте, только если такой строки ещё нет: `--disable` их не воскрешает.
+SEED_LIBRARY_VOICES = [
+    {"voice_name": "ru-ru-podcaster-1", "title": "тёплый, вовлекающий", "gender": "f", "language_code": "ru-RU",
+     "description": "Женский голос, около 32 лет, тёплый и вовлекающий"},
+    {"voice_name": "ru-ru-concierge-1", "title": "спокойный, вежливый, чёткий", "gender": "m", "language_code": "ru-RU",
+     "description": "Мужской голос, около 45 лет, спокойный, вежливый, чёткий"},
+    {"voice_name": "tr-tr-tutor-1", "title": "энергичный, тёплый", "gender": "f", "language_code": "tr-TR",
+     "description": "Женский голос, около 52 лет, энергичный и тёплый"},
+    {"voice_name": "tr-tr-storyteller-1", "title": "низкий, бархатный", "gender": "m", "language_code": "tr-TR",
+     "description": "Мужской голос, около 61 года, низкий, бархатный, рассказчик"},
+]
+
 _lock = threading.Lock()
 _cache: Dict[str, Any] = {"at": 0.0, "voices": []}
 
@@ -70,6 +84,22 @@ def library_voices(force: bool = False) -> List[Dict[str, Any]]:
             voices = _cache["voices"] if _cache["at"] else []
         _cache.update(at=time.time(), voices=voices)
         return voices
+
+
+def seed_library(db) -> int:
+    """Поставить SEED_LIBRARY_VOICES, которых ещё нет (по имени, без учёта регистра). Сколько добавлено."""
+    from backend.models.gemini_voice import GeminiLibraryVoice
+    have = {(n or "").lower() for (n,) in db.query(GeminiLibraryVoice.voice_name).all()}
+    added = 0
+    for v in SEED_LIBRARY_VOICES:
+        if v["voice_name"].lower() in have:
+            continue
+        db.add(GeminiLibraryVoice(active=True, **v))
+        added += 1
+    if added:
+        db.commit()
+        invalidate()
+    return added
 
 
 def set_cache(voices: List[Dict[str, Any]]) -> None:

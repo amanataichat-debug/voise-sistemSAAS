@@ -763,6 +763,8 @@ async def run_gemini_live_session(websocket: WebSocket, assistant, db: Session, 
             thinking_note += f"; язык и акцент голоса: {client.sent_speech_language}"
         if telephony:
             thinking_note += f"; звук линии в модель {client.audio_in_rate // 1000} кГц"
+        if getattr(client, "ky_speech_rule", False):
+            thinking_note += "; правило кыргызской речи — по-кыргызски"
         call_log.add("session", f"Сессия начата: Google {client.model}{thinking_note} (речь в речь), голос {voice}; "
                                 f"подключение {connect_ms} мс; промпт {client.system_prompt_chars} симв. "
                                 f"(карточка + знания агента + правила манеры)",

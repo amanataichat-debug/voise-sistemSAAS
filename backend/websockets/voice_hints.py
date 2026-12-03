@@ -143,6 +143,28 @@ KYRGYZ_LINE_NOTE = (
     "(«жакшы», «макул», «болот»). Дикция чёткая: короткие законченные фразы, окончания слов проговаривай полностью."
 )
 
+# 03.12.2026 (Gemini 4 Live, владелец: «кыргызский у голосов звучит не как у носителя»): правило выше написано
+# по-русски, а гайды OpenAI и Google по языкам советуют писать указания о речи на языке, на котором модель должна
+# говорить. Здесь то же «как говорить по-кыргызски» — по-кыргызски (вычитано носителем-редактором). Только Gemini,
+# только кыргызская линия; GEMINI_KY_SPEECH_RULE=ru — без него (A/B на звонках без деплоя).
+KYRGYZ_SPEECH_RULE_KY = (
+    "\nКЫРГЫЗЧА СҮЙЛӨГӨНДӨ: сен Бишкекте чоңойгонсуң, кыргыз тили — эне тилиң. Кыргызча табигый жана так сүйлө: "
+    "ө, ү, ң, ы тыбыштарын даана айт, сөздөрдүн аягындагы тыбыштарды түшүрбө, суроолорду табигый суроо интонациясы "
+    "менен бер. Орусча же англисче акцент менен сүйлөбө. Бишкекте күнүмдүк сүйлөшкөндөй сүйлө: «тариф», «клиент», "
+    "«номер» сыяктуу көнүмүш сөздөрдү колдоно бер, бирок сүйлөмдөрдү кыргыз тилинин грамматикасына ылайык түз. "
+    "WHEN YOU SPEAK KYRGYZ, SPEAK IT WITH A NATIVE BISHKEK ACCENT."
+)
+
+
+def kyrgyz_speech_rule_on() -> bool:
+    import os
+    return (os.getenv("GEMINI_KY_SPEECH_RULE", "ky") or "ky").strip().lower() not in ("ru", "off", "0", "false", "no")
+
+
+def kyrgyz_line_note() -> str:
+    """Кыргызская линия Gemini: понимание (по-русски, KYRGYZ_LINE_NOTE) + как говорить (по-кыргызски)."""
+    return KYRGYZ_LINE_NOTE + (KYRGYZ_SPEECH_RULE_KY if kyrgyz_speech_rule_on() else "")
+
 
 def language_note(language: str) -> str:
     """
@@ -171,7 +193,7 @@ def language_note(language: str) -> str:
             "просто линия шумит. Непонятная фраза — переспроси: «кечиресиз, угулбай калды, кайра айтып койосузбу?» / "
             "«извините, не расслышал, повторите?».")
     if (language or "").strip().lower()[:2] == "ky":
-        note += KYRGYZ_LINE_NOTE
+        note += kyrgyz_line_note()
     return note
 
 
@@ -229,7 +251,7 @@ def gemini_prompt_head(voice: str, language: Optional[str], greeting: Optional[s
     start = greeting_language(greeting, card) or card
     note = language_note(start)
     if card == "ky" and start != "ky" and note:
-        note += KYRGYZ_LINE_NOTE   # линия кыргызская, даже если приветствие владелец написал по-русски
+        note += kyrgyz_line_note()   # линия кыргызская, даже если приветствие владелец написал по-русски
     head += note
     # Живой разговор (не эхо, не повторять себя, вау-пример, темп продажи) — тот же блок, что у GPT-Live, тоже в начале;
     # за ним своё у Gemini: характер, объяснять голосом вместо «пришлю», исправиться, память о клиенте

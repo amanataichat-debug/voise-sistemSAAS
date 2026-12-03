@@ -2327,6 +2327,21 @@ def ensure_gemini_voice_table():
             logger.info("✅ Created gemini_library_voices")
     except Exception as e:
         logger.error(f"❌ ensure_gemini_voice_table: {e}")
+        return
+    # Голоса библиотеки по умолчанию (gemini_voices.SEED_LIBRARY_VOICES): только недостающие строки.
+    # Два воркера одновременно — уникальный voice_name не даст дубля, второй просто откатится.
+    from backend.db.session import SessionLocal
+    db = SessionLocal()
+    try:
+        from backend.services import gemini_voices
+        added = gemini_voices.seed_library(db)
+        if added:
+            logger.info(f"✅ gemini_library_voices: открыто голосов по умолчанию: {added}")
+    except Exception as e:
+        db.rollback()
+        logger.info(f"gemini_library_voices seed skipped: {e}")
+    finally:
+        db.close()
 
 
 def ensure_wa_call_tables():

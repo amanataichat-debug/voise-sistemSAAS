@@ -293,5 +293,69 @@ check("язык голоса: ky, ru, en-US; без карточки — ru",
       and gv.speech_language_code("en") == "en-US" and gv.speech_language_code(None) == "ru")
 gv.set_cache([])
 
+# ---------- голоса библиотеки по умолчанию (посев при старте) ----------
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker
+from backend.models.gemini_voice import GeminiLibraryVoice
+_eng = create_engine("sqlite://")
+GeminiLibraryVoice.__table__.create(_eng)
+_db = sessionmaker(bind=_eng)()
+_n1 = gv.seed_library(_db)
+_names = sorted(n for (n,) in _db.query(GeminiLibraryVoice.voice_name).all())
+check("посев: открыты 4 голоса библиотеки",
+      _n1 == 4 and _names == sorted(v["voice_name"] for v in gv.SEED_LIBRARY_VOICES), (_n1, _names))
+check("посев: у голосов род и язык (жен./муж., ru-RU / tr-TR)",
+      {r.voice_name: r.gender for r in _db.query(GeminiLibraryVoice)} == {
+          "ru-ru-podcaster-1": "f", "ru-ru-concierge-1": "m", "tr-tr-tutor-1": "f", "tr-tr-storyteller-1": "m"})
+check("посев повторно — без дублей", gv.seed_library(_db) == 0 and _db.query(GeminiLibraryVoice).count() == 4)
+_r = _db.query(GeminiLibraryVoice).filter_by(voice_name="tr-tr-tutor-1").one()
+_r.active = False
+_db.commit()
+check("посев не включает голос, выключенный владельцем (--disable)",
+      gv.seed_library(_db) == 0 and _db.query(GeminiLibraryVoice).filter_by(voice_name="tr-tr-tutor-1").one().active is False)
+_db.close()
+gv.set_cache([{"name": v["voice_name"], "title": v["title"], "gender": v["gender"],
+               "language_code": v["language_code"], "accent": "", "description": ""} for v in gv.SEED_LIBRARY_VOICES])
+check("кабинет: голоса по умолчанию в списке, регистр имени как у Google",
+      gv.all_voices()[:4] == [v["voice_name"] for v in gv.SEED_LIBRARY_VOICES]
+      and gv.resolve("RU-RU-PODCASTER-1") == "ru-ru-podcaster-1")
+check("род для промпта и отката: подкастер — жен. (→ Aoede), консьерж — муж. (→ Orus)",
+      gv.gender("ru-ru-podcaster-1") == "f" and gv.classic_for("ru-ru-podcaster-1") == "Aoede"
+      and gv.classic_for("ru-ru-concierge-1") == "Orus")
+check("хендлер карточки понимает голос по умолчанию", gl.resolve_voice("tr-tr-storyteller-1") == "tr-tr-storyteller-1")
+check("агент: голос по умолчанию сохраняется для движка gemini_live",
+      agent_api._live_voice_for_engine("gemini_live", "ru-ru-concierge-1") == "ru-ru-concierge-1")
+gv.set_cache([])
+
+# ---------- правило кыргызской речи по-кыргызски ----------
+from backend.websockets import voice_hints as vh
+os.environ.pop("GEMINI_KY_SPEECH_RULE", None)
+_ky = vh.gemini_prompt_head("Aoede", "ky", "Саламатсызбы! Сизге кантип жардам берем?")
+check("кыргызская линия: правило речи по-кыргызски в начале промпта",
+      vh.KYRGYZ_SPEECH_RULE_KY in _ky and "ө, ү, ң, ы" in vh.KYRGYZ_SPEECH_RULE_KY and _ky.count(vh.KYRGYZ_SPEECH_RULE_KY) == 1)
+check("правило по-кыргызски идёт после правила понимания (KYRGYZ_LINE_NOTE)",
+      _ky.index(vh.KYRGYZ_LINE_NOTE) < _ky.index(vh.KYRGYZ_SPEECH_RULE_KY))
+_ky_ru = vh.gemini_prompt_head("Aoede", "ky", "Здравствуйте! Чем помочь?")
+check("кыргызская карточка с русским приветствием — правило тоже есть, один раз",
+      _ky_ru.count(vh.KYRGYZ_SPEECH_RULE_KY) == 1)
+check("русская линия — без правила", vh.KYRGYZ_SPEECH_RULE_KY not in vh.gemini_prompt_head("Aoede", "ru", "Здравствуйте!"))
+os.environ["GEMINI_KY_SPEECH_RULE"] = "ru"
+_off = vh.gemini_prompt_head("Aoede", "ky", "Саламатсызбы!")
+check("GEMINI_KY_SPEECH_RULE=ru — правила нет, правило понимания остаётся",
+      vh.KYRGYZ_SPEECH_RULE_KY not in _off and vh.KYRGYZ_LINE_NOTE in _off)
+os.environ.pop("GEMINI_KY_SPEECH_RULE", None)
+
+# сессия карточки: признак для журнала звонка
+c, socks, fake = card(greeting="Саламатсызбы! Кандай жардам керек?")
+c.language = "ky"   # язык карточки хендлер передаёт в конструктор (language=)
+ok = connect(c, fake)
+check("сессия кыргызской карточки отмечает правило (строка «Сессия начата» в журнале)",
+      ok is True and c.ky_speech_rule is True
+      and vh.KYRGYZ_SPEECH_RULE_KY in setups(socks)[0]["systemInstruction"]["parts"][0]["text"])
+c, socks, fake = card(greeting="Здравствуйте! Чем помочь?", language="ru")
+c.language = "ru"
+connect(c, fake)
+check("русская карточка — без правила", c.ky_speech_rule is False)
+
 print(f"\nПРОВАЛОВ: {failures}")
 sys.exit(1 if failures else 0)
