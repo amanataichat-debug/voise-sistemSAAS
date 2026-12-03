@@ -118,6 +118,45 @@ def work_stage_key(agent) -> Optional[str]:
     return "active" if "active" in get_agent_stage_keys(agent) else None
 
 
+# «Не ответили» (03.12.2026, владелец: «клиент написал, агент ответил, клиент замолчал — агент один раз звонит,
+# не взял — всё, это спам, только ждём. Есть стадия «не ответили»? — туда»). Этап владельца, ищем по ключу или
+# названию; у стандартной воронки его нет — тогда этап не меняем.
+NO_ANSWER_KEYS = ("no_answer", "no_reply", "not_answered", "noanswer")
+NO_ANSWER_LABELS = ("не ответ", "нет ответа", "не дозвон", "не вышел на связь", "не вышли на связь", "молчит", "молчат")
+
+
+def no_answer_stage_key(agent) -> Optional[str]:
+    from backend.core.pipeline_stages import get_agent_stages
+    for s in get_agent_stages(agent):
+        label = (s.get("label") or "").lower().replace("ё", "е")
+        if s.get("key") in NO_ANSWER_KEYS or (s.get("kind") != "won" and any(w in label for w in NO_ANSWER_LABELS)):
+            return s["key"]
+    return None
+
+
+def move_no_answer(agent, contact) -> Optional[str]:
+    """Не вышел на связь после единственного звонка → этап «Не ответили» (если он есть). Без commit.
+    Написал сам — on_client_message вернёт «В работе»."""
+    key = no_answer_stage_key(agent)
+    if not key or contact is None:
+        return None
+    if contact.status == key:
+        return key    # разбор звонка уже перевёл сам
+    from backend.core.pipeline_stages import get_agent_stages
+    stages = {s["key"]: s for s in get_agent_stages(agent)}
+    if (stages.get(contact.status) or {}).get("kind") in ("won", "lost"):
+        return None   # уже закрыт (Успех, Отказ, Не звонить) — не трогаем
+    mem = dict(contact.memory or {})
+    mem["lost_by"] = "no_reply"
+    contact.memory = mem
+    flag_modified(contact, "memory")
+    contact.status = key
+    if (stages.get(key) or {}).get("kind") == "lost":
+        contact.lost_reason = NO_REPLY_REASON
+    logger.info(f"[FUNNEL] contact {contact.id}: не вышел на связь → «{key}»")
+    return key
+
+
 def _now() -> datetime:
     return datetime.utcnow()
 
@@ -149,8 +188,17 @@ def on_proposal_sent(db: Session, agent, contact) -> Optional[str]:
     lost_or_won = {s["key"] for s in get_agent_stages(agent) if s.get("kind") in ("won", "lost")} | set(_TERMINAL_KEYS)
     if contact.status in lost_or_won:
         return None
-    mem = dict(contact.memory or {})
+    from backend.services import call_policy
     now = _now()
+    if call_policy.no_followups(agent):
+        # «Только один звонок» / салон: касаний после КП нет — клиент ответит сам (03.12.2026)
+        contact.status = key
+        contact.next_step_text = "КП отправлено — ждём, когда клиент напишет сам"
+        contact.next_step_at = None
+        db.commit()
+        logger.info(f"[FUNNEL] contact {contact.id}: КП отправлено → «{key}», без дожима")
+        return key
+    mem = dict(contact.memory or {})
     mem["nurture"] = {"started_at": _iso(now), "touches": 0, "last_touch_at": _iso(now)}
     contact.memory = mem
     flag_modified(contact, "memory")
@@ -163,11 +211,12 @@ def on_proposal_sent(db: Session, agent, contact) -> Optional[str]:
 
 
 def on_client_message(db: Session, agent, contact) -> Optional[str]:
-    """Клиент сам вышел на связь: из «Отказа (нет ответа)» — снова «В работе»."""
+    """Клиент сам вышел на связь: из «Не ответили» или «Отказа (нет ответа)» — снова «В работе»."""
     if contact is None:
         return None
     mem = dict(contact.memory or {})
-    if mem.get("lost_by") != "no_reply" or contact.status != lost_stage_key(agent):
+    from_no_answer = contact.status is not None and contact.status == no_answer_stage_key(agent)
+    if not from_no_answer and (mem.get("lost_by") != "no_reply" or contact.status != lost_stage_key(agent)):
         return None
     key = work_stage_key(agent) or "active"
     mem.pop("lost_by", None)

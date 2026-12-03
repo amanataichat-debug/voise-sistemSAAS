@@ -300,14 +300,29 @@ def is_silence_task(task) -> bool:
 
 
 async def after_missed(db, agent, contact, task) -> None:
-    """Звонок «клиент замолчал» не взяли ни по одному каналу — владельцу, без автоповторов."""
+    """Звонок «клиент замолчал» не взяли ни по одному каналу — без автоповторов: этап «Не ответили»
+    (если он есть в воронке владельца) и сообщение владельцу. Напишет сам — снова «В работе»."""
+    from backend.services import sales_funnel
     last = last_messages(db, contact.id)["last"] or {}
     channel = CHANNEL_NAMES.get(last.get("channel"), "переписке")
-    contact.next_step_text = "Не ответил ни в переписке, ни на звонок — свяжитесь сами"
+    stage = None
+    try:
+        stage = sales_funnel.move_no_answer(agent, contact)
+    except Exception as e:  # noqa: BLE001 — этап не главное, владельца всё равно предупредим
+        logger.warning(f"[SILENCE-CALL] stage no_answer {contact.id}: {e}")
+    if stage:
+        contact.next_step_text = "Не ответил ни в переписке, ни на звонок — ждём, когда напишет сам"
+    else:
+        contact.next_step_text = "Не ответил ни в переписке, ни на звонок — свяжитесь сами"
     contact.next_step_at = None
     db.commit()
+    label = ""
+    if stage:
+        from backend.core.pipeline_stages import get_agent_stages
+        label = next((s.get("label") for s in get_agent_stages(agent) if s.get("key") == stage), stage)
     await notify_owner(db, agent, contact, (
         f"📵 Клиент не вышел на связь: {_who(contact)}.\n"
         f"Перестал отвечать в {channel}, агент позвонил — не взял трубку.\n"
         f"Последнее сообщение бота: «{_clip(last.get('text'))}»\n"
-        "Свяжитесь с клиентом сами, чтобы не потерять запись."))
+        + (f"Карточка в «{label}», агент больше не звонит и не пишет. Напишет сам — вернётся «В работе»."
+           if stage else "Агент больше не звонит. Если клиент важен — свяжитесь с ним сами.")))

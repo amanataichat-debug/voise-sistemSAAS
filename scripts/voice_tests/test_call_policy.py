@@ -126,6 +126,36 @@ a2 = _Agent()
 check("режим по умолчанию — agent", cp.mode_of(a2) == "agent" and not cp.silence_only(a2))
 a2.call_initiative = "silence_only"
 check("silence_only распознан", cp.silence_only(a2))
+
+# 03.12.2026, Анри: «агент сам звонит один раз» — правила переписки платформы без «предложи, что позвонишь сам»
+# и «подробности — на звонке» (звонка нет — консультирует текстом)
+_rule = ("   - ЦЕНА: … Нет цены в базе знаний — так и скажи одной строкой и предложи созвон.\n"
+         "   - КОРОТКО: 1–3 короткие строки. Не объясняй всё текстом, не перечисляй\n"
+         "     возможности списком. Подробности — на звонке\n"
+         "     или по ссылке.\n"
+         "   - НЕ ХВАЛИ клиента.\n"
+         "   - ЗВОНОК КЛИЕНТУ: прежде чем предлагать разговор по телефону, вызови\n"
+         "     check_phone_operator … позвони туда.\n"
+         "   - Новому клиенту представься одной короткой строкой.")
+a2.silence_call_minutes = 30
+_new = chat_conscience.silence_only_rules(_rule, a2)
+check("один звонок: правила переписки — объясняет сам, без «подробности — на звонке» и «предложи созвон»",
+      "Подробности — на звонке" not in _new and "объясни сам здесь" in _new and "предложи созвон" not in _new
+      and "НЕ ХВАЛИ" in _new and "Новому клиенту" in _new, _new)
+check("один звонок: вместо «ЗВОНОК КЛИЕНТУ» — сам не звонишь, номер компании, система позвонит один раз",
+      "ЗВОНОК КЛИЕНТУ" not in _new and "сам ты клиенту не звонишь" in _new and "система сама позвонит ему один раз" in _new
+      and "notify_owner_handoff" in _new, _new)
+a2.silence_call_minutes = 0
+check("один звонок без «клиент замолчал» — про звонок системы не пишем",
+      "система сама позвонит" not in chat_conscience.silence_only_rules(_rule, a2))
+check("правил нет — текст без изменений", chat_conscience.silence_only_rules("   - НЕ ХВАЛИ.\n", a2) == "   - НЕ ХВАЛИ.\n")
+
+from backend.services import sales_funnel as _sf  # noqa: E402
+import json as _json  # noqa: E402
+_st = [{"key": "new", "label": "Новый"}, {"key": "active", "label": "В работе"},
+       {"key": "nedozvon", "label": "Не ответили", "kind": "lost"}, {"key": "success", "label": "Успех", "kind": "won"}]
+check("этап «Не ответили» находится по названию", _sf.no_answer_stage_key(SimpleNamespace(pipeline_stages=_json.dumps(_st))) == "nedozvon")
+check("стандартная воронка — этапа «Не ответили» нет", _sf.no_answer_stage_key(SimpleNamespace(pipeline_stages=None)) is None)
 ig._owner_user = _real_owner_user   # дальше — настоящий владелец из базы
 
 if not PG:
