@@ -118,6 +118,55 @@ def _called_recently(contact, now: datetime) -> bool:
     return now - at < timedelta(days=SILENCE_REPEAT_DAYS)
 
 
+def _thread_rows(db, contact_id, per_channel: int = 8) -> list:
+    """Последние сообщения клиента во всех каналах одной лентой (старые → новые)."""
+    from types import SimpleNamespace
+    rows = []
+    for channel, model in _models():
+        try:
+            got = (db.query(model.created_at, model.direction, model.sent_by, model.body)
+                   .filter(model.agent_contact_id == contact_id)
+                   .order_by(model.created_at.desc()).limit(per_channel).all())
+        except Exception:
+            db.rollback()
+            continue
+        rows.extend(SimpleNamespace(created_at=_naive(r[0]), direction=r[1] or "inbound", sent_by=r[2],
+                                    body=r[3] or "", channel=channel) for r in got if r[0] is not None)
+    rows.sort(key=lambda m: m.created_at)
+    return rows
+
+
+def _client_waits(db, contact_id) -> bool:
+    """Последнее слово клиента: «я сам позвоню», «попозже», «подумаю», «я на работе» или он сам назвал время
+    звонка (такой звонок ставит агент) — автоматический звонок «замолчал» не нужен (владелец 03.12.2026:
+    «клиент сказал „давайте я попозже“, „я сам позвоню“ — всё, ждём»)."""
+    from backend.services import chat_conscience
+    try:
+        req = chat_conscience.call_request(_thread_rows(db, contact_id), max_age_hours=48)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[SILENCE-CALL] client words check {contact_id}: {e}")
+        return False
+    return chat_conscience.client_waits(req)
+
+
+def _called_after(db, agent, contact, since: datetime) -> bool:
+    """После последнего сообщения клиента уже был звонок: наш (по его просьбе, взял или нет) или его входящий."""
+    since_aware = since.replace(tzinfo=timezone.utc)
+    try:
+        from backend.services.call_retry import _last_outbound
+        call, _ = _last_outbound(db, contact.id)
+        if call is not None and call.created_at is not None and _naive(call.created_at) >= since:
+            return True
+    except Exception:
+        db.rollback()
+    try:
+        from backend.services.agent_contact_phones import voice_call_since
+        return bool(voice_call_since(db, contact, agent.user_id, since_aware))
+    except Exception:
+        db.rollback()
+        return False
+
+
 def _in_window(agent, now_utc: datetime) -> bool:
     from backend.core.timezone_utils import BISHKEK
     from backend.services.agent_tools import call_window
@@ -162,6 +211,10 @@ def due(db, agent, contact, now: Optional[datetime] = None) -> Optional[dict]:
     from backend.services.call_retry import _has_scheduled_call
     if _has_scheduled_call(db, contact.id):
         return None              # звонок уже стоит (модель договорилась о времени)
+    if _called_after(db, agent, contact, last_in):
+        return None              # после его сообщения уже был звонок (по его просьбе / он сам звонил) — ждём
+    if _client_waits(db, contact.id):
+        return None              # «я сам позвоню / попозже / подумаю» или сам назвал время — ждём (03.12.2026)
     try:
         from backend.models.booking import Booking, ACTIVE_STATUSES
         booked = db.query(Booking.id).filter(
@@ -300,14 +353,32 @@ def is_silence_task(task) -> bool:
 
 
 async def after_missed(db, agent, contact, task) -> None:
-    """Звонок «клиент замолчал» не взяли ни по одному каналу — владельцу, без автоповторов."""
+    """Звонок «клиент замолчал» (или звонок, о котором клиент попросил сам) не взяли — без автоповторов:
+    этап «Не ответили» (если он есть в воронке владельца) и сообщение владельцу. Напишет сам — снова «В работе»."""
+    from backend.services import call_policy, sales_funnel
+    asked = call_policy.is_client_asked_task(task)
     last = last_messages(db, contact.id)["last"] or {}
     channel = CHANNEL_NAMES.get(last.get("channel"), "переписке")
-    contact.next_step_text = "Не ответил ни в переписке, ни на звонок — свяжитесь сами"
+    stage = None
+    try:
+        stage = sales_funnel.move_no_answer(agent, contact)
+    except Exception as e:  # noqa: BLE001 — этап не главное, владельца всё равно предупредим
+        logger.warning(f"[SILENCE-CALL] stage no_answer {contact.id}: {e}")
+    if stage:
+        contact.next_step_text = "Не ответил ни в переписке, ни на звонок — ждём, когда напишет сам"
+    else:
+        contact.next_step_text = "Не ответил ни в переписке, ни на звонок — свяжитесь сами"
     contact.next_step_at = None
     db.commit()
+    label = ""
+    if stage:
+        from backend.core.pipeline_stages import get_agent_stages
+        label = next((s.get("label") for s in get_agent_stages(agent) if s.get("key") == stage), stage)
+    what = ("Просил позвонить — агент позвонил в назначенное время, не взял трубку." if asked
+            else f"Перестал отвечать в {channel}, агент позвонил — не взял трубку.")
     await notify_owner(db, agent, contact, (
         f"📵 Клиент не вышел на связь: {_who(contact)}.\n"
-        f"Перестал отвечать в {channel}, агент позвонил — не взял трубку.\n"
+        f"{what}\n"
         f"Последнее сообщение бота: «{_clip(last.get('text'))}»\n"
-        "Свяжитесь с клиентом сами, чтобы не потерять запись."))
+        + (f"Карточка в «{label}», агент больше не звонит и не пишет. Напишет сам — вернётся «В работе»."
+           if stage else "Агент больше не звонит. Если клиент важен — свяжитесь с ним сами.")))

@@ -120,12 +120,76 @@ check("не чужой: «я не смогу прийти»", not gi.detect_wron
 from backend.services import call_warmup, chat_conscience  # noqa: E402
 check("прогрев без «как договаривались»", "договаривались" not in call_warmup.WARMUP_TEMPLATE, call_warmup.WARMUP_TEMPLATE)
 line = chat_conscience.call_ability_line(False, cp.REASON_SILENCE_ONLY)
-check("разбор переписки: «звонить сам не можешь, не обещай перезвонить»", "НЕ можешь" in line
-      and "перезвонить" in line and "демо" not in line, line)
+check("разбор переписки: «по своему решению не звонишь, по просьбе клиента — один звонок»", "НЕ звонишь" in line
+      and "САМ попросил" in line and "назвал время" in line and "просто жди" in line and "демо" not in line, line)
+
+# 03.12.2026: просьба клиента о звонке — по словам клиента (и нашей реплике перед ними)
+_turns = [
+    ("Позвоните через 2 часа", "", "asked", "через 2 часа"),
+    ("позвоните через два часа", "", "asked", "через два часа"),
+    ("эки сааттан кийин чалыңыз", "", "asked", "эки сааттан кийин"),
+    ("саат бештерде чалыңыз", "", "asked", "саат бештерде"),
+    ("Сейчас занят, позвоните в 6", "", "asked", "в 6"),
+    ("Через час", "Когда вам удобно, чтобы я перезвонил?", "asked", "Через час"),
+    ("Да", "Давайте созвонимся на 2 минуты?", "asked", None),
+    ("ок, звоните", "", "asked", None),
+    ("Давайте я попозже", "", "later", None),
+    ("Хорошо, я подумаю", "", "later", None),
+    ("Позвоните попозже", "", "later", None),
+    ("Давайте я сам позвоню", "", "self_contact", None),
+    ("Напишу вам сама", "", "self_contact", None),
+    ("кийин өзүм чалам", "", "self_contact", None),
+    ("Да", "Вам рассказать подробнее?", None, None),
+    ("Да, давайте", "Наш агент принимает звонки 24/7. Подключить вам?", None, None),
+    ("не звоните мне", "", None, None),
+    ("Сколько стоит?", "", None, None),
+]
+for _c, _b, _want, _time in _turns:
+    _r = chat_conscience.call_turn(_c, _b)
+    _got = next((k for k in ("asked", "later", "self_contact") if _r[k]), None)
+    check(f"слова клиента «{_c}» → {_want or 'не про звонок'}", _got == _want and (_time is None or _r["time"] == _time), _r)
+_tr = ("Агент: Здравствуйте, это салон\nКлиент: Алло, я сейчас за рулём\nАгент: Когда вам перезвонить?\n"
+       "Клиент: Через два часа\nАгент: Хорошо, до свидания\nКлиент: До свидания")
+check("стенограмма: «перезвоните через два часа» → просьба о звонке",
+      chat_conscience.call_request_in_transcript(_tr)["asked"])
+check("стенограмма: «я сам вам позвоню» → ждём",
+      not chat_conscience.call_request_in_transcript("Агент: Добрый день\nКлиент: давайте я сам вам позвоню\nАгент: Хорошо")["asked"])
+_old = SimpleNamespace(direction="inbound", body="Позвоните через час", created_at=datetime.utcnow() - timedelta(hours=20))
+check("переписка: просьба суточной давности уже не считается", not chat_conscience.call_request([_old])["asked"])
 a2 = _Agent()
 check("режим по умолчанию — agent", cp.mode_of(a2) == "agent" and not cp.silence_only(a2))
 a2.call_initiative = "silence_only"
 check("silence_only распознан", cp.silence_only(a2))
+
+# 03.12.2026, Анри: «агент сам звонит один раз» — правила переписки платформы без «предложи, что позвонишь сам»
+# и «подробности — на звонке» (звонка нет — консультирует текстом)
+_rule = ("   - ЦЕНА: … Нет цены в базе знаний — так и скажи одной строкой и предложи созвон.\n"
+         "   - КОРОТКО: 1–3 короткие строки. Не объясняй всё текстом, не перечисляй\n"
+         "     возможности списком. Подробности — на звонке\n"
+         "     или по ссылке.\n"
+         "   - НЕ ХВАЛИ клиента.\n"
+         "   - ЗВОНОК КЛИЕНТУ: прежде чем предлагать разговор по телефону, вызови\n"
+         "     check_phone_operator … позвони туда.\n"
+         "   - Новому клиенту представься одной короткой строкой.")
+a2.silence_call_minutes = 30
+_new = chat_conscience.silence_only_rules(_rule, a2)
+check("один звонок: правила переписки — объясняет сам, без «подробности — на звонке» и «предложи созвон»",
+      "Подробности — на звонке" not in _new and "объясни сам здесь" in _new and "предложи созвон" not in _new
+      and "НЕ ХВАЛИ" in _new and "Новому клиенту" in _new, _new)
+check("один звонок: вместо «ЗВОНОК КЛИЕНТУ» — сам не звонишь, номер компании, система позвонит один раз",
+      "ЗВОНОК КЛИЕНТУ" not in _new and "по своему решению ты клиенту не звонишь" in _new
+      and "система сама позвонит ему один раз" in _new and "назвал время" in _new and "Я сам позвоню" in _new, _new)
+a2.silence_call_minutes = 0
+check("один звонок без «клиент замолчал» — про звонок системы не пишем",
+      "система сама позвонит" not in chat_conscience.silence_only_rules(_rule, a2))
+check("правил нет — текст без изменений", chat_conscience.silence_only_rules("   - НЕ ХВАЛИ.\n", a2) == "   - НЕ ХВАЛИ.\n")
+
+from backend.services import sales_funnel as _sf  # noqa: E402
+import json as _json  # noqa: E402
+_st = [{"key": "new", "label": "Новый"}, {"key": "active", "label": "В работе"},
+       {"key": "nedozvon", "label": "Не ответили", "kind": "lost"}, {"key": "success", "label": "Успех", "kind": "won"}]
+check("этап «Не ответили» находится по названию", _sf.no_answer_stage_key(SimpleNamespace(pipeline_stages=_json.dumps(_st))) == "nedozvon")
+check("стандартная воронка — этапа «Не ответили» нет", _sf.no_answer_stage_key(SimpleNamespace(pipeline_stages=None)) is None)
 ig._owner_user = _real_owner_user   # дальше — настоящий владелец из базы
 
 if not PG:
@@ -266,8 +330,8 @@ ctx = {"surface": "postcall", "current_contact_id": str(ka.id), "user": u, "user
        "agent_config_id": str(agent.id), "agent_config": agent, "call_direction": "whatsapp_inbound"}
 out = json.loads(asyncio.run(agent_tools.execute_tool("create_agent_task", {"agent_contact_id": str(ka.id),
                                                                              "delay_minutes": 30}, ctx, db)))
-check("разбор переписки: create_agent_task → отказ «только один звонок»", not out.get("ok")
-      and "один автоматический звонок" in (out.get("error") or ""), out)
+check("разбор переписки: create_agent_task без просьбы клиента → отказ", not out.get("ok")
+      and "клиент об этом не просил" in (out.get("error") or ""), out)
 out = json.loads(asyncio.run(agent_tools.execute_tool("trigger_immediate_call", {"agent_contact_id": str(ka.id)},
                                                       ctx, db)))
 check("разбор переписки: trigger_immediate_call → отказ", not out.get("ok") and "notify_owner_handoff" in (out.get("error") or ""))
@@ -275,6 +339,36 @@ check("чат владельца: политика не мешает", cp.tool_r
                                                            dict(ctx, surface="chat"), db) is None)
 can, why = agent_tools.agent_can_call_contact(db, u, ka)
 check("«может ли агент сам позвонить» — нет, причина в разборе", not can and why == cp.REASON_SILENCE_ONLY, why)
+
+# 03.12.2026: клиент сам попросил / назвал время — один звонок можно, с пометкой; «я сам позвоню» — нет
+asl = contact("Асель", "+996700222333")
+actx = dict(ctx, current_contact_id=str(asl.id))
+wa(asl, "inbound", "Давайте я сам позвоню попозже", 3)
+out = json.loads(asyncio.run(agent_tools.execute_tool("create_agent_task", {"agent_contact_id": str(asl.id),
+                                                                             "delay_minutes": 60}, actx, db)))
+check("«я сам позвоню» → звонок не ставим", not out.get("ok"), out)
+wa(asl, "inbound", "Хотя нет, позвоните мне через 2 часа", 1)
+_args = {"agent_contact_id": str(asl.id), "delay_minutes": 120, "notes": "Обсудить массаж"}
+check("клиент назвал время → проверка пропускает, в задаче пометка «клиент сам попросил»",
+      cp.tool_refusal("create_agent_task", _args, actx, db) is None and cp.CLIENT_ASKED_MARK in _args["notes"]
+      and "через 2 часа" in _args["notes"] and "Обсудить массаж" in _args["notes"], _args)
+check("просьба одного клиента не открывает звонок другому",
+      cp.tool_refusal("create_agent_task", {"agent_contact_id": str(asl.id)}, dict(ctx), db) is not None)
+_vctx = dict(actx, call_direction="outbound", call_status="answered",
+             transcript="Агент: Здравствуйте\nКлиент: Я за рулём, перезвоните через час\nАгент: Хорошо")
+check("разбор звонка: «перезвоните через час» → звонок можно",
+      cp.tool_refusal("trigger_immediate_call", {"agent_contact_id": str(asl.id)}, _vctx, db) is None)
+check("разбор звонка: просьбы не было → отказ", cp.tool_refusal(
+    "create_agent_task", {"agent_contact_id": str(asl.id)},
+    dict(_vctx, transcript="Агент: Здравствуйте\nКлиент: Спасибо, я подумаю"), db) is not None)
+check("разбор недозвона: стенограммы нет → отказ", cp.tool_refusal(
+    "create_agent_task", {"agent_contact_id": str(asl.id)}, dict(_vctx, call_status="no_answer"), db) is not None)
+t_asked = Task(is_agent_task=True, agent_contact_id=asl.id, user_id=u.id, status=TaskStatus.SCHEDULED,
+               scheduled_time=datetime.utcnow() + timedelta(hours=2), title="Звонок",
+               description=cp.CLIENT_ASKED_MARK + " Клиент: «позвоните через 2 часа»", call_route="wa_first")
+check("планировщик: звонок по просьбе клиента — звоним", cp.task_block_reason(t_asked, agent, asl) is None)
+check("планировщик: по просьбе клиента второй канал после недозвона — нет", cp.task_block_reason(
+    Task(description=cp.CLIENT_ASKED_MARK, call_route="o_fallback", channel="call"), agent, asl) == "calls_off")
 
 from backend.services import silence_call  # noqa: E402
 t_model = Task(is_agent_task=True, agent_contact_id=ka.id, user_id=u.id, status=TaskStatus.SCHEDULED,

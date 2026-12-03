@@ -1399,6 +1399,20 @@ class PostCallOrchestrator:
                                         "     Базовый: 1 990 сом в месяц\n"
                                         "     Расширенный: 7 500 сом в месяц", "")
                                + BEAUTY_CHAT_STYLE)
+        # «Агент сам звонит только один раз» (03.12.2026): без «предложи, что позвонишь» и «подробности — на
+        # звонке» — звонка по решению агента нет, консультирует текстом (chat_conscience.silence_only_rules).
+        try:
+            from backend.services import call_policy as _cp
+            _agent_cfg = db.query(AgentConfig).filter(AgentConfig.id == agent_call.agent_config_id).first()
+            if _cp.silence_only(_agent_cfg):
+                from backend.services.chat_conscience import silence_only_rules
+                chat_sales_rule = silence_only_rules(chat_sales_rule, _agent_cfg)
+        except Exception as e:
+            logger.warning(f"[POSTCALL] silence-only chat rules: {e}")
+            try:
+                db.rollback()
+            except Exception:
+                pass
 
         # АНТИСПАМ (владелец 09.11.2026): «пишут не клиенты, а любопытные — какой API, какая модель,
         # какая база данных, какая архитектура; и тролли — „наберите 500 тысяч звонков в день“. Таким
@@ -1744,6 +1758,12 @@ class PostCallOrchestrator:
                     from backend.services.agent_tools import agent_can_call_contact
                     _owner = db.query(_User).filter(_User.id == agent_call.user_id).first()
                     can_call, call_reason = agent_can_call_contact(db, _owner, agent_contact)
+                    from backend.services import call_policy as _cp_ability
+                    if not can_call and call_reason == _cp_ability.REASON_SILENCE_ONLY:
+                        # звонок по просьбе клиента возможен, только если технически можно позвонить
+                        _tech, _why = agent_can_call_contact(db, _owner, agent_contact, initiative=False)
+                        if not _tech:
+                            call_reason = _why
                 except Exception as e:
                     logger.warning(f"[POSTCALL] can-call check failed: {e}")
                 situation_text = chat_conscience.situation_block(
@@ -2126,6 +2146,7 @@ AGENT_CONTACT_ID: {str(agent_contact.id)}{situation_text}
             "current_contact_id": str(agent_call.agent_contact_id) if agent_call.agent_contact_id else None,
             "call_direction": (call_direction or "outbound").lower(),
             "call_status": call_status,   # недозвон → при «только один звонок» клиенту не пишем (call_policy)
+            "transcript": transcript or "",   # просил ли клиент перезвонить (call_policy.client_call_request)
         }
 
         messages: List[Dict[str, Any]] = [
@@ -2411,6 +2432,7 @@ AGENT_CONTACT_ID: {str(agent_contact.id)}{situation_text}
                 "current_contact_id": str(agent_call.agent_contact_id) if agent_call.agent_contact_id else None,
                 "call_direction": (call_direction or "outbound").lower(),
                 "call_status": call_status,   # недозвон → при «только один звонок» клиенту не пишем (call_policy)
+                "transcript": transcript or "",
             }
 
             post_call_decision = None
@@ -3790,7 +3812,8 @@ async def handle_inbound_telegram(account_id: str, agent_contact_id: str, messag
         # Доступ к агенту (триал/подписка) — как у SMS и планировщика.
         try:
             if not user.has_agent_chat_access():
-                logger.info(f"[AGENT-TG-USER] user {user.id} has no agent access, skip tg message")
+                logger.warning(f"[AGENT-TG-USER] user {user.id} has no agent access, skip tg message")
+                await _notify_blocked_quietly(db, agent, "access")
                 return
         except Exception:
             pass
@@ -3865,6 +3888,21 @@ async def handle_inbound_telegram(account_id: str, agent_contact_id: str, messag
         db.close()
 
 
+async def _notify_blocked_quietly(db, agent, reason: str) -> None:
+    """Владельцу «агент не отвечает клиентам» (раз в сутки). Раньше Telegram и Instagram пропускали
+    сообщение молча: клиент без ответа, владелец не знал почему (03.12.2026). Сбой оповещения
+    не должен пускать разбор дальше — поэтому своя защита."""
+    try:
+        from backend.services import owner_notifications
+        await owner_notifications.agent_blocked(db, agent, reason)
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[AGENT-INBOUND] blocked notice failed for agent {getattr(agent, 'id', '?')}: {e}")
+        try:
+            db.rollback()
+        except Exception:
+            pass
+
+
 async def handle_inbound_instagram(agent_config_id: str, agent_contact_id: str, message_body: str):
     """
     Event-driven обработка входящего Instagram DM.
@@ -3895,7 +3933,8 @@ async def handle_inbound_instagram(agent_config_id: str, agent_contact_id: str, 
         # Доступ к агенту (триал/подписка) — как у SMS/Telegram и планировщика.
         try:
             if not user.has_agent_chat_access():
-                logger.info(f"[AGENT-IG] user {user.id} has no agent access, skip ig message")
+                logger.warning(f"[AGENT-IG] user {user.id} has no agent access, skip ig message")
+                await _notify_blocked_quietly(db, agent, "access")
                 return
         except Exception:
             pass

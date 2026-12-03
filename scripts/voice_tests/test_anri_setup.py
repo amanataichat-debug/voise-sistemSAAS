@@ -105,8 +105,30 @@ check("первая фраза: нет раздела — пустая стро�
 _orch = open(sas.ORCH_DOC, encoding="utf-8").read()
 check("инструкция переписки: без непроверенного «подключим за 1–2 дня» и «зависит от объёма»",
       _orch.startswith("# Кто ты") and "1–2 дня" not in _orch and "месяц, зависит от объёма" not in _orch)
-check("инструкция переписки: после звонка — ровно обещанное и время следующего контакта",
+check("инструкция переписки: после звонка — ровно обещанное, одним сообщением",
       "ровно то, что пообещал голосовой агент" in _orch and "Не шли презентацию, КП и ссылку одновременно" in _orch)
+# 03.12.2026, владелец: «клиент молчит — один звонок по настройке, не взял — «Не ответили» и ждём; повторных
+# касаний, напоминаний, переносов не надо». Инструкция не должна вести дожим, который код уже выключил.
+_flat = " ".join(_orch.split())
+_low = _flat.lower()
+check("инструкция переписки: без дожима — нет «касание N», «два сообщения и звонок», «на следующий день в 11:00»",
+      "касание 1" not in _low and "касание 2" not in _low and "два сообщения и звонок" not in _low
+      and "в 11:00" not in _flat and "последняя попытка" not in _low)
+check("инструкция переписки: замолчал — один звонок системы, не взял — «Не ответили», написал — «В работе»",
+      "система один раз сама позвонит" in _low and "«Не ответили»" in _flat
+      and "Написал сам — карточка возвращается «В работе»" in _flat and "Не пиши первым тому, кто замолчал" in _flat)
+check("инструкция переписки: звонок только по согласию или на его время, один; «я сам позвоню / попозже» — ждём",
+      "create_agent_task ровно на это время" in _flat and "«Я сам позвоню», «попозже», «подумаю»" in _flat
+      and "Звонок по его просьбе он не взял → больше не звонишь" in _flat
+      and "Не ставь звонок, о котором клиент не просил" in _flat)
+# 03.12.2026, вторая часть: «сухие ответы, не по теме, балуются — агент сам вежливо закрывает диалог; спамеров — сразу»
+check("инструкция переписки: нецелевой — не по одному ответу, переспросить один раз, закрыть вежливо, «Отказ» not_target",
+      "По одному короткому ответу не решай" in _flat and "один раз прямо спроси" in _flat
+      and "not_target" in _flat and "без упрёков" in _flat and "block_spam_contact" in _flat)
+check("инструкция переписки: имя в WhatsApp и реклама — понять нишу до первого ответа",
+      "Имя в WhatsApp" in _flat and "название бизнеса" in _flat)
+check("Блок 1 голоса: «подумаю» — без «договорись, когда созвонитесь»",
+      "договорись, когда созвонитесь" not in _b1 and "не дожимай" in _b1)
 
 # ============================================================ часть 2: настоящий PostgreSQL
 if not PG:
@@ -200,6 +222,28 @@ else:
           not _missing and "Есть ещё в базе" not in prompt, (_missing[:3], stats))
     check("промпт звонка влезает в лимит голосового слоя 24000 с запасом под историю клиента",
           len(prompt) <= 24000 - avc.CONTEXT_FLOOR, len(prompt))
+    db.close()
+
+    db = SessionLocal()
+    a3 = db.get(AgentConfig, ag_id)
+    from backend.core.pipeline_stages import get_agent_stages as _gs
+    from backend.services import call_policy as _cp, sales_funnel as _sf, silence_call as _sc
+    _labels = [s["label"] for s in _gs(a3)]
+    check("--prompts: звонки под инструкцию — «только один звонок», через 30 мин, этап «Не ответили» перед итогами",
+          _cp.silence_only(a3) and a3.call_initiative == "silence_only" and _sc.minutes_of(a3) == 30
+          and _sf.no_answer_stage_key(a3) == "no_answer"
+          and _labels.index("Не ответили") == _labels.index("Успех") - 1
+          and "этап «Не ответили» добавлен в воронку" in out, (_labels, a3.call_initiative, a3.silence_call_minutes))
+    check("--prompts: прежние настройки звонков — в копии", "call_initiative" in _bk_data and "pipeline_stages" in _bk_data)
+    a3.silence_call_minutes = 60
+    db.commit()
+    db.close()
+    code, out = run("--apply", "--prompts")
+    db = SessionLocal()
+    a3 = db.get(AgentConfig, ag_id)
+    check("повторный --prompts: своё время владельца (60 мин) не трогает, этап второй раз не добавляет",
+          a3.silence_call_minutes == 60 and [s["label"] for s in _gs(a3)].count("Не ответили") == 1
+          and "уже настроены под инструкцию" in out, out[-400:])
     db.close()
 
     code, out = run("--apply")
