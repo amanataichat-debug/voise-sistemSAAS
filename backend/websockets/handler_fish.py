@@ -221,6 +221,9 @@ class FishVoiceSession:
         self.db = db
         self.client_id = client_id
         self.provider = provider
+        register = getattr(websocket, "set_wrap_up", None)   # SIP-адаптер: предел длительности звонка
+        if callable(register):
+            register(self.wrap_up_for_time_limit)
 
         self.response_active = False
         self.response_id: Optional[str] = None
@@ -284,6 +287,22 @@ class FishVoiceSession:
         self.on_greeting_audio = None      # колбэк(pcm) — синтезированное приветствие целиком
         self._greeting_capture: Optional[bytearray] = None
         self._stt_resampler = None         # 24 кГц → частота распознавания (телефон: 8 кГц)
+
+    async def wrap_up_for_time_limit(self) -> None:
+        """Предел длительности звонка (services/call_limits.py): служебная реплика в текстовую модель — итог,
+        прощание, трубка. Ждём конца текущего ответа (не больше 10 с), чтобы не оборвать фразу."""
+        from backend.services.call_limits import TIME_LIMIT_HINT
+        deadline = time.time() + 10
+        while time.time() < deadline and not self.closed and (
+                self.response_active or self.assistant_speaking or (self.tts is not None and self.tts.speaking)):
+            await asyncio.sleep(0.25)
+        if self.closed:
+            return
+        _log("call time limit — wrap-up")
+        note = ("[Служебное сообщение системы, не от клиента] " + TIME_LIMIT_HINT
+                + " Reply in the language of the conversation, in your own words.")
+        await self.llm.add_user_text(note)
+        await self.llm.create_response()
 
     # ------------------------------------------------------------------ helpers
     def _new_detector(self) -> StreamingSentenceDetector:

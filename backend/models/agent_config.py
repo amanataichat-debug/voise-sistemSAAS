@@ -119,7 +119,19 @@ class AgentConfig(Base):
     # Интим-намёки в переписке (services/intimate_guard.py): NULL — по нише (массаж и СПА — вкл.), True/False —
     # как выбрал владелец; forbidden_words — его слова через запятую или с новой строки.
     intimate_guard = Column(Boolean, nullable=True)
+    # Стоп-слова владельца (с 03.12.2026 — у любой ниши, services/chat_limits.py): слово в сообщении клиента —
+    # бот молча выключается в этом чате навсегда и не звонит ему сам
     forbidden_words = Column(Text, nullable=True)
+    # Антиспам переписки (services/chat_limits.py): бот ответил клиенту reply_limit раз за reply_limit_days дней,
+    # а клиент не записался, не заказал и не в «Успехе» — бот молчит с ним, пока лимит не освободится. 0/NULL — выкл.
+    reply_limit = Column(Integer, nullable=True)
+    reply_limit_days = Column(Integer, nullable=True)
+    # Длительность звонка (services/call_limits.py): минут на звонок оператора и на звонок WhatsApp; 0/NULL — без
+    # ограничения. За ~40 с агент подводит итог и прощается, через 35 с после предела трубку кладёт код
+    call_max_minutes = Column(Integer, nullable=True)
+    wa_call_max_minutes = Column(Integer, nullable=True)
+    # Входящих звонков от одного номера в день (по Бишкеку), которые берёт агент; 0/NULL — без ограничения
+    inbound_calls_per_day = Column(Integer, nullable=True)
 
     # Первая фраза голосового агента при ВХОДЯЩЕМ звонке.
     # Поддерживает переменную {name} — сервер подставит имя из карточки

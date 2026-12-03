@@ -12,6 +12,8 @@
      Разбор не запускается (иначе бот продолжил бы говорить с чужим человеком как с «Алиной»).
   3. «Не пишите мне», «не звоните» — запомнить в карточке (services/call_policy.py). Разбор идёт: бот
      коротко отвечает на последнее сообщение, но сам больше не звонит и не пишет.
+  4. Стоп-слова владельца (любая ниша) → бот молча выключается в чате; лимит ответов бота одному клиенту
+     за период исчерпан, а клиент не купил → бот молчит до конца периода (services/chat_limits.py).
 """
 import re
 from datetime import datetime, timedelta, timezone
@@ -146,10 +148,25 @@ async def check(db, agent, user, contact, channel: str, text: str) -> bool:
         if hit:
             await intimate_guard.close_chat(db, agent, user, contact, channel, said or text, hit, by="code")
             return True
+        # Стоп-слова владельца (любая ниша): бот молча выключается в чате (services/chat_limits.py)
+        from backend.services import chat_limits
+        stop = chat_limits.stop_matcher(agent)
+        if stop is not None:
+            word, said = stop(text), text
+            if not word:
+                word, said = intimate_guard.match_recent(db, agent, contact, check=stop)
+            if word:
+                await chat_limits.stop_chat(db, agent, user, contact, said or text, word)
+                return True
         if await _wrong_number(db, agent, user, contact, channel, text):
             return True
         if call_policy.note_client_message(db, contact, text):
             db.commit()
+        # Лимит ответов бота одному клиенту за период (антиспам): исчерпан, а клиент не купил — бот молчит
+        until = chat_limits.over_limit(db, agent, contact)
+        if until is not None:
+            await chat_limits.apply_limit(db, agent, user, contact, until)
+            return True
     except Exception as e:  # noqa: BLE001 — проверка не должна мешать ответу клиенту
         logger.warning(f"[INBOUND-GUARD] contact {getattr(contact, 'id', '?')}: {e}", exc_info=True)
         try:

@@ -428,12 +428,33 @@
             <select class="form-select" id="i-call_initiative"><option value="agent">По своему решению и вашей инструкции</option><option value="silence_only">Только один звонок — когда клиент замолчал</option></select>
             <div class="form-hint">«Только один звонок»: агент не ставит звонков сам, не обещает перезвонить и не пишет «через полчаса созвонимся». Звонит один раз — клиент замолчал в переписке (настройка выше), без второй попытки; не взял трубку — агент ему ничего не пишет и ждёт, пока клиент напишет сам. Записанным клиентам агент сам не пишет и не звонит. Входящие звонки и сообщения — как обычно. Ваша команда «позвони» в чате с агентом работает всегда. Для «Массаж и СПА» стоит по умолчанию.</div>
           </div>
-          <!-- Запретные слова — по нише (forbidden_group): у «Массаж и СПА» и салонов свой список, у других ниш блок скрыт -->
+          <!-- Интим-намёки — только у ниш со своей группой слов (forbidden_group: «Массаж и СПА», салоны) -->
           <div class="form-group" id="i-intimate-box" hidden>
             <label class="form-label" style="display:flex;gap:8px;align-items:flex-start;cursor:pointer"><input type="checkbox" id="i-intimate_guard" style="margin-top:3px"> <span>Интим-намёки: отказывать и закрывать чат</span></label>
             <div class="form-hint" id="i-intimate-hint">Слово из списка — агент один раз отвечает, что таких услуг нет, больше не отвечает и не звонит этому человеку, отменяет его будущие записи и сообщает вам.</div>
-            <textarea class="form-textarea" id="i-forbidden_words" rows="2" maxlength="3000" style="min-height:56px;margin-top:6px" placeholder="Свои запретные слова через запятую: интимчик, с продолжением"></textarea>
-            <div class="form-hint">Только слова, которые сами по себе намёк: агент сравнивает по началу слова и смысла не понимает — «девочки», «бельё», «раздеться» сюда не ставьте, иначе закроет чат обычному клиенту.</div>
+          </div>
+          <!-- Стоп-слова — у любой ниши (services/chat_limits.py): бот молча выключается в чате -->
+          <div class="form-group">
+            <label class="form-label" for="i-forbidden_words">Стоп-слова: агент молча выключается в чате</label>
+            <textarea class="form-textarea" id="i-forbidden_words" rows="2" maxlength="3000" style="min-height:56px" placeholder="Через запятую"></textarea>
+            <div class="form-hint">Клиент написал слово или фразу из списка — агент больше не отвечает ему и сам не звонит, клиенту ничего не отправляет, вам приходит сообщение в Telegram и в приложение. Одно слово агент узнаёт по началу («ядро» — и «ядра», «ядре»), фразу — когда все её слова есть в сообщении, в любом порядке. Обычные слова («цена», «девочки», «бельё») сюда не ставьте. Ошибся — включите агента в карточке клиента.</div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Антиспам в переписке</label>
+            <div style="display:flex;gap:10px;flex-wrap:wrap">
+              <select class="form-select" id="i-reply_limit" style="flex:1;min-width:180px" aria-label="Ответов агента одному клиенту"><option value="0">Ответов одному клиенту: без ограничения</option><option value="3">Не больше 3 ответов</option><option value="5">Не больше 5 ответов</option><option value="10">Не больше 10 ответов</option><option value="15">Не больше 15 ответов</option><option value="20">Не больше 20 ответов</option><option value="30">Не больше 30 ответов</option></select>
+              <select class="form-select" id="i-reply_limit_days" style="flex:1;min-width:180px" aria-label="Лимит обновляется"><option value="1">Лимит обновляется каждый день</option><option value="3">Раз в 3 дня</option><option value="7">Раз в неделю</option><option value="14">Раз в 2 недели</option><option value="30">Раз в месяц</option></select>
+            </div>
+            <div class="form-hint">Агент ответил клиенту столько раз за период, а тот не записался, не заказал и не перешёл в «Успех» — агент замолкает с ним до конца периода, вам приходит сообщение. Ответ из нескольких сообщений подряд считается одним. Кто купил или записался — без ограничения.</div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Звонки: длительность и повторные звонки</label>
+            <div style="display:flex;gap:10px;flex-wrap:wrap">
+              <select class="form-select" id="i-call_max_minutes" style="flex:1;min-width:170px" aria-label="Обычный звонок не дольше"><option value="0">Обычный звонок: без ограничения</option><option value="3">Обычный: до 3 мин</option><option value="5">Обычный: до 5 мин</option><option value="7">Обычный: до 7 мин</option><option value="10">Обычный: до 10 мин</option><option value="15">Обычный: до 15 мин</option><option value="20">Обычный: до 20 мин</option><option value="30">Обычный: до 30 мин</option></select>
+              <select class="form-select" id="i-wa_call_max_minutes" style="flex:1;min-width:170px" aria-label="Звонок WhatsApp не дольше"><option value="0">WhatsApp: без ограничения</option><option value="3">WhatsApp: до 3 мин</option><option value="5">WhatsApp: до 5 мин</option><option value="7">WhatsApp: до 7 мин</option><option value="10">WhatsApp: до 10 мин</option><option value="15">WhatsApp: до 15 мин</option><option value="20">WhatsApp: до 20 мин</option><option value="30">WhatsApp: до 30 мин</option></select>
+              <select class="form-select" id="i-inbound_calls_per_day" style="flex:1;min-width:170px" aria-label="Входящих от одного номера в день"><option value="0">Входящих от номера: без ограничения</option><option value="1">1 входящий от номера в день</option><option value="2">2 входящих от номера в день</option><option value="3">3 входящих от номера в день</option><option value="5">5 входящих от номера в день</option></select>
+            </div>
+            <div class="form-hint">За полминуты до конца времени агент коротко подводит итог, говорит, что администратор продолжит, прощается и кладёт трубку; не успел — трубку кладёт система. Входящие сверх лимита агент не берёт: обычный звонок сбрасывается сразу, звонок WhatsApp идёт на ваш телефон.</div>
           </div>
         </section>
 

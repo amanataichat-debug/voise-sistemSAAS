@@ -257,6 +257,9 @@ class HandlerSocket:
         self.hangup_sent = False
         self.ended_by_bridge = False
         self.end_reason: Optional[str] = None
+        # Голосовая сессия (GPT-Live / Gemini Live / Voksy Voice) регистрирует здесь «закругли разговор» —
+        # сторож звонка зовёт его перед пределом длительности (services/call_limits.py)
+        self.wrap_up = None
         self.handler_error: Optional[Dict[str, Any]] = None
         self.frames_in = 0
         # Диагностика пути звука (14.11.2026, звонок 92ea0445: по записи клиент ждал ответа 4–5 с, а журнал
@@ -390,6 +393,9 @@ class HandlerSocket:
             await self.ws.send_text(json.dumps(data))
         except Exception:
             pass
+
+    def set_wrap_up(self, fn) -> None:
+        self.wrap_up = fn
 
     async def hangup(self, reason: str = "backend_hangup") -> None:
         """Попросить мост положить трубку (один раз)."""

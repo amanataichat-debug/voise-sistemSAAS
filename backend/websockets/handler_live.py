@@ -523,6 +523,9 @@ class LiveVoiceSession:
         self.db = db
         self.client_id = client_id
         self.telephony = telephony
+        register = getattr(websocket, "set_wrap_up", None)   # SIP-адаптер: предел длительности звонка
+        if callable(register):
+            register(self.wrap_up_for_time_limit)
 
         self.transcript = TranscriptCollector()
         self.started_at = time.time()
@@ -817,6 +820,18 @@ class LiveVoiceSession:
             await self.client.append_instructions(BREVITY_HINT)
         except Exception as exc:
             _log(f"brevity lock failed: {exc}", "WARNING")
+
+    async def wrap_up_for_time_limit(self) -> None:
+        """Предел длительности звонка из настроек агента (services/call_limits.py): итог, «администратор
+        продолжит», прощание, hangup_call(time_limit_reached)."""
+        if self.stop_event.is_set():
+            return
+        from backend.services.call_limits import TIME_LIMIT_HINT
+        _log("call time limit: asking the model to wrap up the call")
+        try:
+            await self.client.append_instructions(TIME_LIMIT_HINT + _HINT_LANG)
+        except Exception as exc:
+            _log(f"time-limit wrap-up hint failed: {exc}", "WARNING")
 
     async def wrap_up_for_wallet(self) -> None:
         """Кошелёк почти пуст (WalletMeter.on_low): модель вежливо заканчивает разговор, а не обрывается."""

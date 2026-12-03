@@ -2708,6 +2708,13 @@ def ensure_branding_columns():
         # Интим-намёки: отказ и закрытый чат кодом (services/intimate_guard.py, 03.12.2026)
         "ADD COLUMN IF NOT EXISTS intimate_guard BOOLEAN",
         "ADD COLUMN IF NOT EXISTS forbidden_words TEXT",
+        # Антиспам и лимиты (services/chat_limits.py, services/call_limits.py, 03.12.2026): ответов бота
+        # одному клиенту за период, длительность звонка (оператор и WhatsApp), входящих от номера в день
+        "ADD COLUMN IF NOT EXISTS reply_limit INTEGER",
+        "ADD COLUMN IF NOT EXISTS reply_limit_days INTEGER",
+        "ADD COLUMN IF NOT EXISTS call_max_minutes INTEGER",
+        "ADD COLUMN IF NOT EXISTS wa_call_max_minutes INTEGER",
+        "ADD COLUMN IF NOT EXISTS inbound_calls_per_day INTEGER",
     ]
     try:
         inspector = inspect(engine)

@@ -54,6 +54,7 @@ from backend.models.agent_connector import AgentConnector, CONNECTOR_TOOLKITS
 from backend.services import agent_knowledge_vectors as kb_vectors
 from backend.services import call_policy as _call_policy
 from backend.services import intimate_guard as _intimate_guard
+from backend.services import chat_limits as _chat_limits
 from backend.models.agent_whatsapp import AgentWhatsAppMessage
 from backend.models.agent_telegram_account import AgentTelegramMessage
 from backend.models.agent_instagram import AgentInstagramMessage
@@ -325,7 +326,14 @@ class AgentUpdateRequest(BaseModel):
     call_initiative: Optional[str] = Field(None, max_length=20)
     # Интим-намёки: отказ и закрытый чат кодом (None в запросе — не менять; в базе NULL — по нише)
     intimate_guard: Optional[bool] = None
+    # Стоп-слова владельца (любая ниша): слово в сообщении клиента — бот молча выключается в этом чате
     forbidden_words: Optional[str] = Field(None, max_length=3000)
+    # Антиспам и лимиты звонков (services/chat_limits.py, services/call_limits.py); 0 — без ограничения
+    reply_limit: Optional[int] = Field(None, ge=0, le=500)
+    reply_limit_days: Optional[int] = Field(None, ge=1, le=90)
+    call_max_minutes: Optional[int] = Field(None, ge=0, le=120)
+    wa_call_max_minutes: Optional[int] = Field(None, ge=0, le=120)
+    inbound_calls_per_day: Optional[int] = Field(None, ge=0, le=50)
     inbound_first_phrase: Optional[str] = Field(None, max_length=500)
     working_hours_start: Optional[int] = Field(None, ge=0, le=23)
     working_hours_end: Optional[int] = Field(None, ge=1, le=24)
@@ -970,6 +978,12 @@ def _agent_to_dict(agent: AgentConfig) -> dict:
         "intimate_guard_auto": getattr(agent, "intimate_guard", None) is None,
         # Группа запретных слов по нише (None — у ниши этой защиты нет, блок в настройках не показываем)
         "forbidden_group": _intimate_guard.group_info(agent),
+        "stop_words_examples": _chat_limits.stop_word_examples(agent),
+        "reply_limit": getattr(agent, "reply_limit", None) or 0,
+        "reply_limit_days": getattr(agent, "reply_limit_days", None) or _chat_limits.REPLY_DAYS_DEFAULT,
+        "call_max_minutes": getattr(agent, "call_max_minutes", None) or 0,
+        "wa_call_max_minutes": getattr(agent, "wa_call_max_minutes", None) or 0,
+        "inbound_calls_per_day": getattr(agent, "inbound_calls_per_day", None) or 0,
         "forbidden_words": getattr(agent, "forbidden_words", None) or "",
         "inbound_first_phrase": agent.inbound_first_phrase,
         "working_hours_start": agent.working_hours_start,
@@ -1319,6 +1333,9 @@ async def update_agent(
 
     for field in ['name', 'additional_instructions', 'voice_additional_instructions',
                   'inbound_first_phrase', 'voice_goal', 'silence_call_minutes',
+                  # Антиспам и лимиты звонков («Правила общения»)
+                  'reply_limit', 'reply_limit_days', 'call_max_minutes', 'wa_call_max_minutes',
+                  'inbound_calls_per_day',
                   'working_hours_start', 'working_hours_end', 'call_window_enabled',
                   'is_active', 'default_caller_id',
                   'webhook_url',

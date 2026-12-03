@@ -51,13 +51,14 @@ REJECT_TEXT = {
     "backend_unavailable": "бэкенд был недоступен (деплой)",
     "feature_off": "звонки WhatsApp выключены",
     "unknown_account": "номер не привязан к агенту",
+    "daily_limit": "этот номер уже звонил сегодня столько раз, сколько разрешено в «Правилах общения»",
 }
 
 
 # Агент на звонок не отвечает, но номер владельца на связи: звонок продолжает звонить на его телефоне,
 # а не сбрасывается (иначе клиент слышит «отклонено» и уходит).
 PASS_TO_PHONE = {"agent_inactive", "assistant_inactive", "assistant_missing", "wallet_empty", "no_access",
-                 "inbound_disabled", "feature_off"}
+                 "inbound_disabled", "feature_off", "daily_limit"}
 # Выключил сам владельца — о каждом звонке в Telegram не пишем
 SILENT_REASONS = {"inbound_disabled"}
 
@@ -314,6 +315,14 @@ def decide_inbound(db: Session, gateway_id: str, event: Dict[str, Any]) -> Dict[
         return reply("assistant_missing", agent)
     if not getattr(assistant, "is_active", True):
         return reply("assistant_inactive", agent)
+    # Лимит входящих от одного номера в день («Правила общения», services/call_limits.py): сверх лимита агент
+    # не отвечает — звонок идёт на телефон владельца, токены не тратятся
+    if caller:
+        from backend.services import call_limits
+        over = call_limits.inbound_over_limit(db, agent, account.user_id, caller)
+        if over:
+            logger.info(f"[WA-CALL] inbound {call_id}: {over}")
+            return reply(call_limits.REJECT_REASON, agent)
     if atype == "eleven":
         from backend.services.wallet_service import CALL_MIN_SECONDS, WalletService
         if not WalletService.can_start_call(db, account.user_id, CALL_MIN_SECONDS):

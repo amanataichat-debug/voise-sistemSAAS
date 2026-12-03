@@ -325,13 +325,39 @@ SIP_MAX_CALL_SECONDS = int(os.getenv("SIP_MAX_CALL_SECONDS", "1500"))
 SIP_IDLE_HANGUP_SECONDS = int(os.getenv("SIP_IDLE_HANGUP_SECONDS", "150"))
 
 
-async def _call_watchdog(socket: HandlerSocket, transcript: CallTranscript, call_id: str) -> None:
+async def _safe_wrap_up(fn, call_id: str) -> None:
+    try:
+        await fn()
+    except Exception as exc:  # noqa: BLE001 — подсказка не удалась: трубку всё равно положит сторож
+        logger.warning(f"[SIP-MEDIA] call {call_id}: wrap-up failed: {exc}")
+
+
+async def _call_watchdog(socket: HandlerSocket, transcript: CallTranscript, call_id: str,
+                         limit_sec: int = 0) -> None:
+    """limit_sec — длительность звонка из настроек агента (services/call_limits.py): за WRAP_UP_BEFORE_SEC агент
+    закругляется сам, через HARD_GRACE_SEC после предела трубку кладёт код."""
+    from backend.services import call_limits
     started = time.time()
+    wrap_task = None
     while not socket.closed and not socket.ended_by_bridge:
         await asyncio.sleep(5)
         now = time.time()
+        if limit_sec and wrap_task is None and now - started >= max(0, limit_sec - call_limits.WRAP_UP_BEFORE_SEC):
+            call_log = CallLogRecorder.current()
+            fn = getattr(socket, "wrap_up", None)
+            if call_log is not None:
+                call_log.add("session", f"Время звонка подходит к концу (предел {limit_sec // 60} мин в настройках "
+                                        f"агента): агент подводит итог и прощается"
+                             + ("" if fn else " — движок не принимает подсказку, трубку положит код"))
+            logger.info(f"[SIP-MEDIA] call {call_id}: time limit {limit_sec}s — wrap-up")
+            wrap_task = asyncio.create_task(_safe_wrap_up(fn, call_id)) if fn else True
+            continue
         reason = None
-        if SIP_MAX_CALL_SECONDS and now - started > SIP_MAX_CALL_SECONDS:
+        if limit_sec and now - started > limit_sec + call_limits.HARD_GRACE_SEC:
+            reason = "time_limit"
+            text = (f"Предел длительности звонка {limit_sec // 60} мин: агент не завершил разговор сам — "
+                    f"бэкенд кладёт трубку")
+        elif SIP_MAX_CALL_SECONDS and now - started > SIP_MAX_CALL_SECONDS:
             reason = "max_duration"
             text = f"Звонок длится дольше {SIP_MAX_CALL_SECONDS // 60} мин — бэкенд завершает его"
         elif SIP_IDLE_HANGUP_SECONDS and now - transcript.last_activity_at > SIP_IDLE_HANGUP_SECONDS:
@@ -343,6 +369,8 @@ async def _call_watchdog(socket: HandlerSocket, transcript: CallTranscript, call
         call_log = CallLogRecorder.current()
         if call_log is not None:
             call_log.add("sip", text, level="warning")
+        if reason == "time_limit":
+            await socket._hangup_after_drain(reason)   # сначала мост доигрывает прощание
         await socket.hangup(reason)
         # Хендлер выходит по закрытию входного потока (receive → WebSocketDisconnect).
         await socket._queue.put(None)
@@ -440,6 +468,31 @@ async def sip_media(
             return
         if call.phone_number_id:
             number = db.get(SipPhoneNumber, call.phone_number_id)
+
+    # Лимит входящих от одного номера в день (services/call_limits.py): сверх лимита агент трубку не берёт —
+    # разговор не начинается, токены не тратятся. WhatsApp решается раньше, в wa_call_service.decide_inbound.
+    if direction == "inbound" and channel == "phone" and call.assistant_id is not None:
+        try:
+            from backend.services import call_limits
+            limit_agent = agent_voice_context.resolve_agent_for_voice(db, call.assistant_id)
+            over = call_limits.inbound_over_limit(db, limit_agent, call.user_id, call.caller or caller,
+                                                  exclude_id=call.id) if limit_agent is not None else None
+        except Exception as exc:  # noqa: BLE001 — сбой проверки не рвёт звонок
+            db.rollback()
+            logger.warning(f"[SIP-MEDIA] call {call_id}: inbound limit check failed: {exc}")
+            over = None
+        if over:
+            meta = dict(call.call_metadata or {})
+            meta["rejected"] = "daily_limit"
+            meta["rejected_note"] = over
+            call.call_metadata = meta
+            call.status = SipCallStatus.FAILED
+            call.ended_at = datetime.utcnow()
+            call.end_reason = "daily_limit"
+            db.commit()
+            logger.info(f"[SIP-MEDIA] call {call_id}: {over}")
+            await reject("daily_limit")
+            return
 
     if call.status != SipCallStatus.ANSWERED:
         call.status = SipCallStatus.ANSWERED
@@ -673,7 +726,17 @@ async def sip_media(
     socket.start()
     started_at = datetime.utcnow()
     handler = SIP_HANDLERS[call.assistant_type]
-    watchdog = asyncio.create_task(_call_watchdog(socket, transcript, call_id))
+    # Длительность звонка из настроек агента (оператор / WhatsApp отдельно), 0 — без ограничения
+    try:
+        from backend.services import call_limits
+        limit_sec = call_limits.max_seconds(agent_cfg, channel)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(f"[SIP-MEDIA] call {call_id}: call time limit: {exc}")
+        limit_sec = 0
+    if limit_sec:
+        call_log.add("session", f"Предел длительности звонка: {limit_sec // 60} мин "
+                                f"({'WhatsApp' if channel == 'whatsapp' else 'обычный звонок'}, настройки агента)")
+    watchdog = asyncio.create_task(_call_watchdog(socket, transcript, call_id, limit_sec))
     # Подготовка звонка (номер, ассистент, знания, клиент) закончена — соединение БД обратно в пул
     # (иначе оно «idle in transaction» весь звонок). Хендлер возьмёт его снова, если понадобится.
     release_connection(db, f"sip call {call_id}")

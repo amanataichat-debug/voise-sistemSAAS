@@ -468,7 +468,23 @@ function openInstructionsModal(section){
     const igHint = document.getElementById('i-intimate-hint');
     if(igHint && igGroup) igHint.textContent = 'Слово из списка — агент один раз отвечает, что таких услуг нет, больше не отвечает и не звонит этому человеку, отменяет его будущие записи и сообщает вам. Встроенный список: ' + igGroup.list + '.' + (agentData.intimate_guard_auto && igGroup.default_note ? ' ' + igGroup.default_note : '');
     const fwEl = document.getElementById('i-forbidden_words');
-    if(fwEl) fwEl.value = agentData.forbidden_words || '';
+    if(fwEl){
+      fwEl.value = agentData.forbidden_words || '';
+      if(agentData.stop_words_examples) fwEl.placeholder = 'Через запятую, например: ' + agentData.stop_words_examples;
+    }
+    // Антиспам и лимиты звонков: значение не из списка (поставлено через API) — добавить в список, чтобы не сбросить
+    [['i-reply_limit', agentData.reply_limit || 0, v => 'Не больше ' + v + ' ответов'],
+     ['i-reply_limit_days', agentData.reply_limit_days || 7, v => 'Раз в ' + v + ' дн.'],
+     ['i-call_max_minutes', agentData.call_max_minutes || 0, v => 'Обычный: до ' + v + ' мин'],
+     ['i-wa_call_max_minutes', agentData.wa_call_max_minutes || 0, v => 'WhatsApp: до ' + v + ' мин'],
+     ['i-inbound_calls_per_day', agentData.inbound_calls_per_day || 0, v => v + ' входящих от номера в день']
+    ].forEach(([id, val, label]) => {
+      const el = document.getElementById(id);
+      if(!el) return;
+      const v = String(+val || 0);
+      if(![...el.options].some(o => o.value === v)) el.add(new Option(label(v), v));
+      el.value = v;
+    });
     if(agentData.voice_goal_default) goalEl.placeholder = 'По нише: ' + agentData.voice_goal_default;
   }
   document.getElementById('i-inbound_first_phrase').value = agentData.inbound_first_phrase || '';
@@ -580,8 +596,14 @@ async function saveInstructions(){
     ...(document.getElementById('i-voice_goal') ? {voice_goal: document.getElementById('i-voice_goal').value.trim()} : {}),
     ...(document.getElementById('i-silence_call_minutes') ? {silence_call_minutes: +document.getElementById('i-silence_call_minutes').value || 0} : {}),
     ...(document.getElementById('i-call_initiative') ? {call_initiative: document.getElementById('i-call_initiative').value} : {}),
-    ...(document.getElementById('i-intimate-box') && !document.getElementById('i-intimate-box').hidden ? {intimate_guard: document.getElementById('i-intimate_guard').checked,
-        forbidden_words: (document.getElementById('i-forbidden_words') || {value: ''}).value.trim()} : {}),
+    ...(document.getElementById('i-intimate-box') && !document.getElementById('i-intimate-box').hidden ? {intimate_guard: document.getElementById('i-intimate_guard').checked} : {}),
+    ...(document.getElementById('i-forbidden_words') ? {forbidden_words: document.getElementById('i-forbidden_words').value.trim()} : {}),
+    ...(document.getElementById('i-reply_limit') ? {
+        reply_limit: +document.getElementById('i-reply_limit').value || 0,
+        reply_limit_days: +document.getElementById('i-reply_limit_days').value || 7,
+        call_max_minutes: +document.getElementById('i-call_max_minutes').value || 0,
+        wa_call_max_minutes: +document.getElementById('i-wa_call_max_minutes').value || 0,
+        inbound_calls_per_day: +document.getElementById('i-inbound_calls_per_day').value || 0} : {}),
     inbound_first_phrase: document.getElementById('i-inbound_first_phrase').value.trim() || null,
     orchestrator_model: document.getElementById('i-orchestrator_model').value,
     ...readVoiceBody(agentData.assistant_type || 'eleven', I_VOICE_IDS),

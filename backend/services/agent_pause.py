@@ -40,7 +40,8 @@ REPLY_DELAY_CHOICES = (5, 10, 15, 20, 30, 60)
 DEFAULT_REPLY_DELAY_SECONDS = 5     # 01.12.2026: было 15 — первый ответ клиенту за ~10 с
 
 # spam — антиспам (services/spam_guard.py): бот отключён в чате навсегда, человек не клиент.
-REASONS = ("owner_message", "manual", "command", "spam")
+# reply_limit — лимит ответов бота одному клиенту за период исчерпан (services/chat_limits.py)
+REASONS = ("owner_message", "manual", "command", "spam", "reply_limit")
 
 
 def owner_pause_minutes(row) -> int:
@@ -137,9 +138,9 @@ def set_pause(contact, minutes: int, reason: str) -> datetime:
 
 
 def clear_pause(contact) -> None:
-    if (getattr(contact, "ai_pause_reason", None) or "") == "spam":
-        # Владелец включил бота после блокировки (спам / интим-намёк) — старые сообщения клиента код больше
-        # не считает поводом закрыть чат снова (services/intimate_guard.py)
+    if (getattr(contact, "ai_pause_reason", None) or "") in ("spam", "reply_limit"):
+        # Владелец включил бота после блокировки (спам / интим-намёк / стоп-слово / лимит ответов) — старые
+        # сообщения и ответы код больше не считает поводом закрыть чат снова (intimate_guard, chat_limits)
         from sqlalchemy.orm.attributes import flag_modified
         mem = dict(contact.memory) if isinstance(contact.memory, dict) else {}
         mem["guard_cleared_at"] = datetime.utcnow().replace(microsecond=0).isoformat()

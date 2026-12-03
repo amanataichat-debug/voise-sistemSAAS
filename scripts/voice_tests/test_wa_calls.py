@@ -343,6 +343,29 @@ r = wcs.decide_inbound(db, "wa-call-1", ev)
 check("входящий с LID: номер найден по переписке с тем же JID",
       r["type"] == "accept" and db.get(SipCall, uuid.UUID(ev["call_id"])).caller == "996777123123")
 
+# Лимит входящих от одного номера в день («Правила общения», services/call_limits.py, 03.12.2026)
+_acc_row = db.get(SipCall, uuid.UUID(accepted_call_id))
+_acc_row.answered_at = datetime.utcnow()      # агент уже говорил с этим номером сегодня
+agent.inbound_calls_per_day = 1
+db.commit()
+notes.clear()
+ev = started()
+r = wcs.decide_inbound(db, "wa-call-1", ev)
+check("входящий: номер уже звонил сегодня (лимит 1) → агент не берёт, звонок идёт на телефон владельца",
+      r["type"] == "reject" and r["reason"] == "daily_limit" and r.get("ignore") is True and not notes, (r, notes))
+check("входящий сверх лимита: строка в журнале звонков — не отвечен, причина",
+      db.get(SipCall, uuid.UUID(ev["call_id"])).status == SipCallStatus.FAILED
+      and db.get(SipCall, uuid.UUID(ev["call_id"])).end_reason == "daily_limit")
+r = wcs.decide_inbound(db, "wa-call-1", started(caller="996555000777"))
+check("входящий: другой номер — лимит не мешает", r["type"] == "accept", r)
+agent.inbound_calls_per_day = 2
+db.commit()
+r = wcs.decide_inbound(db, "wa-call-1", started())
+check("входящий: лимит 2 — второй звонок за день берём", r["type"] == "accept", r)
+agent.inbound_calls_per_day = None
+_acc_row.answered_at = None
+db.commit()
+
 # ---- состояния аккаунта
 wcs.apply_account_state(db, "wa-call-1", {"account_id": str(acc.id), "state": "qr", "qr": "2@abc,def", "expires_in": 60})
 db.refresh(acc)
@@ -590,6 +613,34 @@ check("медиа-сокет: звонок отвечен", row.status in (SipCa
 log_text = " ".join(str(e.get("text", "")) for ev_list in db.execute(text("SELECT events FROM call_logs")).scalars().all()
                     for e in (ev_list or []))
 check("журнал звонка: первая строка «Звонок WhatsApp»", "Звонок WhatsApp входящий" in log_text, log_text[:300])
+
+# Обычный звонок оператора сверх лимита входящих от номера в день: мост получает «положи трубку», хендлер
+# (разговор, токены) не запускается
+from backend.models.sip_gateway import SipPhoneNumber  # noqa: E402
+db.add(SipPhoneNumber(user_id=owner.id, phone_number="996312555555", assistant_type="eleven", assistant_id=card.id,
+                      agent_config_id=agent.id))
+db.add(SipCall(id=uuid.uuid4(), gateway_id="sip-gw-1", direction="inbound", status=SipCallStatus.COMPLETED,
+               user_id=owner.id, assistant_type="eleven", assistant_id=card.id, did="996312555555",
+               caller="996555444333", answered_at=datetime.utcnow()))
+agent = db.get(AgentConfig, agent.id)
+agent.inbound_calls_per_day = 1
+db.commit()
+seen_h.clear()
+phone_call_id = str(uuid.uuid4())
+with cl.websocket_connect(f"/ws/sip/{phone_call_id}?token=sip-secret&gateway=sip-gw-1") as ws:
+    ws.send_text(json.dumps({"type": "start", "call_id": phone_call_id, "direction": "inbound",
+                             "did": "996312555555", "caller": "+996555444333",
+                             "format": {"encoding": "pcm16", "sample_rate": 8000, "channels": 1, "frame_ms": 20}}))
+    m = json.loads(ws.receive_text())
+db.expire_all()
+row = db.get(SipCall, uuid.UUID(phone_call_id))
+check("оператор: номер уже звонил сегодня (лимит 1) → трубка сразу, разговор не начинается",
+      m.get("type") == "hangup" and m.get("reason") == "daily_limit" and not seen_h, (m, seen_h))
+check("оператор сверх лимита: в журнале звонков — не отвечен, причина daily_limit",
+      row is not None and row.status == SipCallStatus.FAILED and row.end_reason == "daily_limit"
+      and row.answered_at is None, row and (row.status, row.end_reason))
+agent.inbound_calls_per_day = None
+db.commit()
 # Голос клиента во входящем звуке (звонок c4b0c0fd: звук шёл, а модель не услышала ни слова)
 _hs = sma.HandlerSocket(None, "openai", "x", line_rate=16000, channel="whatsapp")
 for _ in range(100):  # 2 с голоса

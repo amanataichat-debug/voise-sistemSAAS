@@ -14,7 +14,8 @@
     услуги, включает владелец; остальные ниши — нет группы: защита выключена и блока в настройках нет;
   * включено: настройка агента `intimate_guard` (NULL — по группе: massage — да, beauty — нет);
   * слова: встроенный список группы (русский, кыргызский, латиница) + вопрос «раздеваются ли мастера /
-    массажистки» (`_STAFF_UNDRESS_RE`) + свои слова владельца `forbidden_words`;
+    массажистки» (`_STAFF_UNDRESS_RE`). Свои слова владельца `forbidden_words` с 03.12.2026 — стоп-слова у
+    любой ниши (services/chat_limits.py): бот молча выключается, без отказа клиенту;
   * нашлось → ОДНО сообщение клиенту (текст кода, на его языке), пауза бота навсегда во всех мессенджерах,
     карточка в «Не звонить» (spam_guard.block, причина intimate), будущие записи клиента отменены,
     владельцу — Telegram и push: кто, что написал, какие записи отменены.
@@ -181,10 +182,6 @@ def group_info(agent) -> Optional[dict]:
     return dict(GROUP_INFO[g], key=g) if g else None
 
 
-def _words(agent) -> List[str]:
-    return [x.strip() for x in (getattr(agent, "forbidden_words", None) or "").split(",") if x.strip()]
-
-
 def matcher(agent):
     """Проверка текста для агента (группа и свои слова считаются один раз) или None — защита выключена."""
     if agent is None:
@@ -193,24 +190,19 @@ def matcher(agent):
     if not _enabled_in(agent, group):
         return None
     builtin = _GROUP_RE[group]
-    own = [re.compile(r"\b" + re.escape(w)) for w in _words(agent)]
 
     def check(text: str) -> Optional[str]:
         t = _norm(text)
         if not t:
             return None
         m = builtin.search(t) or _STAFF_UNDRESS_RE.search(t)
-        if m:
-            return m.group(0)
-        for w, rx in zip(_words(agent), own):
-            if rx.search(t):
-                return w
-        return None
+        return m.group(0) if m else None
     return check
 
 
 def match(agent, text: str) -> Optional[str]:
-    """Сработавшее слово (как в тексте) или None. Свои слова владельца действуют, только когда защита включена."""
+    """Сработавшее слово (как в тексте) или None. Свои слова владельца — это стоп-слова (services/chat_limits.py):
+    с 03.12.2026 они у любой ниши и молча выключают бота, без отказа клиенту."""
     check = matcher(agent)
     return check(text) if check else None
 
@@ -218,14 +210,15 @@ def match(agent, text: str) -> Optional[str]:
 RECENT_HOURS = 24
 
 
-def match_recent(db, agent, contact, hours: int = RECENT_HOURS):
+def match_recent(db, agent, contact, hours: int = RECENT_HOURS, check=None):
     """(слово, сообщение) в недавних сообщениях клиента или (None, None).
 
     Переписка 02.12.2026: намёк пришёл, администратор ответил сам (бот на паузе 30 мин), а после паузы бот
     разбирал только «Ии / Негизи айтам да» — без запретных слов — и подтвердил запись. Поэтому смотрим и
     сообщения клиента за последние сутки — кроме тех, что были до того, как владелец сам включил бота."""
-    check = matcher(agent) if contact is not None else None
     if check is None:
+        check = matcher(agent) if contact is not None else None
+    if check is None or contact is None:
         return None, None
     from datetime import datetime, timedelta
     since = datetime.utcnow() - timedelta(hours=hours)

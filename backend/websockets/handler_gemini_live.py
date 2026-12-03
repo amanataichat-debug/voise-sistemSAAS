@@ -256,6 +256,23 @@ class GeminiLiveVoiceSession:
         # детектор речи Google слышал эхо голоса агента и обрывал его же фразу (on_voice_activity → barge-in)
         self.echo_gate = LineEchoGate(enabled=bool(telephony) and bool(getattr(settings, "LIVE_PHONE_ECHO_GATE", True)))
         self._hangup_in_progress = False   # hangup_call сработал — доигрывание прощания больше не перебиваем
+        register = getattr(websocket, "set_wrap_up", None)   # SIP-адаптер: предел длительности звонка
+        if callable(register):
+            register(self.wrap_up_for_time_limit)
+
+    async def wrap_up_for_time_limit(self) -> None:
+        """Предел длительности звонка (services/call_limits.py): служебная реплика — итог, прощание, трубка.
+        Ждём, пока агент договорит текущую фразу (не больше 8 с), иначе текст оборвал бы её."""
+        from backend.services.call_limits import TIME_LIMIT_HINT
+        deadline = time.time() + 8
+        while time.time() < min(deadline, self._play_until) and not self._hangup_in_progress:
+            await asyncio.sleep(0.25)
+        if self._hangup_in_progress:
+            return
+        logger.info("[GEMINI-LIVE] call time limit — wrap-up")
+        await self.client.send_text_message(
+            "[System note, not from the caller] " + TIME_LIMIT_HINT
+            + " Reply in the language of the conversation, in your own words; never in English.")
 
     @property
     def dialog_session_id(self) -> str:
