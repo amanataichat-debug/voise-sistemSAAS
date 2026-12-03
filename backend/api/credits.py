@@ -119,6 +119,27 @@ async def create_finik_payment_transaction(
 # ENDPOINTS
 # ============================================================================
 
+def _plan_credits(user: User):
+    """(название тарифа, кредитов бота за оплаченный месяц). Пробный и тарифы без кредитов — 0:
+    на них кредиты только стартовые (1 500 при создании бота) и купленные пакетами."""
+    try:
+        plan = user.subscription_plan_rel
+    except Exception:
+        plan = None
+    if not plan:
+        return None, 0
+    code = (plan.code or "").lower()
+    name = plan.name or plan.code
+    if (getattr(plan, "product", None) or "voksy") == "beauty":
+        from backend.services.plan_catalog import credits_month_of
+        return name, credits_month_of(plan)
+    if code in ("profi", AGENT_PLAN_CODE):
+        return name, CreditService.SUBSCRIPTION_CREDITS
+    if code == "start":
+        return name, CreditService.START_CREDITS
+    return name, 0
+
+
 @router.get("/balance")
 async def get_balance(
     current_user: User = Depends(get_current_user),
@@ -129,8 +150,13 @@ async def get_balance(
     if not user:
         raise HTTPException(status_code=404, detail="user_not_found")
 
+    plan_name, credits_month = _plan_credits(user)
     return {
         "credits_balance": user.credits_balance or 0,
+        # Сколько кредитов тариф даёт за оплаченный месяц (03.12.2026): вкладка «Кредиты» Старта писала всем
+        # «Старт включает 10 000», а у Beauty Start / Beauty AI их нет вовсе, у Beauty Pro — 10 000.
+        "plan_name": plan_name,
+        "credits_month": credits_month,
         "subscription_status": user.agent_subscription_status(),
         "subscription_end_date": user.subscription_end_date.isoformat() if user.subscription_end_date else None,
         "is_trial": user.agent_subscription_status() == "trial",

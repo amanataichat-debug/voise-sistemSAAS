@@ -1464,6 +1464,15 @@
   }
 
   // ══════════════════════════════ КРЕДИТЫ ══════════════════════════════════
+  // Что тариф даёт в месяц — с сервера (credits_month): у Beauty Start / Beauty AI кредитов в тарифе нет,
+  // у Старта 10 000, у Beauty Pro 10 000 (03.12.2026; раньше всем писалось «Старт включает 10 000»).
+  function creditsNote(c) {
+    var n = +c.credits_month || 0, plan = c.plan_name ? '«' + esc(c.plan_name) + '»' : '';
+    var spend = ' Кредиты тратит бот, когда отвечает клиентам, разбирает звонки, голосовые и фото. Минуты звонков — из кошелька в сомах, не отсюда.';
+    if (c.is_trial || !c.plan_name) return 'На пробном периоде у бота стартовые кредиты. Закончатся — докупите пакет ниже.' + spend;
+    if (n > 0) return 'Тариф ' + plan + ' даёт ' + n.toLocaleString('ru-RU') + ' кредитов за каждый оплаченный месяц (при оплате сразу за несколько месяцев — сразу на все). Не хватит — докупите пакет ниже.' + spend;
+    return 'В тариф ' + plan + ' кредиты бота не входят: есть стартовые и те, что вы докупаете пакетами ниже.' + spend;
+  }
   function loadCredits() {
     Promise.all([S.api('/api/credits/balance'), S.api('/api/credits/packages')]).then(function (res) {
       var b = S.$('#b-credits');
@@ -1472,7 +1481,7 @@
       b.innerHTML = '<div class="st-kpis" style="margin-bottom:16px">' +
         '<div class="card st-kpi"><div class="lbl">' + icon('coins') + 'Баланс</div><div class="val">' + Number(c.credits_balance || 0).toLocaleString('ru-RU') + '</div><div class="sub">кредитов бота</div></div>' +
         '<div class="card st-kpi"><div class="lbl">' + icon('calendar') + 'Тариф действует до</div><div class="val" style="font-size:20px">' + esc(c.subscription_end_date ? S.fmtDate(c.subscription_end_date, false) : '—') + '</div><div class="sub">' + (c.days_remaining != null ? 'осталось дней: ' + c.days_remaining : '') + '</div></div></div>' +
-        '<p class="muted small" style="margin:0 0 12px">Тариф Старт включает 10 000 кредитов в месяц. Если не хватит, докупите пакет.</p>' +
+        '<p class="muted small" style="margin:0 0 12px">' + creditsNote(c) + '</p>' +
         (pk.length ? '<div style="display:flex;gap:10px;flex-wrap:wrap">' + pk.map(function (p) {
           return '<button class="btn" type="button" data-pk="' + esc(p.code) + '">' + esc(p.name || p.code) + ' · ' + Number(p.credits || 0).toLocaleString('ru-RU') + ' кредитов · ' + esc(S.fmtMoney(p.price_rub)) + '</button>';
         }).join('') + '</div>' : '');
