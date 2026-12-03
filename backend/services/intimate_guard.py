@@ -8,9 +8,13 @@
 агент сразу отказывается и запрещает; запретные слова — в коде и в промпте».
 
 Как работает (до разбора, модель такое сообщение не видит):
-  * включено: настройка агента `intimate_guard` (NULL — по нише: «Массаж и СПА» — да, остальные — нет;
-    у салонов красоты «интимная зона» — обычная депиляция, поэтому не включаем им по умолчанию);
-  * слова: встроенный список (русский, кыргызский, латиница) + свои слова владельца `forbidden_words`;
+  * группа слов — по нише владельца (`group_for`, 03.12.2026: «недвижимость не будет пополнять интимные слова»):
+    «Массаж и СПА» — `massage` (включено по умолчанию), другие салоны (салон, барбершоп, ногти, косметология
+    или Beauty-тариф) — `beauty`: без «интим» и «боди-массаж» — там «интимная зона» и body-процедуры обычные
+    услуги, включает владелец; остальные ниши — нет группы: защита выключена и блока в настройках нет;
+  * включено: настройка агента `intimate_guard` (NULL — по группе: massage — да, beauty — нет);
+  * слова: встроенный список группы (русский, кыргызский, латиница) + вопрос «раздеваются ли мастера /
+    массажистки» (`_STAFF_UNDRESS_RE`) + свои слова владельца `forbidden_words`;
   * нашлось → ОДНО сообщение клиенту (текст кода, на его языке), пауза бота навсегда во всех мессенджерах,
     карточка в «Не звонить» (spam_guard.block, причина intimate), будущие записи клиента отменены,
     владельцу — Telegram и push: кто, что написал, какие записи отменены.
@@ -28,7 +32,8 @@ PAUSE_REASON = "spam"
 MAX_WORDS = 100
 
 # Встроенный список: корни слов с левой границей слова. Узкий — чтобы не закрыть чат обычному клиенту
-# («массаж всего тела», «нужно ли раздеваться», «мастер-девушка есть?» сюда не попадают — это решает модель).
+# («массаж всего тела», «нужно ли раздеваться», «можно мастера-женщину?», «своё бельё брать?», «придём с
+# девочками» сюда не попадают — это решает модель: на обычный вопрос отвечает, «с девочками» уточняет).
 BUILTIN_PATTERNS = (
     r"интим",                                   # интим, интимные услуги, интимчик
     r"секс(?!ен)", r"sex",                      # «сексен» — по-кыргызски «восемьдесят»
@@ -48,7 +53,32 @@ BUILTIN_PATTERNS = (
     r"сиськ", r"титьк",
     r"жыныстык",                                # кырг. «сексуальный»
 )
-_BUILTIN_RE = re.compile(r"\b(?:" + "|".join(BUILTIN_PATTERNS) + r")", re.IGNORECASE)
+# У салонов красоты «интимная зона» (депиляция) и body-процедуры — обычные услуги
+BEAUTY_SKIP = (r"интим", r"боди[\s-]*массаж")
+GROUP_PATTERNS = {
+    "massage": BUILTIN_PATTERNS,
+    "beauty": tuple(p for p in BUILTIN_PATTERNS if p not in BEAUTY_SKIP),
+}
+_GROUP_RE = {g: re.compile(r"\b(?:" + "|".join(ps) + r")", re.IGNORECASE) for g, ps in GROUP_PATTERNS.items()}
+_BUILTIN_RE = _GROUP_RE["massage"]
+
+# «Раздеваются ли мастера / массажистки?» — намёк сразу, кодом (владелец 03.12.2026). Вопрос о СЕБЕ
+# («нужно раздеваться?», «я раздеваюсь, а мастер выходит?», «мастер попросит раздеться?») — не намёк:
+# ловим только 3-е лицо глагола или «голая / топлес» рядом со словом «мастер» в одной фразе, без
+# «я / клиент / жена / пока / когда …» между ними.
+_STAFF = (r"(?:мастер\w*|массажист\w*|массажер\w*|персонал\w*|сотрудниц\w*|специалист\w*|терапевт\w*|"
+          r"уста(?:лар\w*)?|кызматкер\w*)")
+_UNDRESS = (r"(?:раздева(?:ет|ют)ся|разден(?:ет|ут)ся|раздет(?:ая|ые|ы)|гол(?:ая|ые)|голышом|"
+            r"обнаженн(?:ая|ые)|топлес\w*|topless|nude|"
+            r"(?:работа\w*|будет|будут|ходит|ходят)\s+(?:без\s+одежд\w*|без\s+белья|в\s+(?:нижнем\s+)?белье)|"
+            r"чечин(?:ет|ишет|еби|ишеби)|жылаңач\w*)")
+_OTHER = (r"(?:я|меня|мне|мы|нас|нам|он|она|они|клиент\w*|гост\w*|жен\w*|муж\w*|подруг\w*|девушк\w*|"
+          r"ребен\w*|пока|когда|если|чтобы|мен|мени|биз|бизди|кардар\w*|аял\w*|кыз\w*)")
+_STAFF_UNDRESS_RE = re.compile(
+    r"\b" + _STAFF + r"\b(?:(?!\b" + _OTHER + r"\b)[^.?!\n,]){0,25}?\b" + _UNDRESS + r"\b"
+    r"|\b" + _UNDRESS + r"(?:\s+(?:ли|у|вас|ваши|ваш|там|тоже|сами|сам|сама|при|этом|во|время|массажа|бы|же))*"
+    r"\s+" + _STAFF + r"\b",
+    re.IGNORECASE)
 # Служебные вставки платформы в текст сообщения (карточка рекламы Click-to-WhatsApp) — не слова клиента
 _ANNOTATION_RE = re.compile(r"\[Клиент пришёл из рекламы[^\]]*\]", re.IGNORECASE)
 
@@ -72,6 +102,36 @@ def clean_words(raw) -> str:
     return ", ".join(out)
 
 
+def _owner_user(agent):
+    try:
+        from sqlalchemy.orm import object_session
+        from backend.models.user import User
+        s = object_session(agent)
+        if s is None:
+            return None
+        return s.query(User).filter(User.id == agent.user_id).first()
+    except Exception:
+        return None
+
+
+def group_for(agent) -> Optional[str]:
+    """Группа запретных слов по нише владельца: massage | beauty | None (у ниши этой защиты нет)."""
+    if agent is None:
+        return None
+    user = _owner_user(agent)
+    if user is None:
+        return None
+    if (getattr(user, "business_niche", None) or "") in AUTO_NICHES:
+        return "massage"
+    try:
+        from backend.services import plan_catalog
+        if plan_catalog.is_beauty_user(user):
+            return "beauty"
+    except Exception:
+        pass
+    return None
+
+
 def _owner_niche(agent) -> str:
     try:
         from sqlalchemy.orm import object_session
@@ -85,29 +145,74 @@ def _owner_niche(agent) -> str:
         return ""
 
 
-def enabled(agent) -> bool:
-    if agent is None:
+def _enabled_in(agent, group: Optional[str]) -> bool:
+    if not group:
         return False
     v = getattr(agent, "intimate_guard", None)
     if v is not None:
         return bool(v)
-    return _owner_niche(agent) in AUTO_NICHES
+    return group == "massage"
+
+
+def enabled(agent) -> bool:
+    return agent is not None and _enabled_in(agent, group_for(agent))
+
+
+# Подписи для настроек (Старт и Profi): блок показывается только нишам со своей группой
+GROUP_INFO = {
+    "massage": {
+        "title": "Интим-намёки: отказывать и закрывать чат",
+        "list": ("интим, секс, эротика, возбуждение, «с продолжением», хэппи-энд, боди-массаж, тантра, вопрос "
+                 "«раздеваются ли мастера / массажистки» и другие, по-русски и по-кыргызски"),
+        "default_note": "Для «Массаж и СПА» включено по умолчанию.",
+    },
+    "beauty": {
+        "title": "Интим-намёки: отказывать и закрывать чат",
+        "list": ("секс, эротика, возбуждение, «с продолжением», хэппи-энд, тантра, вопрос «раздеваются ли "
+                 "мастера» и другие, по-русски и по-кыргызски. «Интимная зона» и боди-процедуры — обычные "
+                 "услуги салона, их в списке нет"),
+        "default_note": "",
+    },
+}
+
+
+def group_info(agent) -> Optional[dict]:
+    g = group_for(agent)
+    return dict(GROUP_INFO[g], key=g) if g else None
+
+
+def _words(agent) -> List[str]:
+    return [x.strip() for x in (getattr(agent, "forbidden_words", None) or "").split(",") if x.strip()]
+
+
+def matcher(agent):
+    """Проверка текста для агента (группа и свои слова считаются один раз) или None — защита выключена."""
+    if agent is None:
+        return None
+    group = group_for(agent)
+    if not _enabled_in(agent, group):
+        return None
+    builtin = _GROUP_RE[group]
+    own = [re.compile(r"\b" + re.escape(w)) for w in _words(agent)]
+
+    def check(text: str) -> Optional[str]:
+        t = _norm(text)
+        if not t:
+            return None
+        m = builtin.search(t) or _STAFF_UNDRESS_RE.search(t)
+        if m:
+            return m.group(0)
+        for w, rx in zip(_words(agent), own):
+            if rx.search(t):
+                return w
+        return None
+    return check
 
 
 def match(agent, text: str) -> Optional[str]:
     """Сработавшее слово (как в тексте) или None. Свои слова владельца действуют, только когда защита включена."""
-    if not enabled(agent):
-        return None
-    t = _norm(text)
-    if not t:
-        return None
-    m = _BUILTIN_RE.search(t)
-    if m:
-        return m.group(0)
-    for w in [x.strip() for x in (getattr(agent, "forbidden_words", None) or "").split(",") if x.strip()]:
-        if re.search(r"\b" + re.escape(w), t):
-            return w
-    return None
+    check = matcher(agent)
+    return check(text) if check else None
 
 
 RECENT_HOURS = 24
@@ -119,7 +224,8 @@ def match_recent(db, agent, contact, hours: int = RECENT_HOURS):
     Переписка 02.12.2026: намёк пришёл, администратор ответил сам (бот на паузе 30 мин), а после паузы бот
     разбирал только «Ии / Негизи айтам да» — без запретных слов — и подтвердил запись. Поэтому смотрим и
     сообщения клиента за последние сутки — кроме тех, что были до того, как владелец сам включил бота."""
-    if not enabled(agent) or contact is None:
+    check = matcher(agent) if contact is not None else None
+    if check is None:
         return None, None
     from datetime import datetime, timedelta
     since = datetime.utcnow() - timedelta(hours=hours)
@@ -140,7 +246,7 @@ def match_recent(db, agent, contact, hours: int = RECENT_HOURS):
             db.rollback()
             continue
         for (body,) in rows:
-            hit = match(agent, body or "")
+            hit = check(body or "")
             if hit:
                 return hit, body
     return None, None

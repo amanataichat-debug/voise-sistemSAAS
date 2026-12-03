@@ -359,13 +359,19 @@
         '<option value="silence_only"' + (A.call_initiative === 'silence_only' ? ' selected' : '') + '>Только один звонок — когда клиент замолчал</option>' +
       '</select><div class="hint">«Только один звонок»: бот не ставит звонков сам, не обещает перезвонить и не пишет «через полчаса созвонимся». Звонит один раз — клиент замолчал в переписке (настройка выше), без второй попытки; не взял трубку — бот ему ничего не пишет и ждёт, пока клиент напишет сам. Записанным клиентам бот сам не пишет и не звонит — им уходят только напоминания о визите из «Правил записи». Входящие звонки и сообщения — как обычно. Ваша команда «позвони» в чате с ботом работает всегда.' + (A.call_initiative_auto ? ' Для «Массаж и СПА» стоит по умолчанию.' : '') + '</div></div>' +
       '<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px"><button class="btn btn-primary" id="i-save-silence" type="button">Сохранить</button></div>' +
+      intimHtml();
 
-      '<div class="st-sub-h" style="margin-top:26px">Интим-намёки и запретные слова</div>' +
-      '<label class="row" style="gap:10px;align-items:flex-start;cursor:pointer;margin-bottom:10px"><input type="checkbox" id="i-intim"' + (A.intimate_guard ? ' checked' : '') + ' style="margin-top:3px">' +
-        '<span>Отказывать и закрывать чат, если клиент намекает на интим<span class="hint" style="display:block">Слово из списка — бот один раз отвечает, что таких услуг нет, больше не отвечает и не звонит этому человеку, отменяет его будущие записи и сообщает вам. Список уже есть: интим, секс, эротика, возбуждение, «с продолжением», хэппи-энд, боди-массаж, тантра и другие, по-русски и по-кыргызски.' + (A.intimate_guard_auto ? ' Для «Массаж и СПА» включено по умолчанию.' : '') + '</span></span></label>' +
-      '<div class="field"><label class="label" for="i-fwords">Свои запретные слова</label><textarea class="textarea" id="i-fwords" rows="2" maxlength="3000" placeholder="Через запятую: девочки, без белья, интимчик">' + esc(A.forbidden_words || '') + '</textarea>' +
-      '<div class="hint">Работают, когда галочка выше включена. Если бот закрыл чат по ошибке — включите бота в карточке клиента.</div></div>' +
-      '<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px"><button class="btn btn-primary" id="i-save-intim" type="button">Сохранить</button></div>';
+    // Запретные слова — по нише (forbidden_group): у «Массаж и СПА» и салонов свой список, у других ниш блока нет
+    function intimHtml() {
+      var g = A.forbidden_group;
+      if (!g) return '';
+      return '<div class="st-sub-h" style="margin-top:26px">Интим-намёки и запретные слова</div>' +
+        '<label class="row" style="gap:10px;align-items:flex-start;cursor:pointer;margin-bottom:10px"><input type="checkbox" id="i-intim"' + (A.intimate_guard ? ' checked' : '') + ' style="margin-top:3px">' +
+          '<span>Отказывать и закрывать чат, если клиент намекает на интим<span class="hint" style="display:block">Слово из списка — бот один раз отвечает, что таких услуг нет, больше не отвечает и не звонит этому человеку, отменяет его будущие записи и сообщает вам. Список уже есть: ' + esc(g.list) + '.' + (A.intimate_guard_auto && g.default_note ? ' ' + esc(g.default_note) : '') + '</span></span></label>' +
+        '<div class="field"><label class="label" for="i-fwords">Свои запретные слова</label><textarea class="textarea" id="i-fwords" rows="2" maxlength="3000" placeholder="Через запятую: интимчик, с продолжением">' + esc(A.forbidden_words || '') + '</textarea>' +
+        '<div class="hint">Работают, когда галочка выше включена. Только слова, которые сами по себе намёк: бот сравнивает по началу слова и смысла не понимает — «девочки», «бельё», «раздеться» сюда не ставьте, иначе закроет чат обычному клиенту. Если бот закрыл чат по ошибке — включите бота в карточке клиента.</div></div>' +
+        '<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px"><button class="btn btn-primary" id="i-save-intim" type="button">Сохранить</button></div>';
+    }
 
     function saveBody(body, btn, msg) {
       btn.disabled = true;
@@ -379,7 +385,7 @@
     S.$('#i-save-silence').addEventListener('click', function () {
       saveBody({ silence_call_minutes: +S.$('#i-silence').value || 0, call_initiative: S.$('#i-callinit').value }, this, 'Сохранено');
     });
-    S.$('#i-save-intim').addEventListener('click', function () {
+    if (S.$('#i-save-intim')) S.$('#i-save-intim').addEventListener('click', function () {
       saveBody({ intimate_guard: S.$('#i-intim').checked, forbidden_words: S.$('#i-fwords').value.trim() }, this, 'Сохранено');
     });
   }

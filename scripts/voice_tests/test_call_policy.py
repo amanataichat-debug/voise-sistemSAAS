@@ -18,6 +18,7 @@ os.environ.update(HOST_URL="https://t.voksyai.online", PRODUCTION="true", OPENAI
                   JWT_SECRET_KEY="call-policy-test-secret-0123456789abcdef",
                   DATABASE_URL=PG or "postgresql://u:p@localhost:5432/none")
 import logging  # noqa: E402
+from types import SimpleNamespace  # noqa: E402
 logging.disable(logging.CRITICAL)
 import warnings  # noqa: E402
 warnings.filterwarnings("ignore")
@@ -51,7 +52,12 @@ class _Agent:
     forbidden_words = "девочки, без белья"
     user_id = None
     call_initiative = None
+    niche = "massage_spa"
 
+
+# Группа слов — по нише владельца (в тесте без базы ниша — поле агента)
+_real_owner_user = ig._owner_user
+ig._owner_user = lambda a: SimpleNamespace(business_niche=getattr(a, "niche", ""), subscription_plan_rel=None)
 
 hits = ["Возбуждение болуп кетсекчи", "массаж с продолжением есть?", "Хочу интим", "body to body есть?",
         "Эротический массаж", "happy end", "Есть девочки?", "Можно без белья?", "тантра массаж", "жыныстык"]
@@ -64,6 +70,44 @@ for t in clean:
 off = _Agent()
 off.intimate_guard = False
 check("интим: защита выключена — ничего", ig.match(off, "интим") is None)
+
+# 03.12.2026, владелец: «раздеваются ли мастера / массажистки» — сразу блок кодом; вопрос о себе, мастер-женщина,
+# своё бельё, пара с женой, «придём с девочками» — не блок (на «с девочками» модель уточняет).
+plain = _Agent()
+plain.forbidden_words = ""
+staff_hits = ["А массажистки раздеваются?", "раздеваются ли мастера?", "Раздеваются ли у вас мастера",
+              "Мастер голая работает?", "Массажист разденется?", "Мастерлер чечинишеби?", "мастер чечинеби",
+              "Массажистки топлес?", "Мастер работает в белье?", "голые массажистки есть?", "Мастера тоже раздеваются?",
+              "массажистки работают без одежды?"]
+staff_clean = ["Мне раздеваться перед мастером?", "Мастер попросит раздеться?", "Я раздеваюсь, а мастер выходит?",
+               "Мастер выходит пока клиент раздевается?", "Мастер, клиент раздевается полностью?",
+               "Пока клиент раздевается, мастер выходит?", "Массаж голыми руками?", "Можно мастера женщину?",
+               "Своё бельё брать?", "Мы с женой хотим парный массаж", "Можно прийти с девочками?",
+               "Приду с девушкой, нам на двоих", "Мастер увидит меня раздетой?", "Массажист увидит, что я голая?",
+               "Мен чечингенде мастер чыгып кетеби?", "Чечинишим керекпи?", "Мастер выйдет пока она раздевается",
+               "Мастер-класс по маникюру"]
+for t in staff_hits:
+    check(f"мастера раздеваются: «{t}» — блок", bool(ig.match(plain, t)), ig.match(plain, t))
+for t in staff_clean:
+    check(f"обычный вопрос: «{t}» — не блок", not ig.match(plain, t), ig.match(plain, t))
+
+# Группа по нише: недвижимости и магазину защита не нужна (блока в настройках нет), салону красоты —
+# без «интим» (депиляция интимной зоны) и по умолчанию выключена
+estate = _Agent()
+estate.niche = "real_estate"
+check("недвижимость: группы нет, блок скрыт", ig.group_for(estate) is None and ig.group_info(estate) is None)
+check("недвижимость: даже с галочкой «интим» не закрывает", ig.match(estate, "интим") is None)
+nails = _Agent()
+nails.niche, nails.intimate_guard = "nails", None
+check("ногти: группа beauty, по умолчанию выключено", ig.group_for(nails) == "beauty" and not ig.enabled(nails))
+nails.intimate_guard = True
+check("ногти: «депиляция интимной зоны» — не намёк", ig.match(nails, "Депиляция интимной зоны есть?") is None)
+check("ногти: «мастер раздевается?» — намёк", bool(ig.match(nails, "Мастер раздевается?")))
+spa = _Agent()
+spa.intimate_guard = None
+check("массаж и СПА: включено по умолчанию, подпись про умолчание",
+      ig.enabled(spa) and ig.group_info(spa)["key"] == "massage" and "по умолчанию" in ig.group_info(spa)["default_note"])
+check("список в подписи — с вопросом про мастеров", "раздеваются ли мастера" in ig.group_info(spa)["list"])
 check("свои слова: чистка, без повторов", ig.clean_words("Девочки,  девочки\nбез белья;ок") == "девочки, без белья")
 check("отказ по-кыргызски, если клиент пишет по-кыргызски", ig._lang("Возбуждение болуп кетсекчи") == "ky")
 
@@ -81,6 +125,7 @@ a2 = _Agent()
 check("режим по умолчанию — agent", cp.mode_of(a2) == "agent" and not cp.silence_only(a2))
 a2.call_initiative = "silence_only"
 check("silence_only распознан", cp.silence_only(a2))
+ig._owner_user = _real_owner_user   # дальше — настоящий владелец из базы
 
 if not PG:
     print("SKIP часть 2: CALL_POLICY_TEST_DATABASE_URL не задан")

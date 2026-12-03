@@ -462,6 +462,11 @@ function openInstructionsModal(section){
     if(ciEl) ciEl.value = agentData.call_initiative === 'silence_only' ? 'silence_only' : 'agent';
     const igEl = document.getElementById('i-intimate_guard');
     if(igEl) igEl.checked = !!agentData.intimate_guard;
+    const igBox = document.getElementById('i-intimate-box');
+    const igGroup = agentData.forbidden_group;
+    if(igBox) igBox.hidden = !igGroup;
+    const igHint = document.getElementById('i-intimate-hint');
+    if(igHint && igGroup) igHint.textContent = 'Слово из списка — агент один раз отвечает, что таких услуг нет, больше не отвечает и не звонит этому человеку, отменяет его будущие записи и сообщает вам. Встроенный список: ' + igGroup.list + '.' + (agentData.intimate_guard_auto && igGroup.default_note ? ' ' + igGroup.default_note : '');
     const fwEl = document.getElementById('i-forbidden_words');
     if(fwEl) fwEl.value = agentData.forbidden_words || '';
     if(agentData.voice_goal_default) goalEl.placeholder = 'По нише: ' + agentData.voice_goal_default;
@@ -575,7 +580,7 @@ async function saveInstructions(){
     ...(document.getElementById('i-voice_goal') ? {voice_goal: document.getElementById('i-voice_goal').value.trim()} : {}),
     ...(document.getElementById('i-silence_call_minutes') ? {silence_call_minutes: +document.getElementById('i-silence_call_minutes').value || 0} : {}),
     ...(document.getElementById('i-call_initiative') ? {call_initiative: document.getElementById('i-call_initiative').value} : {}),
-    ...(document.getElementById('i-intimate_guard') ? {intimate_guard: document.getElementById('i-intimate_guard').checked,
+    ...(document.getElementById('i-intimate-box') && !document.getElementById('i-intimate-box').hidden ? {intimate_guard: document.getElementById('i-intimate_guard').checked,
         forbidden_words: (document.getElementById('i-forbidden_words') || {value: ''}).value.trim()} : {}),
     inbound_first_phrase: document.getElementById('i-inbound_first_phrase').value.trim() || null,
     orchestrator_model: document.getElementById('i-orchestrator_model').value,

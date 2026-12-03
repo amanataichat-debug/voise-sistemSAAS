@@ -968,6 +968,8 @@ def _agent_to_dict(agent: AgentConfig) -> dict:
         "call_initiative_auto": _call_policy.is_auto_mode(agent) and _call_policy.mode_of(agent) == "silence_only",
         "intimate_guard": _intimate_guard.enabled(agent),
         "intimate_guard_auto": getattr(agent, "intimate_guard", None) is None,
+        # Группа запретных слов по нише (None — у ниши этой защиты нет, блок в настройках не показываем)
+        "forbidden_group": _intimate_guard.group_info(agent),
         "forbidden_words": getattr(agent, "forbidden_words", None) or "",
         "inbound_first_phrase": agent.inbound_first_phrase,
         "working_hours_start": agent.working_hours_start,
@@ -3357,20 +3359,37 @@ def _connectors_status(db: Session, agent: AgentConfig) -> dict:
 
 
 def _instagram_error_human(err) -> Optional[str]:
-    """Причина, по которой бот не видит сообщения Instagram, — понятным владельцу текстом."""
+    """Причина, по которой бот не видит сообщения Instagram, — понятным владельцу текстом.
+
+    03.12.2026: ошибка устаревшего подключения («Error validating access token», «Invalid OAuth access
+    token») содержит слово «access» и показывалась как «включите «Разрешить доступ к сообщениям»» — владелец
+    искал в Instagram настройку, которой у него нет, а надо было переподключить. Теперь сначала токен, и
+    всегда — дословный ответ Instagram в конце, чтобы причину было видно, а не угадывать."""
     if not err:
         return None
-    e = str(err).lower()
+    raw = str(err).strip()
+    if raw.startswith("list_conversations:"):
+        raw = raw[len("list_conversations:"):].strip()
+    e = raw.lower()
     if "own_account_unknown" in e:
         return ("Не удалось узнать ваш аккаунт Instagram — переподключите Instagram "
                 "(нужен профессиональный аккаунт: Бизнес или Автор).")
-    if "permission" in e or "access" in e or "(#10)" in e or "(#200)" in e or "(#3)" in e:
-        return ("Instagram не даёт читать сообщения. В приложении Instagram: Настройки → "
-                "Сообщения и ответы на истории → Управление сообщениями → «Разрешить доступ к "
-                "сообщениям» (Подключённые инструменты) — включите и переподключите Instagram.")
-    if "token" in e or "expired" in e or "session" in e or "auth" in e:
-        return "Подключение Instagram устарело — нажмите «Отключить» и подключите заново."
-    return "Instagram не отдаёт сообщения: " + str(err)[:200]
+    said = (" Ответ Instagram: " + raw[:200]) if raw and raw.lower() not in ("none", "null") else ""
+    # «OAuthException» — тип ЛЮБОЙ ошибки Graph API, поэтому не «oauth», а признаки именно токена
+    if any(k in e for k in ("token", "expired", "session has", "(#190)", "code': 190", '"code": 190',
+                            "reauth", "re-auth", "unauthorized", "invalid_grant", "error validating",
+                            "connected account", "not active", "inactive")):
+        return ("Подключение Instagram устарело или отозвано — нажмите «Отключить» и подключите Instagram "
+                "заново тем же аккаунтом, на шаге входа разрешите всё, что спрашивает Instagram." + said)
+    if "(#3)" in e or "capability" in e:
+        return ("Instagram не открыл сообщения для подключения Voksy — это не настройка вашего аккаунта, "
+                "напишите в поддержку." + said)
+    if any(k in e for k in ("permission", "access", "(#10)", "(#200)", "(#230)", "not allowed", "messag")):
+        return ("Instagram не даёт читать сообщения. Нажмите «Отключить» и подключите Instagram заново — на шаге "
+                "входа разрешите доступ к сообщениям. Аккаунт должен быть профессиональным (Бизнес или Автор). "
+                "Если в Instagram есть пункт «Подключённые инструменты → Разрешить доступ к сообщениям» — включите "
+                "его; у многих аккаунтов его нет, тогда хватает переподключения." + said)
+    return "Instagram не отдаёт сообщения." + said
 
 
 async def _reconcile_connectors(db: Session, agent: AgentConfig) -> None:

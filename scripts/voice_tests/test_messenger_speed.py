@@ -157,6 +157,13 @@ h = agent_api._instagram_error_human
 check("нет доступа к сообщениям → подсказка «Разрешить доступ к сообщениям»",
       "Разрешить доступ" in h("list_conversations: (#10) Application does not have permission"))
 check("всё хорошо → без предупреждения", h(None) is None)
+# 03.12.2026: «access token» содержит «access» — устаревшее подключение показывалось как «включите доступ к сообщениям»
+_exp = h("list_conversations: Error validating access token: Session has expired on Tuesday")
+check("устаревший токен → «переподключите», а не настройка Instagram",
+      "Отключить" in _exp and "устарело" in _exp and "Разрешить доступ" not in _exp, _exp)
+_oauth = h("list_conversations: {'message': '(#10) Application does not have permission', 'type': 'OAuthException'}")
+check("OAuthException с (#10) — это права, а не токен", "устарело" not in _oauth and "Разрешить доступ" in _oauth, _oauth)
+check("в подсказке — дословный ответ Instagram", "Ответ Instagram:" in _oauth and "(#10)" in _oauth, _oauth)
 
 
 # ---------- PostgreSQL: аренда аккаунта Telegram и опроса Instagram ----------
