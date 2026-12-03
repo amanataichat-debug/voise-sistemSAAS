@@ -271,11 +271,22 @@ async function loadVoiceEnginePrices(){
       (o.voice_engines || []).forEach(e => { voiceEnginePrices[e.id] = e.som_per_minute; });
       Object.assign(LIVE_VOICE_LABELS, o.live_voice_labels || {});
       (o.live_voices || []).forEach(v => { if(!LIVE_VOICES.includes(v)) LIVE_VOICES.push(v); });
-      // Открытые селекты голоса GPT-Live перерисовываем, чтобы появились свои голоса
+      // Голоса Voksy Live Go с сервера: библиотека Gemini 4 Live (gemini_library_voices) первой, потом 30 обычных.
+      // Раньше список был только вписанный ниже — голоса библиотеки в настройки агента не попадали.
+      Object.assign(GEMINI_VOICE_LABELS, o.gemini_voice_labels || {});
+      if(Array.isArray(o.gemini_voices) && o.gemini_voices.length){
+        const have = GEMINI_LIVE_VOICE_NAMES.map(v => v.toLowerCase());
+        const lib = o.gemini_voices.filter(v => !have.includes(String(v).toLowerCase()));
+        GEMINI_LIVE_VOICE_NAMES.unshift(...lib);
+      }
+      // Открытые селекты голоса перерисовываем, чтобы появились свои голоса (GPT-Live) и голоса библиотеки (Gemini)
       [typeof W_VOICE_IDS !== 'undefined' ? W_VOICE_IDS : null, typeof I_VOICE_IDS !== 'undefined' ? I_VOICE_IDS : null]
         .forEach(ids => {
           const sel = ids && document.getElementById(ids.lvoice);
-          if(sel && sel.querySelector('option[value="marin"]')) sel.innerHTML = liveVoiceOptionsHtml('gpt_live', String(sel.value || '').toLowerCase());
+          if(!sel) return;
+          const cur = String(sel.value || '').toLowerCase();
+          if(sel.querySelector('option[value="marin"]')) sel.innerHTML = liveVoiceOptionsHtml('gpt_live', cur);
+          else if(sel.querySelector('option[value="aoede"]')) sel.innerHTML = liveVoiceOptionsHtml('gemini_live', cur);
         });
     }
   }catch(e){}
@@ -297,16 +308,23 @@ const LIVE_ENGINE_IDS = ['gpt_live','gemini_live'];
 // Свои голоса GPT-Live (prompt-to-voice, backend/services/live_voices.py): дописываются в LIVE_VOICES
 // из /api/eleven-assistants/options (live_voices + live_voice_labels) в loadVoiceEnginePrices.
 const LIVE_VOICE_LABELS = {};
+// Подписи голосов Voksy Live Go с сервера (пол, язык, описание) — в т.ч. голосов библиотеки Gemini 4 Live
+const GEMINI_VOICE_LABELS = {};
+function geminiVoiceLabel(v){
+  if(GEMINI_VOICE_LABELS[v]) return `${v} — ${GEMINI_VOICE_LABELS[v]}`;
+  const m = (VOICE_META.gemini || {})[v];
+  return m ? `${v} — ${m[0] === 'f' ? 'жен.' : 'муж.'}, ${m[1].toLowerCase()}` : v;
+}
 function liveVoiceOptionsHtml(engine, cur){
   const gem = engine === 'gemini_live';
   const list = gem ? GEMINI_LIVE_VOICE_NAMES.map(v => v.toLowerCase()) : LIVE_VOICES.slice();
-  const names = gem ? GEMINI_LIVE_VOICE_NAMES.map(v => {
-    const m = (VOICE_META.gemini || {})[v];
-    return m ? `${v} — ${m[0] === 'f' ? 'жен.' : 'муж.'}, ${m[1].toLowerCase()}` : v;
-  }) : list.map(v => LIVE_VOICE_LABELS[v] || v);
-  // Сохранённый голос, которого ещё нет в списке (свой голос до загрузки options), — не теряем
-  if(!gem && cur && !list.includes(cur)){ list.unshift(cur); names.unshift(LIVE_VOICE_LABELS[cur] || cur); }
-  const sel = list.includes(cur) ? cur : list[0];
+  const names = gem ? GEMINI_LIVE_VOICE_NAMES.map(geminiVoiceLabel) : list.map(v => LIVE_VOICE_LABELS[v] || v);
+  // Сохранённый голос, которого ещё нет в списке (свой голос / голос библиотеки до загрузки options), — не теряем
+  // (голос другого движка при переключении плиток — не переносим: «cedar» не голос Gemini, «aoede» — не GPT-Live)
+  const otherHas = gem ? LIVE_VOICES.includes(cur) : GEMINI_LIVE_VOICE_NAMES.some(v => v.toLowerCase() === cur);
+  if(cur && !list.includes(cur) && !otherHas){ list.unshift(cur); names.unshift(gem ? cur : (LIVE_VOICE_LABELS[cur] || cur)); }
+  // По умолчанию у Voksy Live Go — Aoede (как на сервере), а не первый голос библиотеки
+  const sel = list.includes(cur) ? cur : (gem && list.includes('aoede') ? 'aoede' : list[0]);
   return list.map((v, i) => `<option value="${esc(v)}" ${v===sel?'selected':''}>${esc(names[i])}</option>`).join('');
 }
 let elevenVoicesCache = {};   // language → [voices]
