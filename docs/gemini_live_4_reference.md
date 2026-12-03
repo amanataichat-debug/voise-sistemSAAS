@@ -43,8 +43,16 @@ python scripts/test_gemini_live.py --model gemini-4-live --model gemini-3.8-live
 python scripts/gemini_voices.py --find --lang ky
 python scripts/gemini_voices.py --find --lang ru --gender female
 python scripts/gemini_voices.py --sample <ИМЯ> --lang ky
+python scripts/gemini_voices.py --latency Aoede <ИМЯ> --lang ky --rounds 6
 python scripts/gemini_voices.py --add <ИМЯ> --title "<подпись>"
 ```
+
+Первая проба голосов (03.12.2026, одна фраза на кыргызском, `languageCode=ky`). Все шесть голосов сказали фразу
+целиком: распознавание (`gpt-transcribe`) вернуло текст почти дословно. Голоса библиотеки (`ru-ru-podcaster-1`,
+`ru-ru-concierge-1`, `tr-tr-tutor-1`, `tr-tr-storyteller-1`) начали говорить через 1,07–1,36 с, классические
+Aoede и Kore — через 0,62–0,79 с. Это по одному замеру на голос; повторить с `--latency` (несколько реплик подряд,
+голоса по кругу) — на звонке это время прибавляется к каждому ответу. Оценка акцента моделью «слуха» (`gpt-audio`)
+оказалась неустойчивой: один и тот же голос в разных прогонах был и первым, и последним, так что выбирать на слух.
 
 Потом тест-звонки на карточке с Voksy Live Go: по-кыргызски и по-русски (акцент, ударения, переход между языками),
 короткие «ооба / жок / да» на шумной линии, перебивания.

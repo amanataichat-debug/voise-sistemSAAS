@@ -10,6 +10,7 @@
     python scripts/gemini_voices.py --find --lang ky --lang kk --lang ru   # несколько языков подряд
     python scripts/gemini_voices.py --sample NAME --lang ky        # послушать: голос говорит фразу (ссылка на 7 дней)
     python scripts/gemini_voices.py --sample NAME --text "Саламатсызбы! …"
+    python scripts/gemini_voices.py --latency Aoede ru-ru-podcaster-1 --lang ky --rounds 6   # задержка ответа голоса
     python scripts/gemini_voices.py --add NAME [NAME …]            # открыть владельцам (данные голоса — из библиотеки)
     python scripts/gemini_voices.py --add NAME --title "Айзада — Бишкек" --gender f
     python scripts/gemini_voices.py --auto ky --max 12             # открыть все кыргызские голоса (до 12)
@@ -26,6 +27,7 @@
 import argparse
 import asyncio
 import base64
+import contextlib
 import io
 import json
 import os
@@ -44,6 +46,13 @@ WS_URL = ("wss://generativelanguage.googleapis.com/ws/"
 SAMPLE_TEXT = {
     "ky": "Саламатсызбы! Мен сиздин жардамчыңызмын. Сизге ыңгайлуу убакытка жазып берейин: эртең саат беште болобу?",
     "ru": "Здравствуйте! Я ваш помощник. Давайте подберу удобное время: завтра в пять вечера подойдёт?",
+}
+# Короткие реплики для замера задержки (как ответы агента на звонке).
+LATENCY_TEXT = {
+    "ky": ["Ооба, болот.", "Баасы беш миң сом.", "Эртең саат бирде келсеңиз болот.", "Жакшы, жазып койдум.",
+           "Дагы суроо барбы?", "Рахмат, күтөбүз."],
+    "ru": ["Да, конечно.", "Стоит пять тысяч сомов.", "Можно завтра в час дня.", "Хорошо, записала.",
+           "Ещё вопросы есть?", "Спасибо, ждём вас."],
 }
 
 
@@ -212,46 +221,63 @@ def disable(names) -> None:
     gv.invalidate()
 
 
+def _setup(model: str, voice: str, lang: str) -> dict:
+    speech = {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}
+    if lang:
+        speech["languageCode"] = lang
+    return {"model": f"models/{model}",
+            "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": speech},
+            "systemInstruction": {"parts": [{"text": "Ты диктор. Произноси присланную фразу дословно, живым "
+                                                     "разговорным голосом, без комментариев."}]},
+            "outputAudioTranscription": {}}
+
+
+async def _open(ws, setup: dict) -> bool:
+    import websockets
+    await ws.send(json.dumps({"setup": setup}))
+    try:
+        first = json.loads(await asyncio.wait_for(ws.recv(), timeout=15))
+    except websockets.exceptions.ConnectionClosed as exc:
+        print(f"ПРОВАЛ: Google закрыл сессию: код {exc.code}, «{exc.reason}»")
+        return False
+    if "setupComplete" not in first:
+        print(f"ПРОВАЛ: {json.dumps(first, ensure_ascii=False)[:300]}")
+        return False
+    return True
+
+
+async def _say(ws, text: str):
+    """Одна реплика: (звук PCM16 24 кГц, расшифровка, секунд до первого звука или None)."""
+    import websockets
+    await ws.send(json.dumps({"realtimeInput": {"text": f"Скажи дословно: {text}"}}))
+    pcm, said, started, first_at = b"", "", time.time(), None
+    while time.time() - started < 30:
+        try:
+            msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=30))
+        except (asyncio.TimeoutError, websockets.exceptions.ConnectionClosed):
+            break
+        sc = msg.get("serverContent") or {}
+        for part in (sc.get("modelTurn") or {}).get("parts", []):
+            data = (part.get("inlineData") or {}).get("data")
+            if data:
+                pcm += base64.b64decode(data)
+                first_at = first_at or time.time() - started
+        said += (sc.get("outputTranscription") or {}).get("text", "")
+        if sc.get("turnComplete"):
+            break
+    return pcm, said, first_at
+
+
 async def sample(args) -> None:
     """Открыть сессию gemini-4-live с голосом и языком, попросить сказать фразу дословно, сохранить WAV."""
     import websockets
     key = _key(args)
     lang = (args.lang or ["ky"])[0]
     text = args.text or SAMPLE_TEXT.get(lang.split("-")[0], SAMPLE_TEXT["ru"])
-    speech = {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": args.sample}}}
-    if lang:
-        speech["languageCode"] = lang
-    setup = {"model": f"models/{args.model}",
-             "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": speech},
-             "systemInstruction": {"parts": [{"text": "Ты диктор. Произноси присланную фразу дословно, живым "
-                                                      "разговорным голосом, без комментариев."}]},
-             "outputAudioTranscription": {}}
     async with websockets.connect(f"{WS_URL}?key={key}", max_size=15 * 1024 * 1024, open_timeout=20) as ws:
-        await ws.send(json.dumps({"setup": setup}))
-        try:
-            first = json.loads(await asyncio.wait_for(ws.recv(), timeout=15))
-        except websockets.exceptions.ConnectionClosed as exc:
-            print(f"ПРОВАЛ: Google закрыл сессию: код {exc.code}, «{exc.reason}»")
+        if not await _open(ws, _setup(args.model, args.sample, lang)):
             return
-        if "setupComplete" not in first:
-            print(f"ПРОВАЛ: {json.dumps(first, ensure_ascii=False)[:300]}")
-            return
-        await ws.send(json.dumps({"realtimeInput": {"text": f"Скажи дословно: {text}"}}))
-        pcm, said, started, first_at = b"", "", time.time(), None
-        while time.time() - started < 30:
-            try:
-                msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=30))
-            except (asyncio.TimeoutError, websockets.exceptions.ConnectionClosed):
-                break
-            sc = msg.get("serverContent") or {}
-            for part in (sc.get("modelTurn") or {}).get("parts", []):
-                data = (part.get("inlineData") or {}).get("data")
-                if data:
-                    pcm += base64.b64decode(data)
-                    first_at = first_at or time.time() - started
-            said += (sc.get("outputTranscription") or {}).get("text", "")
-            if sc.get("turnComplete"):
-                break
+        pcm, said, first_at = await _say(ws, text)
     if not pcm:
         print("Звука нет")
         return
@@ -279,6 +305,49 @@ async def sample(args) -> None:
         print(f"(ссылка не создана: {exc})")
 
 
+async def latency(args) -> None:
+    """Задержка ответа голоса: одна сессия на голос, несколько коротких реплик подряд (как ответы на звонке),
+    секунд от реплики до первого звука. Голоса идут по кругу, чтобы колебания сети ложились на всех поровну."""
+    import statistics
+    import websockets
+    key = _key(args)
+    lang = (args.lang or ["ky"])[0]
+    phrases = LATENCY_TEXT.get(lang.split("-")[0], LATENCY_TEXT["ru"])
+    rounds = max(1, args.rounds)
+    times = {v: [] for v in args.latency}
+    fails = {v: 0 for v in args.latency}
+    async with contextlib.AsyncExitStack() as stack:
+        socks = {}
+        for v in args.latency:
+            ws = await stack.enter_async_context(
+                websockets.connect(f"{WS_URL}?key={key}", max_size=15 * 1024 * 1024, open_timeout=20))
+            if await _open(ws, _setup(args.model, v, lang)):
+                socks[v] = ws
+            else:
+                print(f"  (голос {v} пропущен)")
+        for i in range(rounds):
+            for v, ws in socks.items():
+                try:
+                    pcm, _said, first_at = await _say(ws, phrases[i % len(phrases)])
+                except websockets.exceptions.ConnectionClosed:
+                    first_at = None
+                if first_at is None:
+                    fails[v] += 1
+                else:
+                    times[v].append(first_at)
+            print(f"  круг {i + 1}/{rounds}: " + ", ".join(
+                f"{v} {times[v][-1]:.2f}" if times[v] else f"{v} —" for v in socks))
+    print(f"\nМодель {args.model}, язык {lang}, реплик на голос: {rounds}. Секунд от реплики до первого звука:")
+    rows = sorted((statistics.median(t), v) for v, t in times.items() if t)
+    for med, v in rows:
+        t = times[v]
+        extra = f", без звука {fails[v]}" if fails[v] else ""
+        print(f"  {v:28} медиана {med:.2f}  (лучшая {min(t):.2f}, худшая {max(t):.2f}{extra})")
+    for v, t in times.items():
+        if not t:
+            print(f"  {v:28} звука нет")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--key", default="")
@@ -293,6 +362,8 @@ def main() -> None:
     ap.add_argument("--limit", type=int, default=60)
     ap.add_argument("--sample", metavar="NAME", help="озвучить фразу этим голосом")
     ap.add_argument("--text")
+    ap.add_argument("--latency", nargs="+", metavar="NAME", help="замерить задержку ответа этих голосов")
+    ap.add_argument("--rounds", type=int, default=6, help="реплик на голос для --latency")
     ap.add_argument("--model", default=os.getenv("GEMINI_LIVE_MODEL", "gemini-4-live"))
     ap.add_argument("--out", default="/tmp/gemini-voices")
     ap.add_argument("--add", nargs="+", metavar="NAME")
@@ -311,6 +382,8 @@ def main() -> None:
         find(args)
     elif args.sample:
         asyncio.run(sample(args))
+    elif args.latency:
+        asyncio.run(latency(args))
     elif args.add:
         add(args, args.add)
     elif args.auto:
