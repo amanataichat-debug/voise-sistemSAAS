@@ -74,6 +74,7 @@ WEEKDAYS_ACC = ["в понедельник", "во вторник", "в сред
 
 CACHE_TTL = 60.0
 _CACHE: Dict[tuple, Tuple[float, Dict[str, Any]]] = {}
+CACHE_MAX_ITEMS = 50
 _CACHE_LOCK = threading.Lock()
 
 
@@ -1379,8 +1380,12 @@ def cached_report(db: Session, user, **kw) -> Dict[str, Any]:
             return hit[1]
     rep = build_report(db, user, **kw)
     with _CACHE_LOCK:
-        if len(_CACHE) > 400:
-            for k in sorted(_CACHE, key=lambda k: _CACHE[k][0])[:100]:
+        # Протухшие отчёты выбрасываем сразу (03.12.2026): раньше они лежали, пока их не наберётся 400, —
+        # десятки МБ на воркер. Живых больше CACHE_MAX_ITEMS — уходят самые старые.
+        for k in [k for k, v in _CACHE.items() if nowt - v[0] >= CACHE_TTL]:
+            _CACHE.pop(k, None)
+        if len(_CACHE) >= CACHE_MAX_ITEMS:
+            for k in sorted(_CACHE, key=lambda k: _CACHE[k][0])[:len(_CACHE) - CACHE_MAX_ITEMS + 1]:
                 _CACHE.pop(k, None)
         _CACHE[key] = (nowt, rep)
     return rep

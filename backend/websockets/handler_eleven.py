@@ -25,6 +25,7 @@ LiveVoiceSession из handler_live.py): речь в речь, голос live_vo
 """
 
 import asyncio
+import os
 
 from backend.db.session import release_connection
 import time
@@ -76,7 +77,9 @@ def _log(message: str, level: str = "INFO") -> None:
 # со второго звонка приветствие звучит сразу при подъёме трубки, без ожидания ElevenLabs.
 # Свой в каждом воркере Gunicorn; при смене текста/голоса ключ другой — запись пересоздаётся.
 _GREETING_CACHE: "OrderedDict[tuple, bytes]" = OrderedDict()
-_GREETING_CACHE_MAX = 200
+# 03.12.2026: было 200 — до ~50 МБ звука на воркер, ×4 воркера; сервер падал по памяти (2 ГБ). 20 последних
+# приветствий покрывают активные карточки, остальные синтезируются заново при первом звонке.
+_GREETING_CACHE_MAX = int(os.getenv("ELEVEN_GREETING_CACHE_MAX", "20") or 20)
 
 
 def _greeting_cache_key(assistant, tts, text: str) -> tuple:

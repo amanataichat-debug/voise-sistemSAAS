@@ -327,11 +327,16 @@ async def _analysis_slot(contact_id, call_direction):
         sem = _ANALYSIS_SEMAPHORES[loop] = asyncio.Semaphore(POSTCALL_MAX_CONCURRENT)
     started = time.monotonic()
     async with sem:
+        from backend.core import worker_memory
+        worker_memory.analysis_started()   # перезапуск воркера по памяти ждёт конца разборов
         waited = time.monotonic() - started
         if waited >= 5:
             logger.warning(f"[AGENT-POSTCALL] contact {contact_id} ({call_direction}): ждал свободного места "
                            f"для разбора {waited:.1f} с (одновременно не больше {POSTCALL_MAX_CONCURRENT})")
-        yield
+        try:
+            yield
+        finally:
+            worker_memory.analysis_finished()
 
 
 # Сколько ждать окончания прошлого разбора того же клиента (services/contact_lease.py).

@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import io
+import os
 import logging
 import threading
 import uuid
@@ -33,7 +34,9 @@ QUALITY = {"avatar": 84, "portfolio": 82, "certificate": 85, "salon": 82, "logo"
 MAX_UPLOAD_BYTES = 15 * 1024 * 1024
 MAX_PIXELS = 60_000_000                  # защита от «картинки-бомбы»
 LIMITS = {"portfolio": 30, "certificate": 12, "salon": 20}   # на мастера (портфолио, сертификаты) / на салон
-CACHE_BYTES = 48 * 1024 * 1024
+# 03.12.2026: было 48 МБ на воркер (×4) — сервер падал по памяти. Фото кэшируются браузером на год (immutable),
+# повторные запросы к серверу редки — 16 МБ хватает.
+CACHE_BYTES = int(os.getenv("SALON_MEDIA_CACHE_MB", "16") or 16) * 1024 * 1024
 
 
 class MediaError(ValueError):
