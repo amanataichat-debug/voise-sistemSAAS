@@ -21,6 +21,8 @@
 """
 
 import asyncio
+
+from backend.db.session import release_connection
 import audioop
 import base64
 import json
@@ -756,6 +758,7 @@ async def run_gemini_live_session(websocket: WebSocket, assistant, db: Session, 
          f"voice={voice} telephony={telephony} functions={client.enabled_functions}")
 
     session = GeminiLiveVoiceSession(websocket, assistant, client, db, client_id, telephony, call_log)
+    release_connection(db, f"gemini-live {client_id}")  # разговор идёт без открытой транзакции
     if meter is not None:
         meter.start(websocket)
         session.on_session_end = lambda: meter.finish(session_id)

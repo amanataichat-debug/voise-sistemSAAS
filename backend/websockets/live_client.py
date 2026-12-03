@@ -1005,6 +1005,8 @@ class OpenAILiveClient:
             self.db_session.commit()
             self.db_session.refresh(conv)
             self.conversation_record_id = str(conv.id)
+            from backend.db.session import release_connection
+            release_connection(self.db_session, "conversation record")  # refresh открыл транзакцию — не держать её весь звонок
         except Exception as e:
             logger.error(f"[LIVE-CLIENT] Error creating conversation record: {e}")
             try:

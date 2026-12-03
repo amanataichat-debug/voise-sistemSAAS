@@ -17,6 +17,8 @@ function_logs пишется запись с привязкой к `client.conve
 """
 
 import asyncio
+
+from backend.db.session import release_connection
 import json
 import time
 import traceback
@@ -186,6 +188,10 @@ async def execute_and_send_function_result(
         logger.info(f"[FUNC] {function_name}({json.dumps(arguments, ensure_ascii=False)[:200]}) "
                     f"call_id={function_call_id} conversation={conversation_id}")
         result = await run_function(function_name, arguments, context)
+        # Функции, читающие общей сессией звонка (gmail, календарь, query_llm), оставляли открытую
+        # транзакцию до конца звонка — отпускаем соединение сразу после функции.
+        if normalize_function_name(function_name) not in OFFLOAD_FUNCTIONS:
+            release_connection(context.get("db_session"), f"function {function_name}")
         execution_time = time.time() - started
         logger.info(f"[FUNC] {function_name} done in {execution_time:.2f}s: {str(result)[:200]}")
 

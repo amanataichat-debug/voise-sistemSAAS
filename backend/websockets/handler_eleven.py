@@ -25,6 +25,8 @@ LiveVoiceSession из handler_live.py): речь в речь, голос live_vo
 """
 
 import asyncio
+
+from backend.db.session import release_connection
 import time
 import traceback
 import uuid
@@ -160,7 +162,8 @@ def _ensure_tables() -> None:
     if _tables_ready:
         return
     try:
-        from backend.models.base import Base, engine
+        from backend.models.base import Base
+        from backend.db.session import engine  # общий пул (у models.base — отдельный движок)
         Base.metadata.create_all(
             engine, tables=[ElevenAssistantConfig.__table__, ElevenConversation.__table__], checkfirst=True,
         )
@@ -471,6 +474,7 @@ async def handle_eleven_websocket_connection(websocket: WebSocket, assistant_id:
 
         meter.start(websocket)
         session.on_session_end = lambda: meter.finish(session.call_log.session_id or llm.session_id)
+        release_connection(db, f"eleven {client_id}")  # разговор идёт без открытой транзакции
         await session.run()
         await meter.finish(session.call_log.session_id or llm.session_id)
 
@@ -585,6 +589,7 @@ async def run_gpt_live_session(websocket: WebSocket, assistant: ElevenAssistantC
         meter.on_low = session.wrap_up_for_wallet if telephony else None
         meter.start(websocket)
         session.on_session_end = lambda: meter.finish(client.dialog_session_id)
+    release_connection(db, f"eleven gpt-live {client_id}")  # разговор идёт без открытой транзакции
     await session.run()
     if meter is not None:
         await meter.finish(client.dialog_session_id)

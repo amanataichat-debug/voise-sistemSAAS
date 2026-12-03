@@ -13,6 +13,10 @@ ChatOrchestrator uses AGENT_CHAT_TOOLS for multi-turn dialog.
 
 import json
 import asyncio
+import contextlib
+import os
+import time
+import weakref
 from datetime import datetime, timedelta
 from typing import Optional, Dict, Any, List
 
@@ -22,7 +26,7 @@ from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.orm.attributes import flag_modified
 
 from backend.core.logging import get_logger
-from backend.db.session import SessionLocal
+from backend.db.session import SessionLocal, release_connection
 from backend.models.agent_config import AgentConfig
 from backend.models.agent_contact import AgentContact
 from backend.models.agent_call import AgentCall
@@ -305,6 +309,29 @@ MESSAGE_DIRECTIONS = frozenset({
     "sms_inbound", "telegram_inbound", "telegram_outbound",
     "instagram_inbound", "whatsapp_inbound", "followup_outbound", "webchat_inbound",
 })
+
+
+# Сколько разборов (звонок, переписка, касание воронки) идёт одновременно в одном event loop воркера
+# (03.12.2026). Без предела пачка сообщений в WhatsApp запускала десятки разборов разом: каждый — серия
+# запросов к модели и к базе, соединения пула кончались. Лишние ждут очереди и выполняются следом —
+# ни одно сообщение не теряется. Семафор свой на каждый event loop (основной и фоновый).
+POSTCALL_MAX_CONCURRENT = max(1, int(os.getenv("POSTCALL_MAX_CONCURRENT", "6") or 6))
+_ANALYSIS_SEMAPHORES: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
+
+
+@contextlib.asynccontextmanager
+async def _analysis_slot(contact_id, call_direction):
+    loop = asyncio.get_running_loop()
+    sem = _ANALYSIS_SEMAPHORES.get(loop)
+    if sem is None:
+        sem = _ANALYSIS_SEMAPHORES[loop] = asyncio.Semaphore(POSTCALL_MAX_CONCURRENT)
+    started = time.monotonic()
+    async with sem:
+        waited = time.monotonic() - started
+        if waited >= 5:
+            logger.warning(f"[AGENT-POSTCALL] contact {contact_id} ({call_direction}): ждал свободного места "
+                           f"для разбора {waited:.1f} с (одновременно не больше {POSTCALL_MAX_CONCURRENT})")
+        yield
 
 
 # Сколько ждать окончания прошлого разбора того же клиента (services/contact_lease.py).
@@ -590,6 +617,8 @@ first_phrase — ОДНА короткая фраза до 15 слов: позд
         output_text = ""
         try:
             client = get_openrouter_client()
+            # Ожидание модели — секунды и десятки секунд: читающую транзакцию закрываем, соединение в пул
+            release_connection(db, "orchestrator llm")
             response = await client.chat_completion(
                 model=agent_config.orchestrator_model,
                 messages=[
@@ -1983,10 +2012,12 @@ AGENT_CONTACT_ID: {str(agent_contact.id)}{situation_text}
                                f"{LEASE_WAIT_SECONDS} с — разбираем без очереди")
                 own = False
         try:
-            result = await self._analyze_v3_body(
-                agent_call, agent_contact, agent_config, user, task,
-                transcript, call_status, duration_seconds, db, call_direction,
-            )
+            release_connection(db, "postcall queue")   # в очереди за местом соединение не держим
+            async with _analysis_slot(cid, call_direction):
+                result = await self._analyze_v3_body(
+                    agent_call, agent_contact, agent_config, user, task,
+                    transcript, call_status, duration_seconds, db, call_direction,
+                )
             # Недозвон на исходящем и модель не поставила следующий звонок (или разбор упал) —
             # повтор ставит код (services/call_retry.py), иначе клиент выпадал из обзвона навсегда.
             if (call_direction or "outbound").lower() == "outbound" and call_status != "answered":
@@ -2117,6 +2148,8 @@ AGENT_CONTACT_ID: {str(agent_contact.id)}{situation_text}
 
             while iteration < max_iterations:
                 iteration += 1
+                # Ожидание модели — секунды и десятки секунд: читающую транзакцию закрываем, соединение в пул
+                release_connection(db, "orchestrator llm")
                 response = await client.chat_completion(
                     model=agent_config.orchestrator_model,
                     messages=messages,
@@ -2629,6 +2662,8 @@ class ChatOrchestrator:
 
         while iteration < max_iterations:
             iteration += 1
+            # Ожидание модели — секунды и десятки секунд: читающую транзакцию закрываем, соединение в пул
+            release_connection(db, "orchestrator llm")
             response = await client.chat_completion(
                 model=agent_config.orchestrator_model,
                 messages=messages,
@@ -2747,6 +2782,8 @@ class ChatOrchestrator:
                 p_tok = 0
                 c_tok = 0
 
+                # Ожидание модели — секунды и десятки секунд: читающую транзакцию закрываем, соединение в пул
+                release_connection(db, "orchestrator llm")
                 async for chunk in client.chat_completion_stream(
                     model=agent_config.orchestrator_model,
                     messages=messages,
@@ -2990,6 +3027,8 @@ class ChatOrchestrator:
 
         while iteration < max_iterations:
             iteration += 1
+            # Ожидание модели — секунды и десятки секунд: читающую транзакцию закрываем, соединение в пул
+            release_connection(db, "orchestrator llm")
             response = await client.chat_completion(
                 model=agent_config.orchestrator_model,
                 messages=messages,
@@ -3126,6 +3165,8 @@ class ChatOrchestrator:
 
         while iteration < max_iterations:
             iteration += 1
+            # Ожидание модели — секунды и десятки секунд: читающую транзакцию закрываем, соединение в пул
+            release_connection(db, "orchestrator llm")
             response = await client.chat_completion(
                 model=agent_config.orchestrator_model,
                 messages=messages,
@@ -3262,6 +3303,8 @@ class ChatOrchestrator:
                 p_tok = 0
                 c_tok = 0
 
+                # Ожидание модели — секунды и десятки секунд: читающую транзакцию закрываем, соединение в пул
+                release_connection(db, "orchestrator llm")
                 async for chunk in client.chat_completion_stream(
                     model=agent_config.orchestrator_model,
                     messages=messages,

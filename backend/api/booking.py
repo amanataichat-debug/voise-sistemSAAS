@@ -1192,11 +1192,17 @@ def booking_visit_cancel(visit_id: str, reason: Optional[str] = None, current_us
 
 
 @router.get("/stream")
-async def booking_stream(request: Request, current_user: User = Depends(get_current_user)):
+async def booking_stream(request: Request, current_user: User = Depends(get_current_user),
+                         db: Session = Depends(get_db)):
     """Поток обновлений журнала: страница получает «changed» и перезапрашивает данные."""
     from fastapi.responses import StreamingResponse
     from backend.services import booking_stream as stream
-    return StreamingResponse(stream.events(current_user.id, request.is_disconnected), media_type="text/event-stream",
+    user_id = current_user.id
+    # db — та же сессия, что проверила вход (FastAPI кэширует зависимость на запрос). На FastAPI < 0.105 она
+    # закрывается только после конца ответа, а поток живёт до 15 минут: каждая открытая вкладка журнала
+    # держала соединение пула. Потоку база не нужна (события идут через LISTEN) — закрываем сессию сразу.
+    db.close()
+    return StreamingResponse(stream.events(user_id, request.is_disconnected), media_type="text/event-stream",
                              headers={"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no",
                                       "Connection": "keep-alive"})
 
