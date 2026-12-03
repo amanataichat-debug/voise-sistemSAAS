@@ -24,7 +24,7 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from difflib import SequenceMatcher
 from typing import List, Optional
 
@@ -65,10 +65,14 @@ SILENCE_SHORT_RULE = (
     "     пиши простыню: хочет почитать больше — ссылка или файл.\n"
 )
 SILENCE_CALL_RULE = (
-    "   - ЗВОНКИ решает настройка владельца: сам ты клиенту не звонишь, созвон не предлагаешь и не\n"
-    "     пишешь «созвонимся / перезвоню».{auto} Хочет поговорить голосом — дай номер компании из базы\n"
-    "     знаний, пусть позвонит сам. Прямо просит позвонить ему — notify_owner_handoff и одной\n"
-    "     строкой скажи, что с ним свяжутся.\n"
+    "   - ЗВОНКИ: по своему решению ты клиенту не звонишь и созвон не навязываешь. Предложить короткий\n"
+    "     созвон можно, только если так написано в инструкции владельца, и один раз. Клиент САМ просит\n"
+    "     позвонить, согласился на созвон или назвал время — позвони ОДИН раз: «сейчас» —\n"
+    "     trigger_immediate_call, на его время — create_agent_task ровно на это время, и подтверди одной\n"
+    "     фразой. «Я сам позвоню», «попозже», «подумаю», «я на работе» — ничего не ставь, созвон снова\n"
+    "     не предлагай, просто жди. Просит позвонить «попозже» без времени — один раз спроси, во сколько\n"
+    "     удобно. Не взял трубку — больше не звонишь и не пишешь, ждёшь, пока напишет сам.{auto}\n"
+    "     Хочет позвонить сам — номер компании из базы знаний.\n"
 )
 SILENCE_AUTO_NOTE = " Замолчит после твоего ответа — система сама позвонит ему один раз, ты ему об этом не пишешь."
 
@@ -119,8 +123,8 @@ BEAUTY_CHAT_STYLE = """
 _WORD_RE = re.compile(r"[a-zа-яёңөү0-9]+", re.IGNORECASE)
 
 _CALL_OFFER_RE = re.compile(
-    r"(созвон|позвон|звонок|звякн|набер|наберу|демо|\b2\s*минут|две\s+минут|поговорить|поговорим|"
-    r"послушает|услышите|чалып|чалайын)",
+    r"(созвон|позвон|перезвон|звонок|звякн|набер|наберу|демо|\b2\s*минут|две\s+минут|поговорить|поговорим|"
+    r"послушает|услышите|чалып|чалайын|чалсам|чалсак)",
     re.IGNORECASE,
 )
 _CONSENT_RE = re.compile(
@@ -148,12 +152,39 @@ _HUMAN_RE = re.compile(
 )
 _THANKS_ONLY_RE = re.compile(r"^\s*(спасибо|благодарю|рахмат|понятно|ясно|хорошо,?\s*понятно)[\s.!]*$",
                              re.IGNORECASE)
+_HOUR_WORDS = r"(час|два|две|три|четыре|пять|шесть|семь|восемь|девять|десять|одиннадцать|двенадцать)"
 _TIME_RE = re.compile(
-    r"(\b\d{1,2}[:.]\d{2}\b|\b(после|до|в|к|около|с)\s+\d{1,2}\b|\bчерез\s+(\d+|час|полчаса|пару)|"
+    r"(\b\d{1,2}[:.]\d{2}\b|\b(после|до|в|к|около|с)\s+\d{1,2}\b|"
+    r"\b(после|в|к|около)\s+" + _HOUR_WORDS + r"\b|"
+    r"\bчерез\s+(\d+|час|полчаса|пару|полтора|" + _HOUR_WORDS[1:-1] + r"|десять|пятнадцать|двадцать|тридцать|сорок)(?:\s+(?:час\w*|мин\w*))?|"
     r"\b(утром|вечером|днём|днем|после\s+обеда|в\s+обед|завтра|послезавтра|сегодня|"
-    r"в\s+понедельник|во\s+вторник|в\s+среду|в\s+четверг|в\s+пятницу|в\s+субботу)\b)",
+    r"в\s+понедельник|во\s+вторник|в\s+среду|в\s+четверг|в\s+пятницу|в\s+субботу)\b|"
+    # кыргызский: «саат бештерде», «эки сааттан кийин», «эртең», «кечинде», «түштөн кийин»
+    r"\bсаат\s*\w+|\b\w+\s+сааттан\s+кийин|\bмүнөттөн\s+кийин|\b(эртең|кечинде|түштөн\s+кийин|эртең\s+менен)\b)",
     re.IGNORECASE,
 )
+# Клиент сам выйдет на связь: «я сам позвоню», «напишу сам», «өзүм чалам» — ждём, звонок не ставим.
+_SELF_CONTACT_RE = re.compile(
+    r"(\bя\s+(?:сам\w*\s+)?(?:вам\s+)?(?:позвоню|наберу|перезвоню|напишу|свяжусь|отпишусь)\b"
+    r"|\bсам\w*\s+(?:вам\s+)?(?:позвоню|наберу|перезвоню|напишу|свяжусь|отпишусь)\b"
+    r"|\b(?:позвоню|наберу|перезвоню|напишу|свяжусь|отпишусь)\s+(?:вам\s+)?сам\w*\b"
+    r"|\bөзүм\s+(?:чалам|жазам|байланышам)\b|\b(?:кийин\s+)?(?:чалам|жазам)\b)",
+    re.IGNORECASE,
+)
+# Не сейчас: «попозже», «подумаю», «я на работе», «кийин» — ждём, пока клиент вернётся сам.
+_LATER_RE = re.compile(
+    r"(\b(?:позже|попозже|потом)\b|\bподумаю\b|\bподумать\b|\bпосоветуюсь\b|\bобсужу\b|\bне\s+сейчас\b"
+    r"|\bна\s+работе\b|\bзанят[аы]?\b|\bнекогда\b|\bза\s+рул[её]м\b|\bна\s+встрече\b"
+    r"|\bкийин\b|\bойлонуп\b|\bазыр\s+бош\s+эмес\b)",
+    re.IGNORECASE,
+)
+# Клиент сам просит позвонить ему
+_CALL_ASK_RE = re.compile(
+    r"\b(звоните|позвоните|перезвоните|наберите|набирайте|звякните|чалыңыз|чалсаңыз|чалып\s+коюңуз)\b",
+    re.IGNORECASE,
+)
+_CALL_NEGATION_RE = re.compile(
+    r"\bне\s+(?:надо\s+|нужно\s+)?(?:мне\s+)?(?:звон|позвон|перезвон|набир|набер)|\bчалба", re.IGNORECASE)
 _NOW_RE = re.compile(r"\b(сейчас|прямо\s+сейчас|азыр)\b", re.IGNORECASE)
 _RECONFIRM_RE = re.compile(
     r"(удобно\s*(ли|будет|сейчас|в|\?)|вам\s+удобно|будет\s+удобно|точно\s+сейчас|"
@@ -302,6 +333,118 @@ def client_asked_human(rows, last_n: int = 6) -> bool:
     return any(_HUMAN_RE.search(t) for t in inbound[-last_n:])
 
 
+# ── просьба клиента о звонке (03.12.2026) ────────────────────────────────────
+# Владелец: «агент не достаёт клиента. Один звонок — и ждём. „Давайте я попозже“, „я сам позвоню“ —
+# ждём. Клиент назвал время („позвоните через 2 часа“) — агент ставит звонок ровно на это время;
+# не взял — всё, ждём, пока клиент сам напишет или позвонит». При «агент сам звонит только один раз»
+# (call_policy.silence_only) звонок по решению агента запрещён, а звонок по просьбе клиента — можно:
+# код проверяет, что клиент действительно попросил (переписка или стенограмма звонка).
+
+def call_turn(client: str, agent_before: str = "") -> dict:
+    """Одна реплика клиента (и наша реплика перед ней) о звонке:
+    asked — просит позвонить / согласился на наше предложение / назвал время звонка;
+    time — названное время; now — «сейчас»; self_contact — «я сам позвоню / напишу»;
+    later — «попозже / подумаю / занят» без времени."""
+    c = (client or "").strip()
+    out = {"asked": False, "time": None, "now": False, "self_contact": False, "later": False, "text": c}
+    if not c:
+        return out
+    offered = is_call_offer(agent_before or "")
+    mentions = bool(_CALL_ASK_RE.search(c)) or bool(_CALL_OFFER_RE.search(c))
+    negative = bool(_NEGATIVE_START_RE.search(c)) or bool(_CALL_NEGATION_RE.search(c))
+    if _SELF_CONTACT_RE.search(c):
+        out["self_contact"] = True
+        return out
+    m = _TIME_RE.search(c)
+    time_named = m.group(0).strip() if m and (mentions or offered) else None
+    consent = bool(_CONSENT_RE.search(c)) and (mentions or offered)
+    if negative and not time_named:
+        return out
+    if time_named:
+        out.update(asked=True, time=time_named)
+        return out
+    if _LATER_RE.search(c):
+        out["later"] = True       # «позвоните попозже» без времени — тоже ждём (спросить время можно один раз)
+        return out
+    if consent:
+        out.update(asked=True, now=True)
+    return out
+
+
+def call_request(rows, max_age_hours: float = 12.0, now: Optional[datetime] = None) -> dict:
+    """Последняя реплика клиента в переписке (его сообщения подряд) — даже если агент уже ответил на неё.
+    Старше max_age_hours — не считается."""
+    rows = [m for m in (rows or []) if _body(m)]
+    last_in = None
+    for i in range(len(rows) - 1, -1, -1):
+        if _dir(rows[i]) == "inbound":
+            last_in = i
+            break
+    if last_in is None:
+        return call_turn("")
+    ts = _ts(rows[last_in])
+    if ts is not None:
+        if getattr(ts, "tzinfo", None) is not None:
+            ts = ts.astimezone(timezone.utc).replace(tzinfo=None)
+        if (now or datetime.utcnow()) - ts > timedelta(hours=max_age_hours):
+            return call_turn("")
+    j = last_in
+    while j - 1 >= 0 and _dir(rows[j - 1]) == "inbound":
+        j -= 1
+    before = next((_body(m) for m in reversed(rows[:j]) if _is_agent(m)), "")
+    # Решает последнее сказанное о звонке: «я сам позвоню… хотя нет, позвоните через 2 часа» — просьба
+    for m in reversed(rows[j:last_in + 1]):
+        r = call_turn(_body(m), before)
+        if r["asked"] or r["self_contact"] or r["later"]:
+            return r
+    return call_turn("\n".join(_body(m) for m in rows[j:last_in + 1]), before)
+
+
+def call_request_in_transcript(transcript: str, last_turns: int = 8) -> dict:
+    """Стенограмма звонка («Клиент: …» / «Агент: …»): клиент в разговоре попросил перезвонить или назвал время?"""
+    turns = []
+    for line in (transcript or "").splitlines():
+        line = line.strip()
+        role = None
+        for label, r in (("Клиент:", "client"), ("Агент:", "agent")):
+            if line.startswith(label):
+                role, line = r, line[len(label):].strip()
+                break
+        if role is None:
+            if turns and line:
+                turns[-1][1] += " " + line
+            continue
+        if turns and turns[-1][0] == role:
+            turns[-1][1] += " " + line
+        else:
+            turns.append([role, line])
+    found = call_turn("")
+    client_seen = 0
+    for i in range(len(turns) - 1, -1, -1):
+        role, text = turns[i]
+        if role != "client":
+            continue
+        client_seen += 1
+        if client_seen > last_turns:
+            break
+        before = next((t for r, t in reversed(turns[:i]) if r == "agent"), "")
+        r = call_turn(text, before)
+        if r["self_contact"] or r["later"]:
+            if not found["asked"]:
+                return r          # последнее слово клиента — «я сам / попозже»: ждём
+            break
+        if r["asked"]:
+            found = r
+            break
+    return found
+
+
+def client_waits(req: dict) -> bool:
+    """Клиент сказал «я сам позвоню / попозже / подумаю» или сам назвал время звонка — автоматический
+    звонок «клиент замолчал» ему не нужен."""
+    return bool(req.get("self_contact") or req.get("later") or req.get("time"))
+
+
 def call_ability_line(can_call: Optional[bool], reason: str = "") -> str:
     """Строка разбора: может ли агент сам позвонить этому клиенту."""
     if can_call is True:
@@ -315,10 +458,10 @@ def call_ability_line(can_call: Optional[bool], reason: str = "") -> str:
     if can_call is False and reason:
         from backend.services import call_policy
         if reason == call_policy.REASON_SILENCE_ONLY:
-            return ("- Звонить клиенту сам ты НЕ можешь: владелец разрешил только один автоматический звонок,"
-                    " когда клиент замолчал, его делает система. Не предлагай созвон, не обещай перезвонить и не"
-                    " пиши «созвонимся»: всё решаешь в переписке. Клиент сам просит позвонить — передай"
-                    " администратору (notify_owner_handoff) и скажи, что администратор свяжется.")
+            return ("- По своему решению ты этому клиенту НЕ звонишь и созвон не навязываешь: замолчит — система"
+                    " сама позвонит ему один раз. Позвонить можно, только если клиент САМ попросил, согласился на"
+                    " созвон или назвал время: тогда один звонок — сейчас trigger_immediate_call, на его время"
+                    " create_agent_task. «Я сам позвоню / попозже / подумаю» — ничего не ставь, просто жди.")
         if reason == call_policy.REASON_CLIENT_ASKED:
             return ("- Клиент просил ему не звонить (а может, и не писать). Не предлагай созвон. Ответь только"
                     " на то, что он написал сам, коротко и без уговоров.")

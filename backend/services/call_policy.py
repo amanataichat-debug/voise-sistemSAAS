@@ -198,11 +198,13 @@ def _cancel_agent_calls(db, contact) -> int:
 # ───────────────────────────── проверки ─────────────────────────────
 
 SILENCE_ONLY_REFUSAL = (
-    "Владелец настроил: агент сам клиентам не звонит — только один автоматический звонок, когда клиент "
-    "замолчал в переписке, и его делает система. Не ставь звонок, не обещай перезвонить и не предлагай созвон: "
-    "веди всё в переписке. Клиент сам просит позвонить ему — передай администратору (notify_owner_handoff, "
-    "reason requested_human) и скажи клиенту, что администратор свяжется."
+    "Владелец настроил: агент сам по своему решению клиентам не звонит. Звонок бывает только один раз: "
+    "клиент замолчал в переписке (его ставит система) или клиент САМ попросил позвонить, согласился на созвон "
+    "или назвал время. Сейчас клиент об этом не просил — звонок не ставь и не обещай перезвонить. Попросит "
+    "или назовёт время — тогда поставь. Если он всё-таки просил, а система этого не узнала, — передай "
+    "администратору (notify_owner_handoff, reason requested_human) и скажи, что с ним свяжутся."
 )
+CLIENT_ASKED_MARK = "[клиент сам попросил звонок]"
 NO_CALLS_REFUSAL = (
     "Клиент просил ему не звонить — звонок не ставим. Если он сам пишет, ответь в переписке. "
     "Не предлагай созвон."
@@ -266,10 +268,69 @@ def tool_refusal(tool_name: str, tool_args: dict, context: dict, db) -> Optional
         ok, reason = can_initiate_call(agent, contact)
         if ok:
             return None
-        return NO_CALLS_REFUSAL if reason == REASON_CLIENT_ASKED else SILENCE_ONLY_REFUSAL
+        if reason == REASON_CLIENT_ASKED:
+            return NO_CALLS_REFUSAL
+        # «Только один звонок»: звонок по просьбе клиента можно (клиент сам попросил, согласился, назвал время)
+        if contact is not None and str(contact.id) == str(context.get("current_contact_id") or contact.id):
+            req = client_call_request(db, context, contact)
+            if req.get("asked") and isinstance(tool_args, dict):
+                mark_client_asked(tool_args, req)
+                logger.info(f"[CALL-POLICY] contact {contact.id}: звонок по просьбе клиента "
+                            f"«{(req.get('text') or '')[:80]}»")
+                return None
+        return SILENCE_ONLY_REFUSAL
     except Exception as e:  # noqa: BLE001 — проверка не должна ронять разбор
         logger.warning(f"[CALL-POLICY] check failed for {tool_name}: {e}")
         return None
+
+
+def client_call_request(db, context: dict, contact) -> dict:
+    """Клиент сам попросил звонок? Переписка (событие сообщения) или стенограмма разобранного звонка."""
+    from backend.services import chat_conscience
+    try:
+        from backend.services.agent_orchestrator import MESSAGE_DIRECTIONS
+        direction = (context.get("call_direction") or "").lower()
+        if direction in MESSAGE_DIRECTIONS:
+            from backend.services.agent_tools import _client_threads
+            rows = list(_client_threads(db, contact.id))
+            try:
+                from backend.services import webchat_service
+                rows.extend(webchat_service.get_thread(db, contact.id, limit=20) or [])
+            except Exception:
+                db.rollback()
+            rows.sort(key=lambda m: (_naive_ts(getattr(m, "sent_at", None) or getattr(m, "created_at", None))
+                                     or datetime.min))
+            return chat_conscience.call_request(rows)
+        if (context.get("call_status") or "answered").lower() != "answered":
+            return chat_conscience.call_turn("")
+        return chat_conscience.call_request_in_transcript(context.get("transcript") or "")
+    except Exception as e:  # noqa: BLE001
+        logger.warning(f"[CALL-POLICY] client call request check failed: {e}")
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        return chat_conscience.call_turn("")
+
+
+def _naive_ts(dt):
+    if dt is None:
+        return None
+    return dt.astimezone(timezone.utc).replace(tzinfo=None) if dt.tzinfo else dt
+
+
+def mark_client_asked(tool_args: dict, req: dict) -> None:
+    """Пометка в задаче: звонок попросил сам клиент — планировщик его наберёт и при «только один звонок»."""
+    notes = str(tool_args.get("notes") or "")
+    if CLIENT_ASKED_MARK in notes:
+        return
+    said = " ".join(str(req.get("text") or "").split())[:200]
+    head = f"{CLIENT_ASKED_MARK} Клиент: «{said}»." if said else CLIENT_ASKED_MARK
+    tool_args["notes"] = f"{head}\n{notes}".strip()
+
+
+def is_client_asked_task(task) -> bool:
+    return task is not None and CLIENT_ASKED_MARK in (getattr(task, "description", "") or "")
 
 
 def no_followups(agent) -> bool:
@@ -320,7 +381,7 @@ def task_block_reason(task, agent, contact) -> Optional[str]:
         return "client_asked"
     if silence_only(agent):
         from backend.services import silence_call
-        if not silence_call.is_silence_task(task):
+        if not (silence_call.is_silence_task(task) or is_client_asked_task(task)):
             return "calls_off"
         if (getattr(task, "call_route", None) or "") in ("o_fallback", "wa_fallback"):
             return "calls_off"          # один звонок: второй канал после недозвона не набираем

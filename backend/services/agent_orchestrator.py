@@ -1754,6 +1754,12 @@ class PostCallOrchestrator:
                     from backend.services.agent_tools import agent_can_call_contact
                     _owner = db.query(_User).filter(_User.id == agent_call.user_id).first()
                     can_call, call_reason = agent_can_call_contact(db, _owner, agent_contact)
+                    from backend.services import call_policy as _cp_ability
+                    if not can_call and call_reason == _cp_ability.REASON_SILENCE_ONLY:
+                        # звонок по просьбе клиента возможен, только если технически можно позвонить
+                        _tech, _why = agent_can_call_contact(db, _owner, agent_contact, initiative=False)
+                        if not _tech:
+                            call_reason = _why
                 except Exception as e:
                     logger.warning(f"[POSTCALL] can-call check failed: {e}")
                 situation_text = chat_conscience.situation_block(
@@ -2136,6 +2142,7 @@ AGENT_CONTACT_ID: {str(agent_contact.id)}{situation_text}
             "current_contact_id": str(agent_call.agent_contact_id) if agent_call.agent_contact_id else None,
             "call_direction": (call_direction or "outbound").lower(),
             "call_status": call_status,   # недозвон → при «только один звонок» клиенту не пишем (call_policy)
+            "transcript": transcript or "",   # просил ли клиент перезвонить (call_policy.client_call_request)
         }
 
         messages: List[Dict[str, Any]] = [
@@ -2421,6 +2428,7 @@ AGENT_CONTACT_ID: {str(agent_contact.id)}{situation_text}
                 "current_contact_id": str(agent_call.agent_contact_id) if agent_call.agent_contact_id else None,
                 "call_direction": (call_direction or "outbound").lower(),
                 "call_status": call_status,   # недозвон → при «только один звонок» клиенту не пишем (call_policy)
+                "transcript": transcript or "",
             }
 
             post_call_decision = None

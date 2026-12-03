@@ -5220,7 +5220,7 @@ async def fn_trigger_immediate_call(args: dict, user_id: str, agent_config_id: s
         status=TaskStatus.SCHEDULED,
         scheduled_time=datetime.now(timezone.utc),
         title=args.get("title") or "Немедленный звонок",
-        description="",
+        description=str(args.get("notes") or ""),   # пометка «клиент сам попросил звонок» (call_policy)
         call_route=call_route_from_args(args, default="wa_first"),
         **assistant_task_kwargs(agent_config),
     )
