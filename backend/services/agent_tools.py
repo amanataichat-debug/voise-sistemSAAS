@@ -1722,7 +1722,8 @@ async def fn_create_document(args: dict, user_id: str, agent_config_id: str, db:
     return {"ok": True, "file_id": str(row.id), "filename": row.filename, "size_bytes": row.size_bytes}
 
 
-async def fn_telegram_send_file(args: dict, user_id: str, agent_config, db: Session) -> dict:
+async def fn_telegram_send_file(args: dict, user_id: str, agent_config, db: Session,
+                                skip_rate_limit: bool = False) -> dict:
     from backend.services import agent_media_service
     if agent_config is None:
         return {"ok": False, "error": telegram_user_service.error_human("not_connected")}
@@ -1733,10 +1734,12 @@ async def fn_telegram_send_file(args: dict, user_id: str, agent_config, db: Sess
     if not data:
         return {"ok": False, "error": "Файл недоступен в хранилище"}
     send_args = dict(args, text=(args.get("caption") or "").strip())
-    return await fn_telegram_send_message(send_args, user_id, agent_config, db, file_row=row, file_bytes=data)
+    return await fn_telegram_send_message(send_args, user_id, agent_config, db, file_row=row, file_bytes=data,
+                                          skip_rate_limit=skip_rate_limit)
 
 
-async def fn_instagram_send_file(args: dict, user_id: str, agent_config, db: Session) -> dict:
+async def fn_instagram_send_file(args: dict, user_id: str, agent_config, db: Session,
+                                 skip_rate_limit: bool = False) -> dict:
     if agent_config is None:
         return {"ok": False, "error": "Коннектор Instagram не подключён"}
     row = _get_agent_file(db, agent_config.id, args.get("file_id"))
@@ -1745,7 +1748,8 @@ async def fn_instagram_send_file(args: dict, user_id: str, agent_config, db: Ses
     if not row.storage_key:
         return {"ok": False, "error": "Файл недоступен в хранилище"}
     send_args = dict(args, text=(args.get("caption") or "").strip())
-    return await fn_instagram_send_message(send_args, user_id, agent_config, db, file_row=row)
+    return await fn_instagram_send_message(send_args, user_id, agent_config, db, file_row=row,
+                                           skip_rate_limit=skip_rate_limit)
 
 
 def _augment_with_instagram(base_tools: list, agent_config, db: Session) -> list:
@@ -2168,14 +2172,16 @@ async def fn_whatsapp_send_message(args: dict, user_id: str, agent_config, db: S
     return {"ok": True, "to": to_label, "agent_contact_id": str(contact.id), "message_row_id": str(msg_row.id)}
 
 
-async def fn_whatsapp_send_file(args: dict, user_id: str, agent_config, db: Session) -> dict:
+async def fn_whatsapp_send_file(args: dict, user_id: str, agent_config, db: Session,
+                                skip_rate_limit: bool = False) -> dict:
     if agent_config is None:
         return {"ok": False, "error": whatsapp_service.error_human("not_connected")}
     row = _get_agent_file(db, agent_config.id, args.get("file_id"))
     if row is None:
         return {"ok": False, "error": "Файл не найден"}
     send_args = dict(args, text=(args.get("caption") or "").strip())
-    return await fn_whatsapp_send_message(send_args, user_id, agent_config, db, file_row=row)
+    return await fn_whatsapp_send_message(send_args, user_id, agent_config, db, file_row=row,
+                                          skip_rate_limit=skip_rate_limit)
 
 
 async def fn_whatsapp_get_thread(args: dict, user_id: str, agent_config_id: str, db: Session) -> dict:
@@ -5840,6 +5846,29 @@ def _paused_send_refusal(db: Session, contact_id) -> Optional[str]:
     return PAUSED_SEND_REFUSAL if agent_pause.is_paused(contact) else None
 
 
+
+def _one_message(db: Session, user_id) -> bool:
+    """Салон (Voksy Beauty): ответ клиенту — одним сообщением, без нарезки на 1–2 предложения
+    (03.12.2026, салон Анэль: «один текст, а не несколько — не надо спамить на телефон»)."""
+    try:
+        from backend.services.message_style import rich_for
+        return rich_for(db, user_id)
+    except Exception:
+        return False
+
+def _is_prepay_qr(db: Session, user_id, args: dict) -> bool:
+    """QR предоплаты сразу после итога записи — часть ответа о записи, лимит «два сообщения подряд без
+    ответа клиента» его не держит (03.12.2026: итог ушёл, а QR — нет)."""
+    fid = str((args or {}).get("file_id") or "")
+    if not fid:
+        return False
+    try:
+        from backend.services.booking_tools import prepay_qr_file
+        qr = prepay_qr_file(db, user_id)
+        return bool(qr) and qr.get("file_id") == fid
+    except Exception:
+        return False
+
 async def execute_tool(tool_name: str, tool_args: dict, context: dict, db: Session) -> str:
     """
     Execute an agent tool by name.
@@ -6040,7 +6069,7 @@ async def execute_tool(tool_name: str, tool_args: dict, context: dict, db: Sessi
                     a, user_id, agent_config, db, skip_rate_limit=skip,
                     typing_seconds=chat_split.typing_seconds(a.get("text")) if i else None,
                 ),
-                tool_args, pause_between=False,
+                tool_args, pause_between=False, single=_one_message(db, user_id),
             )
         elif tool_name == "telegram_get_thread":
             result = await fn_telegram_get_thread(tool_args, user_id, agent_config_id, db)
@@ -6055,7 +6084,7 @@ async def execute_tool(tool_name: str, tool_args: dict, context: dict, db: Sessi
                 agent_config = db.query(AgentConfig).filter(AgentConfig.id == agent_config_id).first()
             result = await chat_split.send_in_parts(
                 lambda a, i, skip: fn_instagram_send_message(a, user_id, agent_config, db, skip_rate_limit=skip),
-                tool_args, pause_between=True,
+                tool_args, pause_between=True, single=_one_message(db, user_id),
             )
         elif tool_name == "instagram_get_thread":
             result = await fn_instagram_get_thread(tool_args, user_id, agent_config_id, db)
@@ -6067,7 +6096,7 @@ async def execute_tool(tool_name: str, tool_args: dict, context: dict, db: Sessi
             if tool_name == "webchat_send_message":
                 result = await chat_split.send_in_parts(
                     lambda a, i, skip: webchat_service.fn_webchat_send_message(a, user_id, agent_config, db),
-                    tool_args, pause_between=True,
+                    tool_args, pause_between=True, single=_one_message(db, user_id),
                 )
             else:
                 result = await webchat_service.fn_webchat_send_file(tool_args, user_id, agent_config, db)
@@ -6081,10 +6110,11 @@ async def execute_tool(tool_name: str, tool_args: dict, context: dict, db: Sessi
                         a, user_id, agent_config, db, skip_rate_limit=skip,
                         typing_ms=int(chat_split.typing_seconds(a.get("text")) * 1000) if i else None,
                     ),
-                    tool_args, pause_between=False,
+                    tool_args, pause_between=False, single=_one_message(db, user_id),
                 )
             else:
-                result = await fn_whatsapp_send_file(tool_args, user_id, agent_config, db)
+                result = await fn_whatsapp_send_file(tool_args, user_id, agent_config, db,
+                                                     skip_rate_limit=_is_prepay_qr(db, user_id, tool_args))
         elif tool_name == "send_voice_message":
             agent_config = context.get("agent_config")
             if agent_config is None and agent_config_id:
@@ -6097,7 +6127,8 @@ async def execute_tool(tool_name: str, tool_args: dict, context: dict, db: Sessi
             if agent_config is None and agent_config_id:
                 agent_config = db.query(AgentConfig).filter(AgentConfig.id == agent_config_id).first()
             fn = fn_telegram_send_file if tool_name == "telegram_send_file" else fn_instagram_send_file
-            result = await fn(tool_args, user_id, agent_config, db)
+            result = await fn(tool_args, user_id, agent_config, db,
+                              skip_rate_limit=_is_prepay_qr(db, user_id, tool_args))
         elif tool_name == "list_agent_files":
             result = await fn_list_agent_files(tool_args, agent_config_id, db)
         elif tool_name == "read_agent_file":

@@ -1993,6 +1993,9 @@ AGENT_CONTACT_ID: {str(agent_contact.id)}{situation_text}
         - v2 (FALSE): OpenAI Responses API (старые агенты).
         """
         call_id = agent_call.id
+        # Окно «запись появилась в этом разборе»: у звонка — с начала звонка (голосовой агент записал на нём)
+        run_started = datetime.utcnow() - timedelta(
+            seconds=(float(duration_seconds or 0) + 300) if is_voice_direction(call_direction) else 60)
         try:
             if getattr(agent_config, "uses_hardcoded_prompt", False):
                 return await self._analyze_v3_openrouter(
@@ -2004,6 +2007,9 @@ AGENT_CONTACT_ID: {str(agent_contact.id)}{situation_text}
                 transcript, call_status, duration_seconds, openai_key, db, call_direction
             )
         finally:
+            # Запись ждёт предоплату, а агент QR не отправил — отправляет код (своя сессия, без исключений)
+            from backend.services import prepay_setup
+            await prepay_setup.ensure_qr_after_run(call_id, call_direction, run_started)
             # Оповещение владельцу: новый клиент / итог звонка (своя сессия, без исключений)
             from backend.services import owner_notifications
             first_text = transcript if (call_direction or "").endswith("_inbound") else ""

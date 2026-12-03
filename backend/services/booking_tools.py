@@ -711,9 +711,33 @@ def _summary(db: Session, user, rows: List[Any], names: Dict[str, str]) -> Dict[
             "bookings": [bs.booking_to_dict(b, names) for b in rows]}
 
 
+def settings_qr_file(db: Session, user_id):
+    """QR, загруженный кнопкой «Загрузить QR-код» в «Настройках записи» (03.12.2026), — строка agent_files."""
+    from backend.models.agent_file import AgentFile
+    from backend.models.booking import BookingPage
+    page = db.query(BookingPage).filter(BookingPage.user_id == user_id).first()
+    fid = bs.settings_of(page).get("prepay_qr_file_id") if page is not None else ""
+    if not fid:
+        return None
+    try:
+        return (db.query(AgentFile).filter(AgentFile.id == fid, AgentFile.user_id == user_id,
+                                           AgentFile.storage_key.isnot(None)).first())
+    except Exception:
+        db.rollback()
+        return None
+
+
 def prepay_qr_file(db: Session, user_id) -> Optional[Dict[str, Any]]:
-    """QR для предоплаты из файлов агента (то, что салон загрузил сам): картинка, в названии или описании —
-    «QR», «кюар», «предоплат» или «оплат». Бот отправляет именно этот файл, а не придумывает реквизиты."""
+    """QR для предоплаты. Сначала — тот, что салон загрузил в «Настройки записи» (кнопка «Загрузить QR-код»);
+    нет его — картинка из файлов агента, в названии или описании которой «QR», «кюар», «предоплат» или
+    «оплат». Бот отправляет именно этот файл, а не придумывает реквизиты."""
+    try:
+        row = settings_qr_file(db, user_id)
+        if row is not None:
+            return {"file_id": str(row.id), "title": row.title or row.filename}
+    except Exception as e:
+        db.rollback()
+        logger.warning(f"[BOOKING-TOOLS] qr from settings failed: {e}")
     try:
         from sqlalchemy import or_
         from backend.models.agent_file import AgentFile
@@ -743,7 +767,7 @@ def _prepay_block(db: Session, user, amount) -> Dict[str, Any]:
                           "чек». Эта подпись и есть сообщение о предоплате — отдельным текстом её не повторяй. "
                           "Другие реквизиты не придумывай.")
     else:
-        out["qr_hint"] = ("QR-файла салона нет (в файлах бота нет картинки с «QR» в названии) — одним коротким "
+        out["qr_hint"] = ("QR-файла салона нет (не загружен в «Настройки записи») — одним коротким "
                           "сообщением: сумма предоплаты и как внести (how).")
     return out
 

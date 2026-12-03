@@ -100,10 +100,26 @@ def _cap(parts: List[str]) -> List[str]:
     return parts
 
 
-def split_reply(text: str) -> List[str]:
+SINGLE_MAX = 3500   # салон: один ответ — одно сообщение; длиннее (большой прайс) — режем по абзацам
+
+
+def split_reply(text: str, single: bool = False) -> List[str]:
     raw = (text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     if not raw:
         return []
+    if single:
+        # 03.12.2026, салон Анэль: ответ про чек ушёл 4 сообщениями, итог записи — двумя («не надо спамить»).
+        # Салону весь ответ — одним сообщением, «---» модели — просто пустая строка.
+        raw = re.sub(r"\n{3,}", "\n\n", _MARKER.sub("", raw)).strip()
+        if len(raw) <= SINGLE_MAX:
+            return [raw]
+        pieces: List[str] = []
+        for par in (p.strip() for p in _PARAGRAPH.split(raw)):
+            if len(par) > SINGLE_MAX:        # длинный абзац прайса — по строкам (Telegram держит 4096 символов)
+                pieces.extend(_pack([ln for ln in par.split("\n") if ln.strip()], SINGLE_MAX, sep="\n"))
+            elif par:
+                pieces.append(par)
+        return _pack(pieces, SINGLE_MAX, sep="\n\n")
     if _MARKER.search(raw):
         blocks = [b.strip() for b in _MARKER.split(raw) if b.strip()]
         parts: List[str] = []
@@ -128,14 +144,16 @@ def typing_seconds(text: str) -> float:
 SendOne = Callable[[Dict[str, Any], int, bool], Awaitable[Dict[str, Any]]]
 
 
-async def send_in_parts(send_one: SendOne, args: Dict[str, Any], *, pause_between: bool) -> Dict[str, Any]:
+async def send_in_parts(send_one: SendOne, args: Dict[str, Any], *, pause_between: bool,
+                        single: bool = False) -> Dict[str, Any]:
     """
     send_one(args, part_index, skip_rate_limit) отправляет одно сообщение.
     pause_between=True — канал сам не показывает «печатает…», ждём здесь.
+    single=True — салон: весь ответ одним сообщением (split_reply).
     """
-    parts = split_reply(args.get("text") or "")
+    parts = split_reply(args.get("text") or "", single=single)
     if len(parts) <= 1:
-        return await send_one(args, 0, False)
+        return await send_one(dict(args, text=parts[0]) if parts else args, 0, False)
 
     call_args = dict(args)
     first: Dict[str, Any] = {}

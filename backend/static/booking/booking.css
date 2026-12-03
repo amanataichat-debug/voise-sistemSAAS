@@ -140,6 +140,19 @@
 .bk-qr { width: 120px; height: 120px; flex: none; border-radius: 12px; border: 1px solid var(--vf-border, #e2e7f0); background: #fff; }
 @media (max-width: 480px) { .bk-qr { width: 96px; height: 96px; } }
 
+/* Предоплата в «Правилах»: QR, который бот шлёт клиенту, и сумма всем услугам */
+.bk-ppqr { display: flex; gap: 14px; align-items: flex-start; padding: 12px; border: 1px solid var(--vf-border, #e2e7f0); border-radius: 12px; }
+.bk-ppqr-img { width: 96px; height: 96px; flex: none; object-fit: contain; border-radius: 10px; border: 1px solid var(--vf-border, #e2e7f0); background: #fff; }
+.bk-ppqr-doc { display: grid; place-items: center; color: var(--vf-muted, #64748b); }
+.bk-ppqr-doc svg { width: 36px; height: 36px; }
+.bk-ppqr-txt { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.bk-ppqr-txt span { color: var(--vf-muted, #64748b); font-size: 13px; line-height: 1.4; }
+.bk-ppqr-txt .bk-actions { margin-top: 6px; }
+.bk-ppwarn { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: #fff7e6; color: #8a5a00; }
+.bk-ppwarn .btn { margin-top: 6px; }
+.bk-ppall { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.bk-ppall .input { width: 110px; }
+
 /* ───────── Мастера (Voksy Beauty, шаг 1.2): аватары, шапка журнала, карточки, редактор ───────── */
 .bk-ava { --s: 40px; width: var(--s); height: var(--s); flex: none; border-radius: 50%; overflow: hidden; display: inline-grid; place-items: center;
   background: linear-gradient(140deg, color-mix(in srgb, var(--c, #2a5ce8) 22%, white), color-mix(in srgb, var(--c, #2a5ce8) 42%, white));
