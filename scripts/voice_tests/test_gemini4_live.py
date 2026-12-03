@@ -357,5 +357,176 @@ c.language = "ru"
 connect(c, fake)
 check("русская карточка — без правила", c.ky_speech_rule is False)
 
+# ---------- характер голоса (стиль общения) ----------
+from backend.services import voice_styles as vs
+check("характеры: юмор, ирония, логичный, серьёзный, позитивный, тёплый … — у всех подпись, описание и фразы ky/ru",
+      {"humor", "irony", "logic", "serious", "positive", "warm", "energetic", "calm", "charming", "friendly"} <= set(vs.keys())
+      and all(st["title"] and st["hint"] and st["sample"].get("ky") and st["sample"].get("ru") and st["words"]
+              for st in vs.STYLES.values()))
+_all_hints = " ".join(st["hint"] for st in vs.STYLES.values()).lower()
+check("характеры — слой платформы: без компаний и брендов",
+      not any(w in _all_hints for w in ("voksy", "вокси", "анри", "салон", "окна")))
+check("характеры: описание поведения без готовых реплик в кавычках",
+      not any("«" in st["hint"] for st in vs.STYLES.values()))
+check("кыргызские фразы кастинга — с кыргызскими буквами",
+      all(any(ch in st["sample"]["ky"] for ch in "өүң") for st in vs.STYLES.values()))
+_ib = vs.prompt_block("irony")
+check("ирония и юмор: при недовольном клиенте — без шуток и иронии; инструкция владельца главнее",
+      "без шуток и иронии" in _ib and "главнее" in _ib and "никогда не насмехаешься" in _ib)
+gv.set_cache([{"name": "tr-tr-witty-1", "title": "", "gender": "f", "language_code": "tr-TR", "accent": "",
+               "description": "", "style": "humor"},
+              {"name": "Sulafat", "title": "", "gender": "f", "language_code": "", "accent": "", "description": "",
+               "style": "warm"},
+              {"name": "ru-ru-plain-1", "title": "", "gender": "m", "language_code": "ru-RU", "accent": "",
+               "description": "", "style": ""}])
+check("реестр: характер голоса библиотеки и классического (строка с именем Sulafat)",
+      gv.style_of("TR-TR-WITTY-1") == "humor" and gv.style_of("sulafat") == "warm" and gv.style_of("ru-ru-plain-1") == ""
+      and gv.style_of("Kore") == "")
+check("классический голос со строкой характера не дублируется в списке кабинета",
+      gv.all_voices().count("Sulafat") == 1 and gv.library_names() == ["tr-tr-witty-1", "ru-ru-plain-1"])
+_lab = gv.labels()
+check("подпись: характер первым («С юмором · жен., турецкий»), у классического тоже",
+      _lab["tr-tr-witty-1"].startswith("С юмором · жен., турецкий") and _lab["Sulafat"].startswith("Тёплый, заботливый · жен.")
+      and _lab["Kore"] == gv.GEMINI_LIVE_VOICE_LABELS["Kore"], (_lab["tr-tr-witty-1"], _lab["Sulafat"]))
+_h = vh.gemini_prompt_head("tr-tr-witty-1", "ru", "Здравствуйте!")
+check("промпт звонка: характер голоса сразу после общего «ХАРАКТЕР», один раз",
+      vs.STYLES["humor"]["hint"] in _h and _h.index("- ХАРАКТЕР.") < _h.index("Характер твоего голоса: с юмором")
+      and _h.count("Характер твоего голоса") == 1)
+check("голос без характера — промпт как раньше", "Характер твоего голоса" not in vh.gemini_prompt_head("Kore", "ru", "Здравствуйте!")
+      and "Характер твоего голоса" not in vh.gemini_prompt_head("ru-ru-plain-1", "ru", "Здравствуйте!"))
+check("неизвестный ключ характера — пусто", vs.prompt_block("nope") == "" and vs.title(None) == "")
+gv.set_cache([])
+
+# ---------- кастинг голосов (scripts/gemini_voices.py --casting) ----------
+import importlib.util
+_spec = importlib.util.spec_from_file_location("gemini_voices_script", os.path.join(ROOT, "scripts", "gemini_voices.py"))
+gvs = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(gvs)
+check("роли кастинга: этап 1 и 2 (11 ролей), у каждой есть характер из справочника",
+      {"female-velvet", "male-calm", "female-sales", "female-young", "female-warm", "female-mature", "male-deep",
+       "male-announcer", "male-young", "male-sales", "male-senior"} <= set(gvs.ROLES)
+      and all(vs.get(r["style"]) for r in gvs.ROLES.values()))
+check("классические кандидаты ролей существуют и нужного пола",
+      all(gv.is_classic(n) and gv.gender(n) == r["gender"] for r in gvs.ROLES.values() for n in r.get("classics", ())))
+check("возраст из описания Google", gvs.voice_age("Female, around 32 years old, warm") == 32
+      and gvs.voice_age("in her 30s") == 35 and gvs.voice_age("a man in his sixties") == 65
+      and gvs.voice_age("около 45 лет") == 45 and gvs.voice_age("warm and smooth") is None)
+check("язык и персона диктора из имени голоса",
+      gvs.voice_lang({"name": "az-az-concierge-2"}) == "az" and gvs.voice_lang({"name": "x", "language_code": "tr-TR"}) == "tr"
+      and gvs.voice_persona({"name": "tr-tr-storyteller-1"}) == "storyteller")
+_lib = [
+    {"name": "ru-ru-velvet-1", "gender": "f", "language_code": "ru-RU", "description": "Female, 27 years old, velvet, sultry, confident"},
+    {"name": "ru-ru-news-1", "gender": "f", "language_code": "ru-RU", "description": "Female, 30 years old, newsreader, formal, smooth"},
+    {"name": "ru-ru-shrill-1", "gender": "f", "language_code": "ru-RU", "description": "Young, shrill, high-pitched", "pitch": "high"},
+    {"name": "ru-ru-warm-2", "gender": "f", "language_code": "ru-RU", "description": "Female, 25 years old, warm, smooth"},
+    {"name": "ru-ru-warm-3", "gender": "f", "language_code": "ru-RU", "description": "warm, young"},
+    {"name": "tr-tr-husky-1", "gender": "f", "language_code": "tr-TR", "description": "Female, 29, husky, smooth, warm"},
+    {"name": "az-az-silky-1", "gender": "f", "language_code": "az-AZ", "description": "silky, charming, young"},
+    {"name": "az-az-man-1", "gender": "m", "language_code": "az-AZ", "description": "velvet, deep"},
+    {"name": "ru-ru-podcaster-1", "gender": "f", "language_code": "ru-RU", "description": "warm, engaging, young"},
+    {"name": "en-us-velvet-1", "gender": "f", "language_code": "en-US", "description": "velvet, sultry, young"},
+    {"name": "kk-kz-soft-1", "gender": "f", "language_code": "kk-KZ", "region_code": "KZ", "description": "soft, warm, young"},
+    {"name": "Kore", "gender": "f", "language_code": "", "description": "confident"},
+]
+_role = gvs.ROLES["female-velvet"]
+_pick = gvs.pick_candidates(_lib, _role, "charming", ["ru", "tr", "az"], ["KZ"], 6,
+                            {n.lower() for n in _role["exclude"]})
+_names = [v["name"] for v in _pick]
+check("кастинг: только нужный пол и языки (ru/tr/az + регион KZ), без классических, без отвергнутых владельцем",
+      "az-az-man-1" not in _names and "en-us-velvet-1" not in _names and "Kore" not in _names
+      and "ru-ru-podcaster-1" not in _names and "kk-kz-soft-1" in _names, _names)
+check("кастинг: «пронзительный, высокий» и диктор новостей не проходят или ниже бархатного",
+      "ru-ru-shrill-1" not in _names and _names.index("ru-ru-velvet-1") < (_names.index("ru-ru-news-1") if "ru-ru-news-1" in _names else 99), _names)
+check("кастинг: языки по очереди (лучший русский, турецкий, азербайджанский, казахский регион, потом вторые)",
+      _names[:4] == ["ru-ru-velvet-1", "tr-tr-husky-1", "az-az-silky-1", "kk-kz-soft-1"] and len(_names) == 6, _names)
+_male = gvs.pick_candidates([{"name": "az-az-concierge-1", "gender": "m", "language_code": "az-AZ", "description": "polite"},
+                             {"name": "az-az-host-1", "gender": "m", "language_code": "az-AZ", "description": "polite"}],
+                            gvs.ROLES["male-calm"], "calm", ["az"], [], 5)
+check("кастинг мужской: персона как у понравившегося concierge — выше", [v["name"] for v in _male][0] == "az-az-concierge-1"
+      and "как concierge" in _male[0]["why"], [v.get("why") for v in _male])
+
+# полный прогон кастинга на поддельном Google: записи ky + ru, пауза, одна страница
+class _FakeGoogle:
+    def __init__(self, url, **kw):
+        self.sent, self.voice, self.out = [], None, []
+    async def __aenter__(self): return self
+    async def __aexit__(self, *a): return False
+    async def send(self, data):
+        m = json.loads(data)
+        self.sent.append(m)
+        if "setup" in m:
+            self.voice = m["setup"]["generationConfig"]["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"]
+            self.out.append({"setupComplete": {}} if self.voice != "broken-1" else {"error": "voice not found"})
+        else:
+            pcm = base64.b64encode(b"\x01\x00" * 2400).decode()
+            self.out += [{"serverContent": {"modelTurn": {"parts": [{"inlineData": {"data": pcm}}]},
+                                            "outputTranscription": {"text": "ок"}}},
+                         {"serverContent": {"turnComplete": True}}]
+    async def recv(self):
+        await asyncio.sleep(0.001)
+        return json.dumps(self.out.pop(0))
+_fake_sessions = []
+def _fake_connect(url, **kw):
+    ws = _FakeGoogle(url, **kw)
+    _fake_sessions.append(ws)
+    return ws
+import tempfile
+_real_connect, _real_list = _ws.connect, gv.list_library
+_ws.connect = _fake_connect
+gv.list_library = lambda key, **kw: [v for v in _lib if not kw.get("gender") or v["gender"] == kw["gender"][0]]
+gvs._lookup = lambda key, name: {"name": name, "gender": "m", "language_code": name[:2] + "-" + name[3:5].upper()}
+gvs.R2 = None
+import backend.services.r2_storage as _r2m
+_r2_avail = _r2m.R2StorageService.objects_available
+_r2m.R2StorageService.objects_available = classmethod(lambda cls: False)
+_tmp = tempfile.mkdtemp()
+_args = types.SimpleNamespace(casting="female-velvet", style=None, key="k", rounds=2, lang=["ru", "tr", "az"],
+                              region=None, max=3, type="prebuilt", no_reference=False, no_classics=False,
+                              also=["broken-1"], dry=False, parallel=3, out=_tmp, model="gemini-4-live")
+try:
+    asyncio.run(asyncio.wait_for(gvs.casting(_args), 30))
+finally:
+    _ws.connect, gv.list_library = _real_connect, _real_list
+    _r2m.R2StorageService.objects_available = _r2_avail
+_dirs = [d for d in os.listdir(_tmp) if d.startswith("casting-female-velvet-")]
+_folder = os.path.join(_tmp, _dirs[0]) if _dirs else _tmp
+_files = os.listdir(_folder)
+_page = open(os.path.join(_folder, [f for f in _files if f.endswith(".html")][0]), encoding="utf-8").read() if any(
+    f.endswith(".html") for f in _files) else ""
+_sum = json.load(open(os.path.join(_folder, "summary.json"), encoding="utf-8")) if "summary.json" in _files else {}
+check("прогон кастинга: 8 классических + 1 ручной + 3 из библиотеки, по две записи у каждого рабочего голоса",
+      len(_sum.get("voices", [])) == 12 and sum(f.endswith(".wav") for f in _files) == 22, (len(_sum.get("voices", [])), len(_files)))
+_setups = [m["setup"] for w in _fake_sessions for m in w.sent if "setup" in m]
+_ky = [s for s in _setups if s["generationConfig"]["speechConfig"].get("languageCode") == "ky"]
+check("кыргызская фраза — с языком голоса ky и правилом произношения по-кыргызски, в характере роли",
+      _ky and all("эне тилиң" in s["systemInstruction"]["parts"][0]["text"]
+                  and vs.STYLES["charming"]["hint"] in s["systemInstruction"]["parts"][0]["text"] for s in _ky))
+_texts = [m["realtimeInput"]["text"] for w in _fake_sessions for m in w.sent if "realtimeInput" in m]
+check("фразы продавца одинаковые у всех голосов (ky и ru из характера) + короткие реплики для паузы",
+      sum(vs.STYLES["charming"]["sample"]["ky"] in t for t in _texts) == 11
+      and sum(vs.STYLES["charming"]["sample"]["ru"] in t for t in _texts) == 11
+      and sum("Ооба, болот." in t for t in _texts) == 11)
+check("страница: номера, характер, обе фразы, пауза, сбойный голос с причиной, команда --add с характером",
+      'class="num">1<' in _page and "Обаятельный" in _page and vs.STYLES["charming"]["sample"]["ky"] in _page
+      and "Пауза перед ответом:" in _page and "voice not found" in _page
+      and "--add Sulafat --title &quot;бархатный, молодой&quot; --style charming" in _page)
+check("страница: классические помечены «уже в кабинете», пауза относительно классических",
+      "уже в кабинете" in _page and "к классическим" in _page)
+
+# --add с характером: библиотека и классический голос (только характер и подпись)
+_eng2 = create_engine("sqlite://")
+GeminiLibraryVoice.__table__.create(_eng2)
+_S2 = sessionmaker(bind=_eng2)
+gvs._session = lambda: _S2()
+gvs._lookup = lambda key, name: {"name": name, "gender": "f", "language_code": "tr-TR", "description": "husky"}
+gvs.add(types.SimpleNamespace(key="k", title="бархатный", gender=None, style="charming"), ["tr-tr-husky-1"])
+gvs.add(types.SimpleNamespace(key="k", title=None, gender=None, style="warm"), ["sulafat"])
+gvs.add(types.SimpleNamespace(key="k", title=None, gender=None, style=None), ["Kore"])
+_rows = {r.voice_name: r for r in _S2().query(GeminiLibraryVoice)}
+check("--add --style: голос библиотеки с характером, классический — строка только с характером, без --style — пропуск",
+      _rows["tr-tr-husky-1"].style == "charming" and _rows["tr-tr-husky-1"].title == "бархатный"
+      and _rows["Sulafat"].style == "warm" and _rows["Sulafat"].title is None and "Kore" not in _rows, list(_rows))
+gv.invalidate()
+
 print(f"\nПРОВАЛОВ: {failures}")
 sys.exit(1 if failures else 0)

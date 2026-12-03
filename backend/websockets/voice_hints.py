@@ -255,7 +255,17 @@ def gemini_prompt_head(voice: str, language: Optional[str], greeting: Optional[s
     head += note
     # Живой разговор (не эхо, не повторять себя, вау-пример, темп продажи) — тот же блок, что у GPT-Live, тоже в начале;
     # за ним своё у Gemini: характер, объяснять голосом вместо «пришлю», исправиться, память о клиенте
-    return head + "\n\n" + VOICE_CONVERSATION_HEAD + GEMINI_SOUL_HEAD
+    return head + "\n\n" + VOICE_CONVERSATION_HEAD + GEMINI_SOUL_HEAD + voice_style_block(voice)
+
+
+def voice_style_block(voice: str) -> str:
+    """Характер голоса (стиль общения: с юмором, логичный, с иронией…, services/voice_styles.py) — сразу после
+    общего пункта «ХАРАКТЕР» и вместо него. Голос без характера — пусто, всё как раньше."""
+    try:
+        from backend.services import gemini_voices, voice_styles
+        return voice_styles.prompt_block(gemini_voices.style_of(voice))
+    except Exception:
+        return ""
 
 
 # 07.11.2026, звонок d08c06f4 (Анри на Gemini): «без души, только «отправлю в WhatsApp», не объясняет, не помнит

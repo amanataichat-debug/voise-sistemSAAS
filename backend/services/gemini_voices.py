@@ -51,7 +51,7 @@ SEED_LIBRARY_VOICES = [
 ]
 
 _lock = threading.Lock()
-_cache: Dict[str, Any] = {"at": 0.0, "voices": []}
+_cache: Dict[str, Any] = {"at": 0.0, "voices": [], "classic": {}}
 
 
 # ------------------------------------------------------------------ реестр
@@ -64,7 +64,8 @@ def _load() -> List[Dict[str, Any]]:
                 .order_by(GeminiLibraryVoice.id).all())
         return [{"name": r.voice_name, "title": r.title or "", "gender": (r.gender or "").lower()[:1],
                  "language_code": r.language_code or "", "accent": r.accent or "",
-                 "description": r.description or ""} for r in rows]
+                 "description": r.description or "", "style": (getattr(r, "style", None) or "").lower()}
+                for r in rows]
     finally:
         db.close()
 
@@ -78,11 +79,15 @@ def library_voices(force: bool = False) -> List[Dict[str, Any]]:
         if not force and time.time() - _cache["at"] < CACHE_SECONDS:
             return _cache["voices"]
         try:
-            voices = [v for v in _load() if v["name"].lower() not in _CLASSIC_LOWER]
+            rows = _load()
+            voices = [v for v in rows if v["name"].lower() not in _CLASSIC_LOWER]
+            # строки с именем классического голоса задают ему только характер и подпись
+            classic = {v["name"].lower(): v for v in rows if v["name"].lower() in _CLASSIC_LOWER}
         except Exception as e:  # нет таблицы / БД недоступна — только классические голоса
             logger.debug(f"[GEMINI-VOICES] load failed: {e}")
             voices = _cache["voices"] if _cache["at"] else []
-        _cache.update(at=time.time(), voices=voices)
+            classic = _cache.get("classic", {}) if _cache["at"] else {}
+        _cache.update(at=time.time(), voices=voices, classic=classic)
         return voices
 
 
@@ -103,8 +108,10 @@ def seed_library(db) -> int:
 
 
 def set_cache(voices: List[Dict[str, Any]]) -> None:
-    """Для тестов и скрипта: подставить список без БД."""
-    _cache.update(at=time.time() + 10 ** 9, voices=list(voices))
+    """Для тестов и скрипта: подставить список без БД (строки классических голосов — только характер и подпись)."""
+    _cache.update(at=time.time() + 10 ** 9,
+                  voices=[v for v in voices if v["name"].lower() not in _CLASSIC_LOWER],
+                  classic={v["name"].lower(): v for v in voices if v["name"].lower() in _CLASSIC_LOWER})
 
 
 def invalidate() -> None:
@@ -164,6 +171,28 @@ def classic_for(name: Optional[str]) -> str:
     return CLASSIC_MALE_DEFAULT if gender(name) == "m" else CLASSIC_FEMALE_DEFAULT
 
 
+def style_of(name: Optional[str]) -> str:
+    """Характер голоса (ключ voice_styles.STYLES) или пусто: у голоса библиотеки — его строка, у классического —
+    строка с его именем, если владелец платформы её завёл (`--add Aoede --style warm`)."""
+    k = (name or "").strip().lower()
+    if not k:
+        return ""
+    if k in _CLASSIC_LOWER:
+        library_voices()
+        row = (_cache.get("classic") or {}).get(k) or {}
+    else:
+        row = _library_get(k) or {}
+    from backend.services import voice_styles
+    style = (row.get("style") or "").strip().lower()
+    return style if voice_styles.get(style) else ""
+
+
+def _with_style(label: str, style: str) -> str:
+    from backend.services import voice_styles
+    t = voice_styles.title(style)
+    return f"{t} · {label}" if t else label
+
+
 def _label(v: Dict[str, Any]) -> str:
     parts = []
     g = v.get("gender")
@@ -179,9 +208,15 @@ def _label(v: Dict[str, Any]) -> str:
 
 
 def labels() -> Dict[str, str]:
-    """Подписи для выбора голоса: классические — пол и подача, библиотека — пол, язык, описание."""
-    out = {v["name"]: _label(v) for v in library_voices()}
-    out.update(GEMINI_LIVE_VOICE_LABELS)
+    """Подписи для выбора голоса: классические — пол и подача, библиотека — пол, язык, описание. Если у голоса есть
+    характер (стиль общения) — он первым: «С юмором · жен., турецкий, бархатный»."""
+    out = {v["name"]: _with_style(_label(v), v.get("style") or "") for v in library_voices()}
+    classic_rows = _cache.get("classic") or {}
+    for name, label in GEMINI_LIVE_VOICE_LABELS.items():
+        row = classic_rows.get(name.lower()) or {}
+        if row.get("title"):
+            label = f"{label.split(',')[0]}, {row['title']}"
+        out[name] = _with_style(label, row.get("style") or "")
     return out
 
 

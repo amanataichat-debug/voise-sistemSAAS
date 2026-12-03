@@ -14,6 +14,12 @@
     python scripts/gemini_voices.py --sample Aoede --lang ky --codes ky,ky-KG,kk,none  # влияет ли язык голоса
     python scripts/gemini_voices.py --sample Aoede Kore --lang ky --prompts ru,ky,accent  # язык подсказки и акцент
     python scripts/gemini_voices.py --latency Aoede ru-ru-podcaster-1 --lang ky --rounds 6   # задержка ответа голоса
+    python scripts/gemini_voices.py --roles                        # роли кастинга и характеры голосов
+    python scripts/gemini_voices.py --casting female-velvet --lang ru --lang tr --lang az --max 12   # раунд кастинга
+    python scripts/gemini_voices.py --casting male-calm --lang ru --lang tr --lang az --max 8 --dry  # только кандидаты
+    python scripts/gemini_voices.py --casting female-young --style humor --lang ru --lang tr        # другой характер
+    python scripts/gemini_voices.py --add NAME --title "бархатный, молодой" --style charming       # с характером
+    python scripts/gemini_voices.py --add Sulafat --style warm     # характер классическому голосу
     python scripts/gemini_voices.py --add NAME [NAME …]            # открыть владельцам (данные голоса — из библиотеки)
     python scripts/gemini_voices.py --add NAME --title "Айзада — Бишкек" --gender f
     python scripts/gemini_voices.py --auto ky --max 12             # открыть все кыргызские голоса (до 12)
@@ -43,6 +49,7 @@ sys.path.insert(0, ROOT)
 import backend.core.config  # noqa: F401,E402  — первым: иначе цикл импортов backend.core ↔ backend.db
 
 from backend.services import gemini_voices as gv  # noqa: E402
+from backend.services import voice_styles  # noqa: E402
 
 WS_URL = ("wss://generativelanguage.googleapis.com/ws/"
           "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")
@@ -95,17 +102,18 @@ def find(args) -> list:
     langs = args.lang or [None]
     found = []
     for lang in langs:
-        try:
-            voices = gv.list_library(key, language_code=lang, gender=args.gender, search=args.search,
-                                     accent=args.accent, voice_type=args.type, region_code=args.region)
-        except Exception as exc:
-            print(f"ПРОВАЛ: {exc}")
-            continue
-        print(f"\nЯзык {lang or 'любой'}{', регион ' + args.region if args.region else ''}: голосов {len(voices)}"
-              + (f" (показаны первые {args.limit})" if len(voices) > args.limit else ""))
-        for v in voices[:args.limit]:
-            print(_line(v))
-        found += voices
+        for region in (args.region or [None]):
+            try:
+                voices = gv.list_library(key, language_code=lang, gender=args.gender, search=args.search,
+                                         accent=args.accent, voice_type=args.type, region_code=region)
+            except Exception as exc:
+                print(f"ПРОВАЛ: {exc}")
+                continue
+            print(f"\nЯзык {lang or 'любой'}{', регион ' + region if region else ''}: голосов {len(voices)}"
+                  + (f" (показаны первые {args.limit})" if len(voices) > args.limit else ""))
+            for v in voices[:args.limit]:
+                print(_line(v))
+            found += voices
     if args.lang and not found:
         print("\nПусто. Попробуйте код с регионом (ru-RU, ky-KG), --region KZ или сводку --stats. Голоса на другом "
               "языке тоже годятся: язык и акцент речи на звонке задаёт languageCode (ky), голос — только тембр.")
@@ -173,21 +181,26 @@ def add(args, names) -> None:
     db = _session()
     try:
         for name in names:
-            if gv.is_classic(name):
-                print(f"  {name}: классический голос — уже есть в кабинете")
+            classic = gv.is_classic(name)
+            if classic and not (args.style or args.title):
+                print(f"  {name}: классический голос — уже есть в кабинете (характер: --add {name} --style warm)")
                 continue
-            v = _lookup(key, name)
+            v = {"name": gv.resolve(name) or name} if classic else _lookup(key, name)
             row = db.query(GeminiLibraryVoice).filter(GeminiLibraryVoice.voice_name.ilike(v["name"])).first()
             if row is None:
                 row = GeminiLibraryVoice(voice_name=v["name"])
                 db.add(row)
-            row.title = args.title or row.title or v.get("title") or None
+            row.title = args.title or row.title or (None if classic else v.get("title")) or None
             row.gender = (args.gender or "")[:1].lower() or v.get("gender") or row.gender or None
             row.language_code = v.get("language_code") or row.language_code
             row.accent = v.get("accent") or row.accent
             row.description = v.get("description") or row.description
+            if args.style:
+                row.style = None if args.style == "none" else args.style
             row.active = True
-            print(f"  открыт: {_line({**v, 'title': row.title, 'gender': row.gender})}")
+            style = voice_styles.title(row.style)
+            print(f"  {'характер задан' if classic else 'открыт'}: "
+                  f"{_line({**v, 'title': row.title, 'gender': row.gender})}" + (f"  · характер: {style}" if style else ""))
         db.commit()
     finally:
         db.close()
@@ -215,9 +228,10 @@ def list_open() -> None:
         if not rows:
             print("Голосов библиотеки в кабинете нет — только 30 классических")
         for r in rows:
+            style = voice_styles.title(getattr(r, "style", None))
             print(("  " if r.active else "  [скрыт] ") + _line({"name": r.voice_name, "title": r.title or "",
                   "gender": r.gender, "language_code": r.language_code, "accent": r.accent,
-                  "description": r.description}))
+                  "description": r.description}) + (f"  · характер: {style}" if style else ""))
     finally:
         db.close()
 
@@ -239,13 +253,14 @@ def disable(names) -> None:
     gv.invalidate()
 
 
-def _setup(model: str, voice: str, lang: str, prompt: str = "ru") -> dict:
+def _setup(model: str, voice: str, lang: str, prompt: str = "ru", system: str = "") -> dict:
     speech = {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}
     if lang and lang.lower() not in ("none", "off"):
         speech["languageCode"] = lang
+    text = system or SAMPLE_PROMPTS.get(prompt, SAMPLE_PROMPTS["ru"])[0]
     return {"model": f"models/{model}",
             "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": speech},
-            "systemInstruction": {"parts": [{"text": SAMPLE_PROMPTS.get(prompt, SAMPLE_PROMPTS["ru"])[0]}]},
+            "systemInstruction": {"parts": [{"text": text}]},
             "outputAudioTranscription": {}}
 
 
@@ -458,6 +473,504 @@ async def latency(args) -> None:
             print(f"  {v:28} звука нет")
 
 
+# ====================================================================== кастинг (раунды 4–6, docs/tz_gemini4_voices.md)
+# Роль = кого ищем: пол, слова описания голоса у Google (вес), что не подходит, возраст, высота голоса, классические
+# голоса-кандидаты, эталоны (голоса, которые владелец уже одобрил) и характер по умолчанию (voice_styles.STYLES).
+# Тексты ролей — только для подбора; на звонок уходит характер голоса, который владелец задаст при --add --style.
+_AVOID_COMMON = ("shrill", "piercing", "nasal", "robotic", "monotone", "cartoon", "childlike", "child", "kid")
+ROLES = {
+    "female-velvet": {
+        "title": "Женский бархатный, чувственный, молодой", "gender": "f", "style": "charming",
+        "label": "бархатный, молодой",
+        "words": {"velvet": 3, "sultry": 3, "smooth": 2, "silky": 2, "husky": 2, "warm": 2, "charming": 2,
+                  "alluring": 2, "seductive": 2, "sensual": 2, "confident": 2, "young": 2, "youthful": 2,
+                  "breathy": 1, "low": 1, "rich": 1, "soft": 1, "energetic": 1, "friendly": 1, "sales": 1,
+                  "intimate": 1},
+        "avoid": _AVOID_COMMON + ("high-pitched", "harsh", "elderly", "old", "older", "grandmother", "newsreader",
+                                  "news", "formal", "stern", "strict"),
+        "pitch": ("low", "medium"), "age": (20, 38),
+        "classics": ["Sulafat", "Despina", "Achernar", "Vindemiatrix", "Gacrux", "Kore", "Leda", "Laomedeia"],
+        "exclude": ["ru-ru-podcaster-1", "tr-tr-tutor-1"],   # владелец: «звучит неприятно» (раунд 3)
+    },
+    "female-sales": {
+        "title": "Женский энергичный, «отдел продаж»", "gender": "f", "style": "energetic", "label": "энергичный",
+        "words": {"energetic": 3, "upbeat": 2, "confident": 2, "enthusiastic": 2, "lively": 2, "sales": 2,
+                  "persuasive": 2, "dynamic": 2, "bright": 1, "friendly": 1, "warm": 1},
+        "avoid": _AVOID_COMMON + ("high-pitched", "elderly", "old", "sleepy", "whisper"),
+        "pitch": ("medium",), "age": (22, 40),
+        "classics": ["Laomedeia", "Kore", "Zephyr", "Autonoe"], "exclude": ["tr-tr-tutor-1"],
+    },
+    "female-young": {
+        "title": "Молодая девушка, студентка, позитивная", "gender": "f", "style": "positive", "label": "молодой, позитивный",
+        "words": {"young": 3, "youthful": 3, "cheerful": 2, "bright": 2, "playful": 2, "bubbly": 2, "student": 2,
+                  "girl": 1, "friendly": 1, "upbeat": 1, "positive": 2},
+        "avoid": _AVOID_COMMON + ("elderly", "old", "older", "mature", "grandmother", "deep"),
+        "pitch": ("medium", "high"), "age": (18, 27),
+        "classics": ["Leda", "Zephyr", "Laomedeia", "Autonoe"],
+    },
+    "female-warm": {
+        "title": "Женщина тёплая, «домашний» голос", "gender": "f", "style": "warm", "label": "тёплый, домашний",
+        "words": {"warm": 3, "caring": 2, "gentle": 2, "kind": 2, "soothing": 2, "motherly": 2, "homely": 2,
+                  "cozy": 2, "soft": 1, "friendly": 1},
+        "avoid": _AVOID_COMMON + ("harsh", "stern", "formal", "high-pitched"),
+        "pitch": ("low", "medium"), "age": (28, 50),
+        "classics": ["Sulafat", "Vindemiatrix", "Achernar", "Aoede"],
+    },
+    "female-mature": {
+        "title": "Женщина зрелая, спокойная", "gender": "f", "style": "calm", "label": "зрелый, спокойный",
+        "words": {"mature": 3, "calm": 2, "composed": 2, "measured": 2, "wise": 2, "reassuring": 2, "steady": 1,
+                  "professional": 1, "rich": 1, "warm": 1},
+        "avoid": _AVOID_COMMON + ("young", "youthful", "girl", "bubbly", "high-pitched"),
+        "pitch": ("low", "medium"), "age": (40, 65),
+        "classics": ["Gacrux", "Vindemiatrix", "Kore", "Callirrhoe"],
+    },
+    "male-calm": {
+        "title": "Мужской спокойный, деловой, низкий — как concierge и storyteller", "gender": "m", "style": "calm",
+        "label": "спокойный, деловой",
+        "words": {"calm": 3, "deep": 3, "storyteller": 3, "concierge": 3, "low": 2, "warm": 2, "narrator": 2,
+                  "velvet": 2, "smooth": 2, "rich": 2, "resonant": 2, "baritone": 2, "polite": 2, "reassuring": 2,
+                  "composed": 1, "measured": 1, "confident": 1, "clear": 1, "professional": 1, "soothing": 1},
+        "avoid": _AVOID_COMMON + ("high-pitched", "teen", "boyish", "hyper", "excited", "squeaky"),
+        "pitch": ("low", "medium"), "age": (30, 65), "like": ("concierge", "storyteller"),
+        "reference": ["ru-ru-concierge-1", "tr-tr-storyteller-1"],   # владелец: понравились (раунд 3)
+        "classics": ["Schedar", "Umbriel", "Algenib", "Achird"],
+    },
+    "male-deep": {
+        "title": "Мужской низкий, бархатный — как storyteller", "gender": "m", "style": "calm", "label": "низкий, бархатный",
+        "words": {"deep": 3, "low": 3, "velvet": 3, "storyteller": 3, "rich": 2, "resonant": 2, "baritone": 2,
+                  "bass": 2, "husky": 2, "smooth": 2, "narrator": 2, "gravelly": 1, "warm": 1},
+        "avoid": _AVOID_COMMON + ("high-pitched", "teen", "boyish", "squeaky", "thin"),
+        "pitch": ("low",), "age": (30, 70), "like": ("storyteller",),
+        "reference": ["tr-tr-storyteller-1"], "classics": ["Algenib", "Charon", "Enceladus"],
+    },
+    "male-announcer": {
+        "title": "Мужской дикторский", "gender": "m", "style": "serious", "label": "дикторский",
+        "words": {"announcer": 3, "broadcast": 3, "radio": 2, "narrator": 2, "presenter": 2, "articulate": 2,
+                  "clear": 2, "authoritative": 2, "host": 1, "professional": 1, "informative": 1},
+        "avoid": _AVOID_COMMON + ("teen", "boyish", "whisper", "mumbling"),
+        "pitch": ("low", "medium"), "age": (28, 60), "classics": ["Charon", "Rasalgethi", "Iapetus"],
+    },
+    "male-young": {
+        "title": "Молодой парень, энергичный", "gender": "m", "style": "energetic", "label": "молодой, энергичный",
+        "words": {"young": 3, "youthful": 3, "energetic": 2, "upbeat": 2, "lively": 2, "cheerful": 2, "dynamic": 1,
+                  "enthusiastic": 1, "friendly": 1, "casual": 1},
+        "avoid": _AVOID_COMMON + ("elderly", "old", "older", "mature", "grandfather"),
+        "pitch": ("medium",), "age": (18, 30), "classics": ["Puck", "Fenrir", "Sadachbia", "Zubenelgenubi"],
+    },
+    "male-sales": {
+        "title": "Мужчина-продавец, уверенный", "gender": "m", "style": "energetic", "label": "уверенный продавец",
+        "words": {"confident": 3, "persuasive": 3, "energetic": 2, "friendly": 2, "sales": 2, "assertive": 2,
+                  "charismatic": 2, "firm": 1, "upbeat": 1, "warm": 1},
+        "avoid": _AVOID_COMMON + ("timid", "shy", "whisper", "elderly"),
+        "pitch": ("low", "medium"), "age": (26, 45), "classics": ["Alnilam", "Orus", "Sadaltager"],
+    },
+    "male-senior": {
+        "title": "Пожилой мужчина, солидный", "gender": "m", "style": "calm", "label": "солидный, в возрасте",
+        "words": {"elderly": 3, "senior": 3, "mature": 2, "older": 2, "wise": 2, "authoritative": 2, "seasoned": 2,
+                  "distinguished": 2, "grandfather": 2, "deep": 1, "gravelly": 1, "old": 1},
+        "avoid": _AVOID_COMMON + ("young", "youthful", "teen", "boyish"),
+        "pitch": ("low", "medium"), "age": (55, 85), "classics": ["Algenib", "Schedar", "Rasalgethi"],
+    },
+}
+
+_AGE_WORDS = {"teens": 16, "twenties": 25, "thirties": 35, "forties": 45, "fifties": 55, "sixties": 65,
+              "seventies": 75}
+
+
+def voice_lang(v: dict) -> str:
+    """Язык диктора: из language_code, иначе из имени голоса (ru-ru-concierge-1 → ru)."""
+    code = (v.get("language_code") or "").lower()
+    if code:
+        return code.split("-")[0].split("_")[0]
+    head = (v.get("name") or "").lower().split("-")[0]
+    return head if len(head) == 2 and head.isalpha() else ""
+
+
+def voice_persona(v: dict) -> str:
+    """Персона из имени голоса библиотеки (ru-ru-concierge-1 → concierge) или поля persona."""
+    if v.get("persona"):
+        return str(v["persona"]).lower()
+    parts = (v.get("name") or "").lower().split("-")
+    if len(parts) >= 4 and parts[-1].isdigit():
+        return "-".join(parts[2:-1])
+    return ""
+
+
+def voice_age(text: str):
+    """Возраст диктора из описания Google («around 32 years old», «in her 30s», «thirties», «около 45 лет»)."""
+    import re
+    t = (text or "").lower()
+    m = re.search(r"\b(\d{2})\s*(?:-\s*|\s)?(?:years?|yrs?|year-old|y/o|лет|года|год)\b", t)
+    if m and 12 <= int(m.group(1)) <= 95:
+        return int(m.group(1))
+    m = re.search(r"\b([1-8])0s\b", t)
+    if m:
+        return int(m.group(1)) * 10 + 5
+    for w, age in _AGE_WORDS.items():
+        if w in t:
+            return age
+    return None
+
+
+def _has_word(text: str, word: str) -> bool:
+    import re
+    return re.search(r"(?<![a-z])" + re.escape(word), text) is not None
+
+
+def score_voice(v: dict, role: dict, style: str = "") -> tuple:
+    """(очки, почему) — насколько голос подходит роли: слова описания, нежелательные слова, высота, возраст,
+    персона как у эталона, слова характера."""
+    persona = voice_persona(v)
+    text = " ".join(str(v.get(k) or "") for k in ("description", "title", "accent", "pitch")).lower() + " " + persona
+    score, why = 0, []
+    for w, weight in role.get("words", {}).items():
+        if _has_word(text, w):
+            score += weight
+            why.append(w)
+    st = voice_styles.get(style)
+    for w in (st or {}).get("words", ()):
+        if w not in role.get("words", {}) and _has_word(text, w):
+            score += 1
+            why.append(w)
+    for w in role.get("avoid", ()):
+        if _has_word(text, w):
+            score -= 3
+            why.append("−" + w)
+    pitch = (v.get("pitch") or "").lower()
+    if pitch and role.get("pitch"):
+        if any(p in pitch for p in role["pitch"]):
+            score += 1
+            why.append(f"высота {pitch}")
+        elif "high" in pitch and "high" not in role["pitch"]:
+            score -= 2
+            why.append(f"−высота {pitch}")
+    age = voice_age(text)
+    lo, hi = role.get("age") or (0, 200)
+    if age is not None:
+        if lo <= age <= hi:
+            score += 1
+            why.append(f"{age} лет")
+        elif age < lo - 6 or age > hi + 6:
+            score -= 2
+            why.append(f"−{age} лет")
+    if persona and persona in role.get("like", ()):
+        score += 3
+        why.append(f"как {persona}")
+    return score, why
+
+
+def pick_candidates(voices: list, role: dict, style: str, langs: list, regions: list, max_n: int,
+                    skip: set = frozenset()) -> list:
+    """Кандидаты роли из библиотеки: пол роли, язык диктора из langs (или регион из regions), очки > 0; лучшие из
+    каждого языка по очереди (чтобы не было 12 русских), не больше max_n. Классические и skip — мимо."""
+    langs = [l.lower().split("-")[0] for l in (langs or [])]
+    regions = [r.upper() for r in (regions or [])]
+    groups: dict = {}
+    seen = set()
+    for v in voices:
+        name = (v.get("name") or "").lower()
+        if not name or name in seen or gv.is_classic(name) or name in skip:
+            continue
+        seen.add(name)
+        if role.get("gender") and v.get("gender") and v["gender"] != role["gender"]:
+            continue
+        lang, region = voice_lang(v), (v.get("region_code") or "").upper()
+        if langs or regions:
+            if lang in langs:
+                group = lang
+            elif region and region in regions:
+                group = region
+            else:
+                continue
+        else:
+            group = lang or "—"
+        score, why = score_voice(v, role, style)
+        if not v.get("gender"):
+            score -= 1   # пол неизвестен — ниже тех, у кого он указан
+        if score <= 0:
+            continue
+        groups.setdefault(group, []).append({**v, "score": score, "why": why, "group": group})
+    order = [g for g in langs + regions if g in groups] + [g for g in groups if g not in langs + regions]
+    for g in order:
+        groups[g].sort(key=lambda x: -x["score"])
+    out, i = [], 0
+    while len(out) < max_n and any(i < len(groups[g]) for g in order):
+        for g in order:
+            if i < len(groups[g]) and len(out) < max_n:
+                out.append(groups[g][i])
+        i += 1
+    return out
+
+
+def _casting_system(lang: str, style: str) -> tuple:
+    """Подсказка диктору кастинга: (system instruction, приставка к фразе). Кыргызская фраза — с правилом
+    произношения по-кыргызски (раунд 3: так кыргызский чище), манера — описание характера."""
+    base_sys, prefix = SAMPLE_PROMPTS["accent" if lang == "ky" else "ru"]
+    hint = voice_styles.dictor_hint(style)
+    if hint:
+        base_sys += "\nМанера (характер голоса), передай её интонацией, не меняя слов: " + hint
+    return base_sys, prefix
+
+
+async def _open_quiet(ws, setup: dict) -> str:
+    """setup → «» если открылось, иначе текст ошибки (без печати: кастинг идёт параллельно)."""
+    import websockets
+    await ws.send(json.dumps({"setup": setup}))
+    try:
+        first = json.loads(await asyncio.wait_for(ws.recv(), timeout=15))
+    except websockets.exceptions.ConnectionClosed as exc:
+        return f"Google закрыл сессию: код {exc.code}, «{exc.reason}»"
+    except asyncio.TimeoutError:
+        return "Google не ответил на setup за 15 с"
+    return "" if "setupComplete" in first else json.dumps(first, ensure_ascii=False)[:300]
+
+
+async def _cast_take(key: str, model: str, voice: str, lang: str, style: str, text: str, rounds: int) -> dict:
+    """Одна сессия: голос с языком голоса `lang` говорит фразу продавца в характере `style`, затем `rounds`
+    коротких реплик (как ответы на звонке) — секунды до первого звука. Одна повторная попытка при сбое."""
+    import websockets
+    system, prefix = _casting_system(lang, style)
+    phrases = LATENCY_TEXT.get(lang, LATENCY_TEXT["ru"])
+    res = {"pcm": b"", "said": "", "first_at": None, "lat": [], "error": ""}
+    for attempt in range(2):
+        res.update(pcm=b"", said="", first_at=None, lat=[], error="")
+        try:
+            async with websockets.connect(f"{WS_URL}?key={key}", max_size=15 * 1024 * 1024, open_timeout=20) as ws:
+                err = await _open_quiet(ws, _setup(model, voice, lang, system=system))
+                if err:
+                    res["error"] = err
+                else:
+                    res["pcm"], res["said"], res["first_at"] = await _say(ws, text, prefix)
+                    for i in range(max(0, rounds)):
+                        _pcm, _said, first = await _say(ws, phrases[i % len(phrases)], prefix)
+                        if first is not None:
+                            res["lat"].append(first)
+        except Exception as exc:
+            res["error"] = f"{type(exc).__name__}: {exc}"
+        if res["pcm"]:
+            res["error"] = ""
+            break
+        if not res["error"]:
+            res["error"] = "звука нет"
+        if attempt == 0:
+            await asyncio.sleep(2)
+    return res
+
+
+def _median(xs):
+    import statistics
+    return statistics.median(xs) if xs else None
+
+
+async def _upload(R2, name: str, data: bytes, ctype: str):
+    try:
+        key = f"bench/gemini-voices/{name}"
+        if await R2.put_object(key, data, ctype):
+            return R2.presigned_url(key, 7 * 24 * 3600, filename=None if ctype.startswith("text/") else name)
+    except Exception as exc:
+        print(f"  (не загружено {name}: {exc})")
+    return None
+
+
+def _casting_page(role_key: str, role: dict, style: str, model: str, rows: list, stamp: int) -> str:
+    """Одна страница раунда: номер, имя, пол, язык диктора, описание Google, почему выбран, две записи
+    (кыргызская и русская фраза продавца в характере), пауза перед ответом, команда «открыть в кабинете»."""
+    import html as h
+    st = voice_styles.get(style) or {}
+    gtitle = {"f": "жен.", "m": "муж."}
+    sections = [("reference", "Эталон — уже понравились"), ("classic", "Классические голоса"),
+                ("library", "Голоса библиотеки — лучшие по описанию первыми")]
+    out = []
+    for kind, head in sections:
+        part = [r for r in rows if r["kind"] == kind]
+        if not part:
+            continue
+        out.append(f"<h2>{h.escape(head)}</h2>")
+        for r in part:
+            meta = [gtitle.get(r.get("gender"), "")]
+            if r.get("lang_title"):
+                meta.append(f"диктор: {r['lang_title']}")
+            if r.get("age"):
+                meta.append(f"{r['age']} лет")
+            if r.get("in_cabinet"):
+                meta.append("уже в кабинете")
+            lat = r.get("lat_med")
+            lat_txt = "—" if lat is None else f"{lat:.2f} с"
+            if lat is not None and r.get("lat_delta") is not None:
+                lat_txt += f" ({'+' if r['lat_delta'] >= 0 else '−'}{abs(r['lat_delta']):.2f} к классическим)"
+            players = []
+            for lang, cap in (("ky", "Кыргызча"), ("ru", "Русский")):
+                t = r["takes"].get(lang) or {}
+                if t.get("src"):
+                    players.append(f'<div class="take"><div class="cap">{cap}</div>'
+                                   f'<audio controls preload="none" src="{h.escape(t["src"])}"></audio>'
+                                   f'<div class="said">«{h.escape((t.get("said") or "").strip())}»</div></div>')
+                else:
+                    players.append(f'<div class="take"><div class="cap">{cap}</div>'
+                                   f'<div class="err">не записалось: {h.escape(t.get("error") or "")}</div></div>')
+            title = f'--title "{role.get("label", "")}" ' if role.get("label") else ""
+            cmd = f'python scripts/gemini_voices.py --add {r["name"]} {title}--style {style}'
+            out.append(
+                f'<div class="row"><div class="head"><span class="num">{r["num"]}</span> <b>{h.escape(r["name"])}</b>'
+                f' <span class="meta">{h.escape(" · ".join(x for x in meta if x))}</span></div>'
+                f'<div class="desc">{h.escape(r.get("desc") or "")}</div>'
+                + (f'<div class="why">почему: {h.escape(", ".join(r.get("why") or []))}</div>' if r.get("why") else "")
+                + f'<div class="lat">Пауза перед ответом: {h.escape(lat_txt)}</div>{"".join(players)}'
+                f'<code>{h.escape(cmd)}</code></div>')
+    when = time.strftime("%d.%m.%Y %H:%M", time.gmtime(stamp + 6 * 3600))
+    return (
+        '<!DOCTYPE html><html lang="ru"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex">'
+        f'<title>Кастинг голосов — {h.escape(role["title"])}</title><style>'
+        'body{font:16px/1.45 -apple-system,Segoe UI,Roboto,sans-serif;margin:0;padding:16px;background:#f5f7fb;color:#111;'
+        'max-width:860px;margin:auto}h1{font-size:21px;margin:0 0 6px}h2{font-size:17px;margin:22px 0 8px;color:#2a5ce8}'
+        '.intro{color:#444;font-size:14px;margin:0 0 6px}.row{background:#fff;border-radius:12px;padding:12px 14px;'
+        'margin:0 0 12px;box-shadow:0 1px 3px #0001}.num{display:inline-block;min-width:28px;padding:1px 7px;'
+        'border-radius:8px;background:#2a5ce8;color:#fff;font-weight:700;text-align:center}.head b{font-size:17px}'
+        '.meta{color:#666;font-size:13px}.desc{color:#333;font-size:14px;margin:4px 0}.why{color:#777;font-size:12px}'
+        '.lat{font-size:14px;margin:4px 0 6px}.take{margin:6px 0}.cap{font-size:13px;color:#2a5ce8;font-weight:600}'
+        'audio{width:100%}.said{color:#666;font-size:12px}.err{color:#b00020;font-size:13px}'
+        'code{display:block;font-size:12px;color:#555;background:#f1f3f8;padding:6px 8px;border-radius:6px;margin-top:6px;'
+        'overflow-x:auto;white-space:nowrap}</style></head><body>'
+        f'<h1>Кастинг голосов: {h.escape(role["title"])}</h1>'
+        f'<p class="intro">Характер: <b>{h.escape(st.get("title", "—"))}</b> — {h.escape(st.get("hint", ""))}</p>'
+        f'<p class="intro">Кыргызча: «{h.escape(voice_styles.sample(style, "ky") or "")}»<br>'
+        f'Русский: «{h.escape(voice_styles.sample(style, "ru") or "")}»</p>'
+        f'<p class="intro">Модель {h.escape(model)} · {h.escape(when)} (Бишкек) · пауза — медиана секунд от реплики до '
+        'первого звука, на звонке она прибавляется к каждому ответу. Напишите номера голосов, которые оставить.</p>'
+        f'{"".join(out)}</body></html>')
+
+
+async def casting(args) -> None:
+    """Раунд кастинга одной командой: кандидаты роли (пол, слова описания, языки диктора) + классические + эталоны →
+    каждый говорит фразу продавца по-кыргызски и по-русски в характере роли (или --style) и отвечает несколько
+    коротких реплик (пауза перед ответом) → одна страница со всеми записями (R2, 7 дней)."""
+    role_key = args.casting
+    role = ROLES[role_key]
+    style = args.style if args.style and args.style != "none" else role["style"]
+    key = _key(args)
+    rounds = 3 if args.rounds is None else max(0, args.rounds)
+    try:
+        open_names = {v["name"].lower() for v in gv.library_voices(force=True)}
+    except Exception:
+        open_names = set()
+    skip = {n.lower() for n in role.get("exclude", ())} | {n.lower() for n in role.get("reference", ())}
+    gender = {"f": "female", "m": "male"}.get(role["gender"])
+    print(f"Роль: {role['title']} · характер: {voice_styles.title(style)} · языки диктора: "
+          f"{', '.join(args.lang or ['любые'])}{' · регионы: ' + ', '.join(args.region) if args.region else ''}")
+    library = []
+    try:
+        library = gv.list_library(key, gender=gender, voice_type=args.type, page_size=1000, max_pages=10)
+    except Exception as exc:
+        print(f"  (фильтр по полу не принят: {exc}; беру всю библиотеку)")
+        try:
+            library = gv.list_library(key, voice_type=args.type, page_size=1000, max_pages=10)
+        except Exception as exc2:
+            print(f"ПРОВАЛ: библиотека голосов не получена: {exc2}")
+            return
+    print(f"В библиотеке голосов этого пола: {len(library)}")
+    picked = pick_candidates(library, role, style, args.lang or [], args.region or [], args.max, skip)
+    by_name = {v["name"].lower(): v for v in library}
+    rows = []
+    if not args.no_reference:
+        for n in role.get("reference", ()):
+            v = by_name.get(n.lower()) or _lookup(key, n)
+            rows.append({**v, "kind": "reference", "why": ["понравился владельцу"]})
+    if not args.no_classics:
+        for n in role.get("classics", ()):
+            rows.append({"name": n, "gender": role["gender"], "kind": "classic",
+                         "description": gv.GEMINI_LIVE_VOICE_LABELS.get(n, "")})
+    for n in args.also or []:
+        v = by_name.get(n.lower()) or ({"name": gv.resolve(n) or n} if gv.is_classic(n) else _lookup(key, n))
+        rows.append({**v, "kind": "classic" if gv.is_classic(n) else "library", "why": ["добавлен вручную"]})
+    rows += [{**v, "kind": "library"} for v in picked]
+    for i, r in enumerate(rows, 1):
+        r["num"] = i
+        r["desc"] = (r.get("description") or "").replace("\n", " ")
+        r["lang_title"] = gv.LANGUAGE_TITLES.get(voice_lang(r), voice_lang(r)) if r["kind"] != "classic" else ""
+        r["age"] = voice_age(r["desc"])
+        r["in_cabinet"] = r["name"].lower() in open_names or r["kind"] == "classic"
+    print(f"\nКандидатов: {len(rows)} (эталон {sum(r['kind'] == 'reference' for r in rows)}, классических "
+          f"{sum(r['kind'] == 'classic' for r in rows)}, из библиотеки {len(picked)})")
+    for r in rows:
+        print(f"  {r['num']:>2}. {r['name']:<26} {r['kind']:<9} {r.get('lang_title') or '':<11} "
+              f"{('очки ' + str(r['score'])) if 'score' in r else '':<8} {', '.join(r.get('why') or [])[:70]}")
+    if args.dry:
+        print("\n--dry: без записей. Уберите --dry, чтобы голоса сказали фразы.")
+        return
+
+    try:
+        from backend.services.r2_storage import R2StorageService as R2
+        r2_ok = R2.objects_available()
+    except Exception:
+        R2, r2_ok = None, False
+    stamp = int(time.time())
+    folder = os.path.join(args.out, f"casting-{role_key}-{stamp}")
+    os.makedirs(folder, exist_ok=True)
+    texts = {lang: voice_styles.sample(style, lang) for lang in ("ky", "ru")}
+    sem = asyncio.Semaphore(max(1, args.parallel))
+    done = [0]
+
+    async def one(r):
+        async with sem:
+            r["takes"] = {}
+            for lang in ("ky", "ru"):
+                t = await _cast_take(key, args.model, r["name"], lang, style, texts[lang], rounds if lang == "ky" else 0)
+                if t["pcm"]:
+                    name = f"{r['num']:02d}-{r['name']}-{lang}.wav"
+                    data = _wav(t["pcm"])
+                    with open(os.path.join(folder, name), "wb") as f:
+                        f.write(data)
+                    t["src"] = (await _upload(R2, f"casting-{role_key}-{stamp}/{name}", data, "audio/wav")
+                                if r2_ok else None) or name
+                r["takes"][lang] = {k: v for k, v in t.items() if k != "pcm"}
+            # пауза — по коротким репликам (как ответы на звонке); без них — по первым звукам двух фраз
+            lats = r["takes"]["ky"].get("lat") or [t.get("first_at") for t in r["takes"].values()
+                                                     if t.get("first_at") is not None]
+            r["lat_med"] = _median(lats)
+            done[0] += 1
+            ok = [l for l in ("ky", "ru") if r["takes"][l].get("src")]
+            print(f"  [{done[0]}/{len(rows)}] {r['num']:>2}. {r['name']:<26} записи: {', '.join(ok) or 'нет'}"
+                  + (f", пауза {r['lat_med']:.2f} с" if r["lat_med"] is not None else "")
+                  + "".join(f"  ({l}: {r['takes'][l]['error']})" for l in ("ky", "ru") if r["takes"][l].get("error")))
+
+    print(f"\nЗаписываю: по {1 + rounds} реплики по-кыргызски и 1 по-русски на голос, параллельно {args.parallel} …")
+    await asyncio.gather(*(one(r) for r in rows))
+    base = _median([r["lat_med"] for r in rows if r["kind"] == "classic" and r.get("lat_med") is not None])
+    for r in rows:
+        r["lat_delta"] = (r["lat_med"] - base) if (base is not None and r.get("lat_med") is not None) else None
+    page = _casting_page(role_key, role, style, args.model, rows, stamp)
+    page_name = f"casting-{role_key}-{stamp}.html"
+    with open(os.path.join(folder, page_name), "w", encoding="utf-8") as f:
+        f.write(page)
+    summary = [{k: r.get(k) for k in ("num", "name", "kind", "gender", "lang_title", "age", "score", "why",
+                                       "lat_med", "lat_delta", "desc")} for r in rows]
+    with open(os.path.join(folder, "summary.json"), "w", encoding="utf-8") as f:
+        json.dump({"role": role_key, "style": style, "model": args.model, "voices": summary}, f,
+                  ensure_ascii=False, indent=1)
+    url = await _upload(R2, f"casting-{role_key}-{stamp}/{page_name}", page.encode("utf-8"),
+                        "text/html; charset=utf-8") if r2_ok else None
+    print("\nПауза перед ответом (медиана, с):")
+    for r in sorted(rows, key=lambda x: (x.get("lat_med") is None, x.get("lat_med") or 0)):
+        d = r.get("lat_delta")
+        print(f"  {r['num']:>2}. {r['name']:<26} "
+              + ("—" if r.get("lat_med") is None else f"{r['lat_med']:.2f}")
+              + (f"  ({'+' if d >= 0 else '−'}{abs(d):.2f} к классическим)" if d is not None else ""))
+    ok = sum(1 for r in rows if any((r["takes"].get(l) or {}).get("src") for l in ("ky", "ru")))
+    print(f"\nГолосов с записями: {ok} из {len(rows)}.")
+    print(f"Страница кастинга (7 дней): {url}" if url else f"Страница: {os.path.join(folder, page_name)} "
+          "(R2 недоступен — скачайте папку целиком)")
+
+
+def print_roles() -> None:
+    print("Роли (--casting РОЛЬ):")
+    for k, r in ROLES.items():
+        print(f"  {k:<15} {r['title']}  · характер по умолчанию: {voice_styles.title(r['style'])}")
+    print("\nХарактеры (--style КЛЮЧ, и при --add):")
+    for k, st in voice_styles.STYLES.items():
+        print(f"  {k:<10} {st['title']:<22} {st['hint'][:90]}…")
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--key", default="")
@@ -466,7 +979,7 @@ def main() -> None:
     ap.add_argument("--gender", choices=["female", "male", "neutral", "f", "m"])
     ap.add_argument("--search", help="подстрока в имени или описании голоса")
     ap.add_argument("--accent")
-    ap.add_argument("--region", help="регион ISO 3166-1 (KG, KZ, UZ, RU, TR …)")
+    ap.add_argument("--region", action="append", help="регион ISO 3166-1 (KG, KZ, UZ, RU, TR …); можно несколько раз")
     ap.add_argument("--stats", action="store_true", help="сводка библиотеки: языки, регионы, близкие к нам голоса")
     ap.add_argument("--type", default="prebuilt", help="prebuilt (по умолчанию) | replicated | prompted")
     ap.add_argument("--limit", type=int, default=60)
@@ -476,7 +989,19 @@ def main() -> None:
     ap.add_argument("--codes", help="языки голоса через запятую для сравнения, напр. ky,ky-KG,kk,none (по умолчанию --lang)")
     ap.add_argument("--text")
     ap.add_argument("--latency", nargs="+", metavar="NAME", help="замерить задержку ответа этих голосов")
-    ap.add_argument("--rounds", type=int, default=6, help="реплик на голос для --latency")
+    ap.add_argument("--rounds", type=int, default=None,
+                    help="коротких реплик на голос: --latency (по умолчанию 6), --casting (по умолчанию 3)")
+    ap.add_argument("--casting", choices=sorted(ROLES), metavar="РОЛЬ",
+                    help="раунд кастинга: кандидаты роли говорят фразу продавца ky + ru, пауза, одна страница "
+                         "(роли и характеры: --roles)")
+    ap.add_argument("--style", choices=voice_styles.keys() + ["none"], metavar="ХАРАКТЕР",
+                    help="характер голоса (стиль общения): в кастинге — манера фразы, в --add — характер на звонке")
+    ap.add_argument("--roles", action="store_true", help="роли кастинга и характеры голосов")
+    ap.add_argument("--also", nargs="+", metavar="NAME", help="кастинг: добавить эти голоса к кандидатам")
+    ap.add_argument("--no-classics", action="store_true", help="кастинг: без классических голосов")
+    ap.add_argument("--no-reference", action="store_true", help="кастинг: без эталонов (уже одобренных голосов)")
+    ap.add_argument("--dry", action="store_true", help="кастинг: только список кандидатов, без записей")
+    ap.add_argument("--parallel", type=int, default=3, help="кастинг: сколько голосов записывать одновременно")
     ap.add_argument("--model", default=os.getenv("GEMINI_LIVE_MODEL", "gemini-4-live"))
     ap.add_argument("--out", default="/tmp/gemini-voices")
     ap.add_argument("--add", nargs="+", metavar="NAME")
@@ -489,13 +1014,19 @@ def main() -> None:
     if args.gender in ("f", "m"):
         args.gender = {"f": "female", "m": "male"}[args.gender]
 
-    if args.stats:
+    if args.roles:
+        print_roles()
+    elif args.casting:
+        asyncio.run(casting(args))
+    elif args.stats:
         stats(args)
     elif args.find:
         find(args)
     elif args.sample:
         asyncio.run(sample(args))
     elif args.latency:
+        if args.rounds is None:
+            args.rounds = 6
         asyncio.run(latency(args))
     elif args.add:
         add(args, args.add)

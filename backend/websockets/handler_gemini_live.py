@@ -765,6 +765,13 @@ async def run_gemini_live_session(websocket: WebSocket, assistant, db: Session, 
             thinking_note += f"; звук линии в модель {client.audio_in_rate // 1000} кГц"
         if getattr(client, "ky_speech_rule", False):
             thinking_note += "; правило кыргызской речи — по-кыргызски"
+        try:
+            from backend.services import gemini_voices as _gv, voice_styles as _vs
+            _style = _vs.title(_gv.style_of(voice))
+            if _style:
+                thinking_note += f"; характер голоса: {_style.lower()}"
+        except Exception:
+            pass
         call_log.add("session", f"Сессия начата: Google {client.model}{thinking_note} (речь в речь), голос {voice}; "
                                 f"подключение {connect_ms} мс; промпт {client.system_prompt_chars} симв. "
                                 f"(карточка + знания агента + правила манеры)",

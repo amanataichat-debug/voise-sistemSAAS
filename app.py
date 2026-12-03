@@ -2325,6 +2325,19 @@ def ensure_gemini_voice_table():
         if "gemini_library_voices" not in existing:
             ModelsBase.metadata.create_all(bind=engine, tables=[GeminiLibraryVoice.__table__], checkfirst=True)
             logger.info("✅ Created gemini_library_voices")
+        else:
+            # характер голоса (стиль общения, 03.12.2026). ADD COLUMN — только если колонки нет: даже с IF NOT EXISTS
+            # он берёт исключительную блокировку и за чужой открытой транзакцией вешает старт воркера
+            cols = {c["name"] for c in inspect(engine).get_columns("gemini_library_voices")}
+            if "style" not in cols:
+                from sqlalchemy import text as _text
+                with engine.begin() as conn:
+                    if engine.dialect.name == "postgresql":
+                        conn.execute(_text("SET LOCAL lock_timeout = '5s'"))
+                    conn.execute(_text("ALTER TABLE gemini_library_voices ADD COLUMN IF NOT EXISTS style VARCHAR(20)"
+                                       if engine.dialect.name == "postgresql"
+                                       else "ALTER TABLE gemini_library_voices ADD COLUMN style VARCHAR(20)"))
+                logger.info("✅ gemini_library_voices.style added")
     except Exception as e:
         logger.error(f"❌ ensure_gemini_voice_table: {e}")
         return
