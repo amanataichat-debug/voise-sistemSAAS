@@ -31,7 +31,25 @@ DB_POOL_SIZE = int(os.getenv("DB_POOL_SIZE", "3") or 3)          # держим 
 # не держится на весь звонок/поток (release_connection ниже), поэтому 10 на воркер хватает с запасом.
 DB_MAX_OVERFLOW = int(os.getenv("DB_MAX_OVERFLOW", "7") or 7)
 
+# Предохранители на стороне базы (03.12.2026). Без них зависший запрос или забытая транзакция держали
+# соединение бесконечно. Пороги щедрые — бьют только по настоящим зависаниям, а не по долгим, но живым
+# операциям (миграции при старте, годовой отчёт ≈1 с). 0 — выключить.
+#  statement_timeout — один запрос дольше 2 минут обрывается;
+#  idle_in_transaction_session_timeout — транзакция, открытая и брошенная дольше 30 минут (дольше самого
+#  длинного звонка, SIP_MAX_CALL_SECONDS=1500), закрывается базой вместе с соединением.
+DB_STATEMENT_TIMEOUT_MS = int(os.getenv("DB_STATEMENT_TIMEOUT_MS", "120000") or 0)
+DB_IDLE_TX_TIMEOUT_MS = int(os.getenv("DB_IDLE_TX_TIMEOUT_MS", "1800000") or 0)
+
 try:
+    _connect_args = {"sslmode": "require"}       # Adjust sslmode as needed (e.g. 'disable' in dev)
+    _pg_options = " ".join(
+        f"-c {name}={value}" for name, value in (
+            ("statement_timeout", DB_STATEMENT_TIMEOUT_MS),
+            ("idle_in_transaction_session_timeout", DB_IDLE_TX_TIMEOUT_MS),
+        ) if value > 0
+    )
+    if _pg_options and DATABASE_URL.startswith(("postgres", "postgresql")):
+        _connect_args["options"] = _pg_options
     pool_kwargs = (
         dict(pool_size=DB_POOL_SIZE, max_overflow=DB_MAX_OVERFLOW, pool_recycle=300, pool_timeout=30)
         if DB_POOL else dict(poolclass=NullPool)
@@ -40,7 +58,7 @@ try:
         DATABASE_URL,
         echo=settings.DEBUG,
         pool_pre_ping=True,                          # Detect and refresh stale DB connections
-        connect_args={"sslmode": "require"},         # Adjust sslmode as needed (e.g. 'disable' in dev)
+        connect_args=_connect_args,
         **pool_kwargs,
     )
     # Воркер gunicorn после fork не должен делить соединения родителя (preload_app): дочерний процесс
@@ -56,6 +74,41 @@ try:
 except Exception as e:
     logger.error(f"Failed to create database engine: {e}")
     raise
+
+# ── Занятость пула (для /health и журнала) ──────────────────────────────────────────────────────────────
+# Пул воркера выбран целиком → следующие запросы ждут pool_timeout (30 с) и падают 500. Отмечаем, с какого
+# момента пул полон, и раз в минуту пишем предупреждение, пока занято ≥ 80 %.
+import time as _time
+from sqlalchemy import event as _pool_event
+
+POOL_LIMIT = DB_POOL_SIZE + DB_MAX_OVERFLOW if DB_POOL else 0
+_POOL_STATE = {"full_since": None, "peak": 0, "warned_at": 0.0}
+
+
+def _pool_checked_out() -> int:
+    try:
+        return int(engine.pool.checkedout())
+    except Exception:
+        return 0
+
+
+if DB_POOL:
+    @_pool_event.listens_for(engine, "checkout")
+    def _on_checkout(dbapi_conn, record, proxy):
+        used = _pool_checked_out()
+        _POOL_STATE["peak"] = max(_POOL_STATE["peak"], used)
+        if used >= POOL_LIMIT and _POOL_STATE["full_since"] is None:
+            _POOL_STATE["full_since"] = _time.monotonic()
+        if used * 5 >= POOL_LIMIT * 4:
+            now = _time.monotonic()
+            if now - _POOL_STATE["warned_at"] >= 60:
+                _POOL_STATE["warned_at"] = now
+                logger.warning(f"[DB-POOL] занято {used} из {POOL_LIMIT} соединений воркера (pid {os.getpid()})")
+
+    @_pool_event.listens_for(engine, "checkin")
+    def _on_checkin(dbapi_conn, record):
+        _POOL_STATE["full_since"] = None   # соединение вернулось — пул уже не полон
+
 
 # Configure a session factory
 SessionLocal = sessionmaker(
@@ -132,10 +185,14 @@ def release_connection(db: Optional[Session], where: str = "") -> bool:
 
 
 def pool_status() -> dict:
-    """Занятость пула этого воркера (для /health и журнала)."""
-    pool = engine.pool
-    try:
-        return {"size": pool.size(), "checked_out": pool.checkedout(), "overflow": pool.overflow(),
-                "limit": DB_POOL_SIZE + DB_MAX_OVERFLOW}
-    except Exception:
+    """Занятость пула этого воркера (для /health): сколько занято, предел, пик, сколько секунд пул полон."""
+    if not DB_POOL:
         return {"pooled": False}
+    full_since = _POOL_STATE["full_since"]
+    return {
+        "pid": os.getpid(),
+        "checked_out": _pool_checked_out(),
+        "limit": POOL_LIMIT,
+        "peak": _POOL_STATE["peak"],
+        "full_for_s": round(_time.monotonic() - full_since, 1) if full_since is not None else 0,
+    }

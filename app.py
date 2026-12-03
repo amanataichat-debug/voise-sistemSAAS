@@ -4274,9 +4274,23 @@ async def indexnow_key(key: str):
 
 @app.get("/health")
 async def health_check():
-    """Health check for deployment platforms"""
+    """
+    Health check for deployment platforms.
+
+    db_pool — занятость пула соединений ЭТОГО воркера (запрос попадает в один из воркеров gunicorn).
+    Пул полон дольше DB_HEALTH_FULL_SEC (90 с) — воркер «живой, но мёртвый»: его запросы ждут соединение
+    и падают 500. Тогда ответ 503, чтобы проверка Render (если путь /health задан в настройках сервиса)
+    увидела проблему. В базу не ходит.
+    """
+    from backend.db.session import pool_status
+    pool = pool_status()
+    limit_s = float(os.getenv("DB_HEALTH_FULL_SEC", "90") or 90)
+    if pool.get("full_for_s", 0) >= limit_s > 0:
+        logger.error(f"[HEALTH] пул БД воркера полон {pool.get('full_for_s')} с: {pool}")
+        return JSONResponse(status_code=503, content={"status": "db_pool_exhausted", "db_pool": pool})
     return {
         "status": "healthy",
+        "db_pool": pool,
         "service": "wellcome-ai",
         "version": "3.0.0",  # 🆕 Обновлена версия
         "features": {
