@@ -1,7 +1,7 @@
 # backend/db/session.py
 
 import os
-from typing import Generator
+from typing import Generator, Optional
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, Session
@@ -25,7 +25,11 @@ if not DATABASE_URL:
 DB_POOL = (os.getenv("DB_POOL", "1").strip().lower() not in ("0", "false", "no", "off")
            and DATABASE_URL.startswith(("postgres", "postgresql")))
 DB_POOL_SIZE = int(os.getenv("DB_POOL_SIZE", "3") or 3)          # держим открытыми на воркер
-DB_MAX_OVERFLOW = int(os.getenv("DB_MAX_OVERFLOW", "17") or 17)  # сверх пула под пик (итого ≤ 20 на воркер)
+# Сверх пула под пик (03.12.2026: 17 → 7, итого ≤ 10 на воркер). У базы max_connections 103; 4 воркера, а во
+# время деплоя Render старый и новый экземпляры работают вместе — 2 × 4 × 10 = 80 + LISTEN журнала записи.
+# С 20 на воркер пик деплоя упирался в лимит базы («too many connections» у всех сразу). Соединение больше
+# не держится на весь звонок/поток (release_connection ниже), поэтому 10 на воркер хватает с запасом.
+DB_MAX_OVERFLOW = int(os.getenv("DB_MAX_OVERFLOW", "7") or 7)
 
 try:
     pool_kwargs = (
@@ -60,6 +64,22 @@ SessionLocal = sessionmaker(
     bind=engine
 )
 
+# Записи, отправленные в базу (flush), но ещё не закоммиченные: release_connection их не коммитит — иначе
+# изменилось бы поведение кода (раньше откат в конце отменял бы их). Отслеживаем событиями сессии.
+from sqlalchemy import event as _sa_event
+
+
+@_sa_event.listens_for(SessionLocal, "after_flush")
+def _mark_flushed(session, flush_context):
+    session.info["_voksy_unflushed_commit"] = True
+
+
+@_sa_event.listens_for(SessionLocal, "after_commit")
+@_sa_event.listens_for(SessionLocal, "after_rollback")
+def _clear_flushed(session):
+    session.info.pop("_voksy_unflushed_commit", None)
+
+
 def get_db() -> Generator[Session, None, None]:
     """
     FastAPI dependency that yields a database session and ensures it's closed.
@@ -69,3 +89,53 @@ def get_db() -> Generator[Session, None, None]:
         yield db
     finally:
         db.close()
+
+
+def release_connection(db: Optional[Session], where: str = "") -> bool:
+    """
+    Вернуть соединение сессии в пул, не трогая загруженные объекты (03.12.2026).
+
+    Сессия занимает соединение пула с первого запроса до commit/rollback/close. Голосовые сокеты получают
+    сессию на старте звонка, читают ассистента, агента, знания — и дальше 5–25 минут не коммитят: соединение
+    висело «idle in transaction» весь звонок, и десяток звонков + открытые журналы записи выбирали весь пул
+    воркера (остальные запросы ждали 30 с и падали 500). Вызывается перед долгой фазой (разговор, поток):
+    завершает читающую транзакцию; объекты остаются загруженными (на этот commit expire_on_commit=False), подмены
+    в памяти (set_committed_value) не теряются, а прежняя настройка сессии восстанавливается. Следующий запрос через эту же сессию возьмёт соединение заново.
+
+    Чужие изменения не коммитим: если в сессии есть new/dirty/deleted или записи, уже отправленные flush'ем,
+    но не закоммиченные, — ничего не делаем (соединение остаётся занятым, как раньше). Так завершается только
+    ЧИТАЮЩАЯ транзакция и логика кода не меняется: что откатилось бы раньше — откатится и теперь.
+    """
+    if db is None:
+        return False
+    try:
+        if not db.in_transaction():
+            return True
+        if db.new or db.dirty or db.deleted or db.info.get("_voksy_unflushed_commit"):
+            logger.warning(f"[DB] {where or 'release_connection'}: в сессии есть несохранённые изменения — "
+                           f"соединение не отпущено")
+            return False
+        prev = db.expire_on_commit
+        db.expire_on_commit = False      # объекты не перечитываются из базы после этого commit
+        try:
+            db.commit()
+        finally:
+            db.expire_on_commit = prev   # дальше сессия ведёт себя как раньше
+        return True
+    except Exception as exc:
+        logger.warning(f"[DB] {where or 'release_connection'}: не удалось отпустить соединение: {exc}")
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        return False
+
+
+def pool_status() -> dict:
+    """Занятость пула этого воркера (для /health и журнала)."""
+    pool = engine.pool
+    try:
+        return {"size": pool.size(), "checked_out": pool.checkedout(), "overflow": pool.overflow(),
+                "limit": DB_POOL_SIZE + DB_MAX_OVERFLOW}
+    except Exception:
+        return {"pooled": False}

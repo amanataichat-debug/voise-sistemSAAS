@@ -23,8 +23,11 @@ DATABASE_URL = os.getenv("DATABASE_URL")
 if not DATABASE_URL:
     raise RuntimeError("DATABASE_URL environment variable is not set")
 
-# создаём движок
-engine = create_engine(DATABASE_URL, future=True)
+# Отдельный движок только для разовых скриптов и create_tables_with_full_tracking (03.12.2026): без пула
+# (NullPool), чтобы не держать ещё до 15 соединений на воркер рядом с основным пулом backend.db.session.
+# Код приложения берёт engine из backend.db.session.
+from sqlalchemy.pool import NullPool
+engine = create_engine(DATABASE_URL, future=True, poolclass=NullPool, pool_pre_ping=True)
 logger.info(f"Database engine created for {DATABASE_URL}")
 
 # декларативный базовый класс

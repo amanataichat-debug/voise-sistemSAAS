@@ -63,6 +63,21 @@ def _ensure_handler() -> None:
         root.addHandler(_handler)
 
 
+_CALL_LOG_TABLE_READY = False
+
+
+def _ensure_call_log_table() -> None:
+    """call_logs — один раз на воркер (раньше create_all шёл в конце КАЖДОГО звонка отдельным движком)."""
+    global _CALL_LOG_TABLE_READY
+    if _CALL_LOG_TABLE_READY:
+        return
+    from backend.db.session import engine
+    from backend.models.base import Base
+    from backend.models.call_log import CallLog
+    Base.metadata.create_all(engine, tables=[CallLog.__table__], checkfirst=True)
+    _CALL_LOG_TABLE_READY = True
+
+
 class CallLogRecorder:
     def __init__(self, channel: str = "widget") -> None:
         _ensure_handler()
@@ -161,10 +176,9 @@ class CallLogRecorder:
     # ------------------------------------------------------------------ сохранение
     def _save_sync(self) -> None:
         from backend.db.session import SessionLocal
-        from backend.models.base import Base, engine
         from backend.models.call_log import CallLog
 
-        Base.metadata.create_all(engine, tables=[CallLog.__table__], checkfirst=True)
+        _ensure_call_log_table()
         db = SessionLocal()
         try:
             db.add(CallLog(

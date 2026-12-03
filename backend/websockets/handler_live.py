@@ -38,6 +38,8 @@ handler_fish, поэтому обслуживает и браузерный ви
 """
 
 import asyncio
+
+from backend.db.session import release_connection
 import base64
 import json
 import re
@@ -1769,6 +1771,7 @@ async def handle_live_websocket_connection(websocket: WebSocket, assistant_id: s
         })
 
         session = LiveVoiceSession(websocket, assistant, client, db, client_id, telephony=telephony)
+        release_connection(db, f"live {client_id}")  # разговор идёт без открытой транзакции
         await session.run()
 
     except WebSocketDisconnect:

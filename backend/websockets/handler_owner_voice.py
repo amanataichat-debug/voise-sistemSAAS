@@ -15,6 +15,8 @@ services/owner_voice.py, исполняются своим исполнител�
 from __future__ import annotations
 
 import asyncio
+
+from backend.db.session import release_connection
 import audioop
 import base64
 import json
@@ -478,6 +480,7 @@ async def handle_owner_voice_connection(websocket: WebSocket, db) -> None:
          f"prompt={client.system_prompt_chars} chars (brief {len(brief)})")
     session = OwnerVoiceSession(websocket, user_id, agent_id, client, in_rate=in_rate, prefs=prefs, owner=owner)
     session.max_seconds = _affordable_seconds(user, session.max_seconds)
+    release_connection(db, f"owner voice {client_id}")  # разговор идёт без открытой транзакции
     await session.run()
     try:
         await websocket.close()

@@ -22,7 +22,7 @@ from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.orm.attributes import flag_modified
 
 from backend.core.logging import get_logger
-from backend.db.session import SessionLocal
+from backend.db.session import SessionLocal, release_connection
 from backend.models.agent_config import AgentConfig
 from backend.models.agent_contact import AgentContact
 from backend.models.agent_call import AgentCall
@@ -590,6 +590,8 @@ first_phrase — ОДНА короткая фраза до 15 слов: позд
         output_text = ""
         try:
             client = get_openrouter_client()
+            # Ожидание модели — секунды и десятки секунд: читающую транзакцию закрываем, соединение в пул
+            release_connection(db, "orchestrator llm")
             response = await client.chat_completion(
                 model=agent_config.orchestrator_model,
                 messages=[
@@ -2076,6 +2078,8 @@ AGENT_CONTACT_ID: {str(agent_contact.id)}{situation_text}
 
             while iteration < max_iterations:
                 iteration += 1
+                # Ожидание модели — секунды и десятки секунд: читающую транзакцию закрываем, соединение в пул
+                release_connection(db, "orchestrator llm")
                 response = await client.chat_completion(
                     model=agent_config.orchestrator_model,
                     messages=messages,
@@ -2584,6 +2588,8 @@ class ChatOrchestrator:
 
         while iteration < max_iterations:
             iteration += 1
+            # Ожидание модели — секунды и десятки секунд: читающую транзакцию закрываем, соединение в пул
+            release_connection(db, "orchestrator llm")
             response = await client.chat_completion(
                 model=agent_config.orchestrator_model,
                 messages=messages,
@@ -2702,6 +2708,8 @@ class ChatOrchestrator:
                 p_tok = 0
                 c_tok = 0
 
+                # Ожидание модели — секунды и десятки секунд: читающую транзакцию закрываем, соединение в пул
+                release_connection(db, "orchestrator llm")
                 async for chunk in client.chat_completion_stream(
                     model=agent_config.orchestrator_model,
                     messages=messages,
@@ -2945,6 +2953,8 @@ class ChatOrchestrator:
 
         while iteration < max_iterations:
             iteration += 1
+            # Ожидание модели — секунды и десятки секунд: читающую транзакцию закрываем, соединение в пул
+            release_connection(db, "orchestrator llm")
             response = await client.chat_completion(
                 model=agent_config.orchestrator_model,
                 messages=messages,
@@ -3081,6 +3091,8 @@ class ChatOrchestrator:
 
         while iteration < max_iterations:
             iteration += 1
+            # Ожидание модели — секунды и десятки секунд: читающую транзакцию закрываем, соединение в пул
+            release_connection(db, "orchestrator llm")
             response = await client.chat_completion(
                 model=agent_config.orchestrator_model,
                 messages=messages,
@@ -3217,6 +3229,8 @@ class ChatOrchestrator:
                 p_tok = 0
                 c_tok = 0
 
+                # Ожидание модели — секунды и десятки секунд: читающую транзакцию закрываем, соединение в пул
+                release_connection(db, "orchestrator llm")
                 async for chunk in client.chat_completion_stream(
                     model=agent_config.orchestrator_model,
                     messages=messages,

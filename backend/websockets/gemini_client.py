@@ -791,6 +791,8 @@ class GeminiLiveClient:
                 self.db_session.commit()
                 self.db_session.refresh(conv)
                 self.conversation_record_id = str(conv.id)
+                from backend.db.session import release_connection
+                release_connection(self.db_session, "conversation record")  # refresh открыл транзакцию — не держать её весь звонок
                 logger.info(f"[GEMINI-CLIENT] Conversation record created: {self.conversation_record_id}")
             except Exception as e:
                 logger.error(f"[GEMINI-CLIENT] Error creating conversation: {e}")

@@ -217,6 +217,8 @@ class FishLLMClient:
             self.db_session.commit()
             self.db_session.refresh(conv)
             self.conversation_record_id = str(conv.id)
+            from backend.db.session import release_connection
+            release_connection(self.db_session, "conversation record")  # refresh открыл транзакцию — не держать её весь звонок
         except Exception as exc:
             logger.error(f"[FISH-LLM] conversation record failed: {exc}")
             try:

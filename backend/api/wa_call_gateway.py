@@ -44,7 +44,8 @@ def _ensure_tables() -> None:
     if _tables_ready:
         return
     try:
-        from backend.models.base import Base, engine
+        from backend.models.base import Base
+        from backend.db.session import engine  # общий пул (у models.base — отдельный движок)
         from backend.models.wa_call import AgentWaCallAccount
         Base.metadata.create_all(engine, tables=[AgentWaCallAccount.__table__], checkfirst=True)
         _tables_ready = True

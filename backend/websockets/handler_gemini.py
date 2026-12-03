@@ -51,6 +51,8 @@ from fastapi import WebSocket, WebSocketDisconnect
 from sqlalchemy.orm import Session
 import json
 import asyncio
+
+from backend.db.session import release_connection
 import re
 import uuid
 import base64
@@ -404,6 +406,7 @@ async def handle_gemini_websocket_connection(
             "greeting_retries": 0            # сколько раз повторяли оборванное приветствие
         }
 
+        release_connection(db, f"gemini {client_id}")  # разговор идёт без открытой транзакции
         log_to_render(f"🎬 Starting Gemini message handler (v1.6.1 - Turn-Based Dialog)...")
         # Start Gemini message handler
         gemini_task = asyncio.create_task(

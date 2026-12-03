@@ -42,6 +42,8 @@ response.create. VAD и whisper OpenAI в этом режиме выключен
 """
 
 import asyncio
+
+from backend.db.session import release_connection
 import base64
 import contextvars
 import json
@@ -974,7 +976,8 @@ def _ensure_tables() -> None:
     if _tables_ready:
         return
     try:
-        from backend.models.base import Base, engine
+        from backend.models.base import Base
+        from backend.db.session import engine  # общий пул (у models.base — отдельный движок)
         from backend.models.fish_assistant import FishConversation
         Base.metadata.create_all(engine, tables=[FishConversation.__table__], checkfirst=True)
         _tables_ready = True
@@ -1045,6 +1048,7 @@ async def handle_fish_websocket_connection(websocket: WebSocket, assistant_id: s
             return
 
         session = FishVoiceSession(websocket, assistant, llm, None, db, client_id)
+        release_connection(db, f"fish {client_id}")  # разговор идёт без открытой транзакции
         tts = FishTTSClient(
             settings.FISH_API_KEY, assistant, TTS_RATE,
             on_audio=session.on_tts_audio,

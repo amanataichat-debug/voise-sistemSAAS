@@ -36,6 +36,7 @@ from backend.core.config import settings
 from backend.core.dependencies import get_current_user
 from backend.core.logging import get_logger
 from backend.db.session import SessionLocal, get_db
+from backend.db.session import release_connection
 from backend.models.user import User
 from backend.models.sip_gateway import (
     SipPhoneNumber,
@@ -94,7 +95,8 @@ def _ensure_tables() -> None:
         return
     try:
         from sqlalchemy import text
-        from backend.models.base import Base, engine
+        from backend.models.base import Base
+        from backend.db.session import engine  # общий пул (у models.base — отдельный движок)
         Base.metadata.create_all(engine, tables=[SipPhoneNumber.__table__, SipCall.__table__], checkfirst=True)
     except Exception as exc:
         logger.error(f"[SIP] ensure tables failed: {exc}")
@@ -672,6 +674,9 @@ async def sip_media(
     started_at = datetime.utcnow()
     handler = SIP_HANDLERS[call.assistant_type]
     watchdog = asyncio.create_task(_call_watchdog(socket, transcript, call_id))
+    # Подготовка звонка (номер, ассистент, знания, клиент) закончена — соединение БД обратно в пул
+    # (иначе оно «idle in transaction» весь звонок). Хендлер возьмёт его снова, если понадобится.
+    release_connection(db, f"sip call {call_id}")
     try:
         await handler(socket, str(assistant.id), db)
     except Exception as exc:
