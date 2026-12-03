@@ -187,7 +187,8 @@ def normalize_library_voice(raw: Dict[str, Any]) -> Dict[str, Any]:
 
 def list_library(api_key: str, language_code: Optional[str] = None, gender: Optional[str] = None,
                  search: Optional[str] = None, accent: Optional[str] = None, voice_type: str = "prebuilt",
-                 page_size: int = 200, max_pages: int = 20, timeout: float = 20.0) -> List[Dict[str, Any]]:
+                 page_size: int = 200, max_pages: int = 20, timeout: float = 20.0,
+                 region_code: Optional[str] = None) -> List[Dict[str, Any]]:
     """Голоса библиотеки Google (GET /v1beta/voices). Фильтры — как в API: язык (BCP-47, точное совпадение),
     пол (female/male/neutral), поиск по имени и описанию, акцент, тип (prebuilt / replicated / prompted)."""
     import httpx
@@ -202,6 +203,8 @@ def list_library(api_key: str, language_code: Optional[str] = None, gender: Opti
         params["search"] = search
     if accent:
         params["accent"] = accent
+    if region_code:
+        params["region_code"] = region_code
     out: List[Dict[str, Any]] = []
     token = None
     for _ in range(max_pages):

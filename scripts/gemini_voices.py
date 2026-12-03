@@ -3,6 +3,8 @@
 У Gemini 4 Live больше 2000 готовых голосов (у 3.8 — 30). Кабинет показывает 30 классических + те, что открыты
 здесь (таблица gemini_library_voices, реестр backend/services/gemini_voices.py, видно всем воркерам через минуту).
 
+    python scripts/gemini_voices.py --stats                       # сводка библиотеки: языки, регионы, близкие к нам
+    python scripts/gemini_voices.py --find --region KZ            # голоса региона (KG, KZ, UZ, RU, TR …)
     python scripts/gemini_voices.py --find --lang ky              # голоса библиотеки на кыргызском
     python scripts/gemini_voices.py --find --lang ru --gender female --search warm
     python scripts/gemini_voices.py --find --lang ky --lang kk --lang ru   # несколько языков подряд
@@ -13,6 +15,10 @@
     python scripts/gemini_voices.py --auto ky --max 12             # открыть все кыргызские голоса (до 12)
     python scripts/gemini_voices.py --list                         # открытые голоса
     python scripts/gemini_voices.py --disable NAME                 # скрыть из кабинета (карточки с ним → Aoede)
+
+Кыргызских голосов в библиотеке может не быть (03.12.2026: `--lang ky` → 0). Это не мешает: язык и акцент речи
+задаёт speechConfig.languageCode=ky (его ставит звонок по приветствию карточки), голос библиотеки даёт только тембр.
+Берите близкие по звучанию (русские, казахские, узбекские, турецкие) и слушайте их с `--sample ИМЯ --lang ky`.
 
 Ключ — GEMINI_API_KEY (или --key). Язык фильтра — BCP-47, как в таблице языков Live API (ky, ru, kk …); Google
 сравнивает его точно, поэтому «ru» и «ru-RU» — разные запросы: если пусто, попробуйте второй вариант.
@@ -64,18 +70,58 @@ def find(args) -> list:
     for lang in langs:
         try:
             voices = gv.list_library(key, language_code=lang, gender=args.gender, search=args.search,
-                                     accent=args.accent, voice_type=args.type)
+                                     accent=args.accent, voice_type=args.type, region_code=args.region)
         except Exception as exc:
             print(f"ПРОВАЛ: {exc}")
             continue
-        print(f"\nЯзык {lang or 'любой'}: голосов {len(voices)}"
+        print(f"\nЯзык {lang or 'любой'}{', регион ' + args.region if args.region else ''}: голосов {len(voices)}"
               + (f" (показаны первые {args.limit})" if len(voices) > args.limit else ""))
         for v in voices[:args.limit]:
             print(_line(v))
         found += voices
     if args.lang and not found:
-        print("\nПусто. Попробуйте код с регионом (ru-RU, ky-KG) или без фильтра языка с --search.")
+        print("\nПусто. Попробуйте код с регионом (ru-RU, ky-KG), --region KZ или сводку --stats. Голоса на другом "
+              "языке тоже годятся: язык и акцент речи на звонке задаёт languageCode (ky), голос — только тембр.")
     return found
+
+
+NEAR_LANGS = ("ky", "kk", "uz", "tg", "tk", "tr", "az", "tt", "ba", "mn", "ru")
+NEAR_REGIONS = ("KG", "KZ", "UZ", "TJ", "TM", "TR", "AZ", "RU", "MN")
+NEAR_WORDS = ("kyrgyz", "kazakh", "uzbek", "central asia", "turkic", "russian", "tatar", "bishkek", "almaty")
+
+
+def stats(args) -> None:
+    """Сводка всей библиотеки: сколько голосов на каком языке и в каком регионе + близкие к Центральной Азии."""
+    from collections import Counter
+    key = _key(args)
+    try:
+        voices = gv.list_library(key, voice_type=args.type, page_size=1000, max_pages=10)
+    except Exception as exc:
+        print(f"ПРОВАЛ: {exc}")
+        return
+    print(f"Голосов в библиотеке ({args.type or 'все типы'}): {len(voices)}")
+    langs = Counter((v.get("language_code") or "—") for v in voices)
+    regions = Counter((v.get("region_code") or "—") for v in voices)
+    genders = Counter((v.get("gender") or "—") for v in voices)
+    print("\nЯзыки (код: голосов): " + ", ".join(f"{k}: {n}" for k, n in langs.most_common()))
+    print("\nРегионы: " + ", ".join(f"{k}: {n}" for k, n in regions.most_common(40)))
+    print("\nПол: " + ", ".join(f"{k}: {n}" for k, n in genders.most_common()))
+    accents = Counter((v.get("accent") or "—") for v in voices)
+    print("\nАкценты: " + ", ".join(f"{k}: {n}" for k, n in accents.most_common(40)))
+
+    def near(v):
+        lang = (v.get("language_code") or "").lower().split("-")[0]
+        text = " ".join(str(v.get(k) or "") for k in ("accent", "description", "persona", "title")).lower()
+        return (lang in NEAR_LANGS or (v.get("region_code") or "").upper() in NEAR_REGIONS
+                or any(w in text for w in NEAR_WORDS))
+    close = [v for v in voices if near(v)]
+    print(f"\nБлиже всего к нам (кыргызский, казахский, узбекский, турецкий, русский, регионы KG/KZ/UZ/RU…): {len(close)}")
+    for v in close[:args.limit]:
+        print(_line(v))
+    if len(close) > args.limit:
+        print(f"  … ещё {len(close) - args.limit} (--limit 300, чтобы увидеть все)")
+    if voices and not any(v.get("language_code") for v in voices):
+        print("\nУ голосов нет языка в ответе Google — фильтр --lang их не найдёт, ищите через --search / --region.")
 
 
 def _lookup(key: str, name: str) -> dict:
@@ -241,6 +287,8 @@ def main() -> None:
     ap.add_argument("--gender", choices=["female", "male", "neutral", "f", "m"])
     ap.add_argument("--search", help="подстрока в имени или описании голоса")
     ap.add_argument("--accent")
+    ap.add_argument("--region", help="регион ISO 3166-1 (KG, KZ, UZ, RU, TR …)")
+    ap.add_argument("--stats", action="store_true", help="сводка библиотеки: языки, регионы, близкие к нам голоса")
     ap.add_argument("--type", default="prebuilt", help="prebuilt (по умолчанию) | replicated | prompted")
     ap.add_argument("--limit", type=int, default=60)
     ap.add_argument("--sample", metavar="NAME", help="озвучить фразу этим голосом")
@@ -257,7 +305,9 @@ def main() -> None:
     if args.gender in ("f", "m"):
         args.gender = {"f": "female", "m": "male"}[args.gender]
 
-    if args.find:
+    if args.stats:
+        stats(args)
+    elif args.find:
         find(args)
     elif args.sample:
         asyncio.run(sample(args))
