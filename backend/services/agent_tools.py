@@ -5847,9 +5847,9 @@ def _paused_send_refusal(db: Session, contact_id) -> Optional[str]:
 
 
 
-def _one_message(db: Session, user_id) -> bool:
-    """Салон (Voksy Beauty): ответ клиенту — одним сообщением, без нарезки на 1–2 предложения
-    (03.12.2026, салон Анэль: «один текст, а не несколько — не надо спамить на телефон»)."""
+def _short_parts(db: Session, user_id) -> bool:
+    """Салон (Voksy Beauty): ответ клиенту — короткими фразами, не больше трёх сообщений
+    (03.12.2026, владелец: «короткие сообщения по 5–9 слов, на 2–3 куска, а не одним залпом»)."""
     try:
         from backend.services.message_style import rich_for
         return rich_for(db, user_id)
@@ -6069,7 +6069,7 @@ async def execute_tool(tool_name: str, tool_args: dict, context: dict, db: Sessi
                     a, user_id, agent_config, db, skip_rate_limit=skip,
                     typing_seconds=chat_split.typing_seconds(a.get("text")) if i else None,
                 ),
-                tool_args, pause_between=False, single=_one_message(db, user_id),
+                tool_args, pause_between=False, short=_short_parts(db, user_id),
             )
         elif tool_name == "telegram_get_thread":
             result = await fn_telegram_get_thread(tool_args, user_id, agent_config_id, db)
@@ -6084,7 +6084,7 @@ async def execute_tool(tool_name: str, tool_args: dict, context: dict, db: Sessi
                 agent_config = db.query(AgentConfig).filter(AgentConfig.id == agent_config_id).first()
             result = await chat_split.send_in_parts(
                 lambda a, i, skip: fn_instagram_send_message(a, user_id, agent_config, db, skip_rate_limit=skip),
-                tool_args, pause_between=True, single=_one_message(db, user_id),
+                tool_args, pause_between=True, short=_short_parts(db, user_id),
             )
         elif tool_name == "instagram_get_thread":
             result = await fn_instagram_get_thread(tool_args, user_id, agent_config_id, db)
@@ -6096,7 +6096,7 @@ async def execute_tool(tool_name: str, tool_args: dict, context: dict, db: Sessi
             if tool_name == "webchat_send_message":
                 result = await chat_split.send_in_parts(
                     lambda a, i, skip: webchat_service.fn_webchat_send_message(a, user_id, agent_config, db),
-                    tool_args, pause_between=True, single=_one_message(db, user_id),
+                    tool_args, pause_between=True, short=_short_parts(db, user_id),
                 )
             else:
                 result = await webchat_service.fn_webchat_send_file(tool_args, user_id, agent_config, db)
@@ -6110,7 +6110,7 @@ async def execute_tool(tool_name: str, tool_args: dict, context: dict, db: Sessi
                         a, user_id, agent_config, db, skip_rate_limit=skip,
                         typing_ms=int(chat_split.typing_seconds(a.get("text")) * 1000) if i else None,
                     ),
-                    tool_args, pause_between=False, single=_one_message(db, user_id),
+                    tool_args, pause_between=False, short=_short_parts(db, user_id),
                 )
             else:
                 result = await fn_whatsapp_send_file(tool_args, user_id, agent_config, db,

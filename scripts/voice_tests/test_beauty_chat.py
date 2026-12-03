@@ -106,12 +106,27 @@ long_reply = ("Алина, добрый вечер! 🙏\n\nПосмотрела
               "Оплата прошла на Фастфуд Оливье, а нужно на ИП Акелбаева А. М. И сумма 265 сом вместо 300 сом.\n\n"
               "Проверьте, пожалуйста, и пришлите верный чек, я сразу подтвержу запись.")
 check("не салон: длинный ответ режется на несколько сообщений (как раньше)", len(cs.split_reply(long_reply)) > 1)
-one = cs.split_reply(long_reply, single=True)
-check("салон: тот же ответ — одним сообщением, абзацы на месте", len(one) == 1 and one[0].count("\n\n") == 3, one)
-one = cs.split_reply("Камила, добрый вечер! Подтверждаю запись:\n---\n💆 Маникюр с покрытием\n📅 Завтра, 13:00", single=True)
-check("салон: «---» модели не делит сообщение", len(one) == 1 and "---" not in one[0] and "Маникюр" in one[0], one)
-check("салон: огромный прайс всё равно делится по абзацам, а не по предложениям",
-      all(len(x) <= cs.SINGLE_MAX for x in cs.split_reply(("Строка прайса — 1 000 сом.\n" * 200 + "\n") * 3, single=True)))
+# 03.12.2026, владелец: «короткие сообщения по 5–9 слов, на 2–3 куска, а не одним залпом»
+sh = cs.split_reply(long_reply, short=True)
+check("салон: длинный ответ — не больше трёх сообщений", 2 <= len(sh) <= 3, sh)
+check("салон: «А. М.» не рвёт фразу", any("Акелбаева А. М." in x for x in sh), sh)
+sh = cs.split_reply("Здравствуйте! Я Алина, администратор салона Анэль ✨\n---\nНа какую услугу и время вас записать?", short=True)
+check("салон: приветствие — короткими фразами, вопрос последним",
+      len(sh) == 3 and sh[0] == "Здравствуйте!" and sh[-1].endswith("?"), sh)
+sh = cs.split_reply("Маникюр с покрытием стоит 1 200 сом ✨ На какое время вас записать: сегодня или завтра?", short=True)
+check("салон: смайлик вместо точки тоже конец фразы", len(sh) == 2 and sh[0].endswith("✨"), sh)
+card = "Камила, добрый вечер! Подтверждаю запись:\n---\n💆 Маникюр с покрытием\n📅 Завтра, 13:00\n💰 1 200 сом"
+sh = cs.split_reply(card, short=True)
+check("салон: итог записи целиком и вместе с «Подтверждаю запись:»",
+      len(sh) == 2 and sh[1].startswith("Подтверждаю запись:\n💆") and "1 200 сом" in sh[1] and "---" not in sh[1], sh)
+check("салон: короткий ответ — одним сообщением", cs.split_reply("Хорошо, ждём вас 🙏", short=True) == ["Хорошо, ждём вас 🙏"])
+check("салон: одинокий смайлик не уходит отдельным сообщением",
+      cs.split_reply("Спасибо!\n---\n🙏", short=True) == ["Спасибо! 🙏"])
+check("салон: огромный прайс делится по строкам под лимит Telegram",
+      all(len(x) <= cs.SINGLE_MAX for x in cs.split_reply("Прайс:\n" + "Строка прайса: 1 000 сом\n" * 400, short=True)))
+check("стиль салона: короткие сообщения 5–9 слов, 1–3 сообщения, итог и прайс не делить",
+      "5–9 слов" in cc.BEAUTY_CHAT_STYLE and "1–3 коротких сообщения" in cc.BEAUTY_CHAT_STYLE
+      and "их не дели" in cc.BEAUTY_CHAT_STYLE and "Одно сообщение за ответ" not in cc.BEAUTY_CHAT_STYLE)
 
 if not PG:
     print("SKIP часть 2: BEAUTY_CHAT_TEST_DATABASE_URL не задан")
@@ -376,7 +391,7 @@ finally:
     at_mod.fn_whatsapp_send_file = real_send
 check("QR предоплаты в инструменте не держит лимит подряд", at_mod._is_prepay_qr(db, u.id, {"file_id": str(plain_qr.id)})
       and not at_mod._is_prepay_qr(db, u.id, {"file_id": str(qr.id)}))
-check("ответ салону одним сообщением (rich_for)", at_mod._one_message(db, u.id))
+check("ответ салону короткими фразами (rich_for)", at_mod._short_parts(db, u.id))
 
 db.close()
 print(f"ПРОВАЛОВ: {failures}")

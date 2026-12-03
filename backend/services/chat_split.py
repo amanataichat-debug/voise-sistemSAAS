@@ -3,7 +3,8 @@
 несколькими короткими сообщениями, как пишет человек, а не одной простынёй.
 
 split_reply() режет текст: строки «---» от модели → абзацы → предложения,
-упаковывая по 1–2 предложения в сообщение. send_in_parts() отправляет части
+упаковывая по 1–2 предложения в сообщение (салону — по фразе, не больше трёх
+сообщений, _short_split). send_in_parts() отправляет части
 по очереди через тулзу канала. Лимит проверяется перед первой частью, чтобы
 начатый ответ не обрывался на середине; каждая часть в лимит засчитывается.
 """
@@ -100,26 +101,51 @@ def _cap(parts: List[str]) -> List[str]:
     return parts
 
 
-SINGLE_MAX = 3500   # салон: один ответ — одно сообщение; длиннее (большой прайс) — режем по абзацам
+SINGLE_MAX = 3500   # итог записи / прайс одним сообщением; длиннее (Telegram держит 4096) — по строкам
+SHORT_PARTS = 3     # салон: не больше трёх сообщений за ответ
+_HAS_LETTER = re.compile(r"[^\W\d_]")
+# «…стоит 1 200 сом ✨ На какое время…» — смайлик вместо точки тоже конец фразы
+_EMOJI_END = re.compile("(?<=[\u2600-\u27bf\U0001F300-\U0001FAFF])\\s+(?=[A-ZА-ЯЁӨҮҢ])")
 
 
-def split_reply(text: str, single: bool = False) -> List[str]:
+def _short_split(raw: str) -> List[str]:
+    """
+    Салон (03.12.2026, владелец: «короткие сообщения, 5–9 слов, на 2–3 куска, понятные»).
+    Фраза — отдельное сообщение; итог записи, прайс и любой многострочный блок — целиком;
+    «Подтверждаю запись:» не отрывается от того, что за ним; больше трёх — соседние склеиваются.
+    """
+    pieces: List[str] = []
+    for block in (b.strip() for b in _MARKER.split(raw)):
+        for par in (p.strip() for p in _PARAGRAPH.split(block)):
+            if not par:
+                continue
+            if "\n" in par:
+                pieces.extend(_pack([ln for ln in par.split("\n") if ln.strip()], SINGLE_MAX, sep="\n")
+                              if len(par) > SINGLE_MAX else [par])
+                continue
+            for sentence in (x.strip() for s in _cut_at(par, _SENTENCE_END) for x in _EMOJI_END.split(s)):
+                if sentence:
+                    pieces.extend(_pack(_cut_at(sentence, _CLAUSE_END), PART_TARGET)
+                                  if len(sentence) > LONG_SENTENCE else [sentence])
+    out: List[str] = []
+    for p in pieces:
+        if out and (out[-1].endswith(":") or not _HAS_LETTER.search(p)):
+            # «Подтверждаю запись:» + итог; одинокий смайлик — к предыдущей фразе
+            out[-1] = out[-1] + ("\n" if out[-1].endswith(":") else " ") + p
+        else:
+            out.append(p)
+    while len(out) > SHORT_PARTS:
+        i = min(range(len(out) - 1), key=lambda k: len(out[k]) + len(out[k + 1]))
+        out[i:i + 2] = [_join(out[i], out[i + 1], "auto")]
+    return out
+
+
+def split_reply(text: str, short: bool = False) -> List[str]:
     raw = (text or "").replace("\r\n", "\n").replace("\r", "\n").strip()
     if not raw:
         return []
-    if single:
-        # 03.12.2026, салон Анэль: ответ про чек ушёл 4 сообщениями, итог записи — двумя («не надо спамить»).
-        # Салону весь ответ — одним сообщением, «---» модели — просто пустая строка.
-        raw = re.sub(r"\n{3,}", "\n\n", _MARKER.sub("", raw)).strip()
-        if len(raw) <= SINGLE_MAX:
-            return [raw]
-        pieces: List[str] = []
-        for par in (p.strip() for p in _PARAGRAPH.split(raw)):
-            if len(par) > SINGLE_MAX:        # длинный абзац прайса — по строкам (Telegram держит 4096 символов)
-                pieces.extend(_pack([ln for ln in par.split("\n") if ln.strip()], SINGLE_MAX, sep="\n"))
-            elif par:
-                pieces.append(par)
-        return _pack(pieces, SINGLE_MAX, sep="\n\n")
+    if short:
+        return _short_split(raw)
     if _MARKER.search(raw):
         blocks = [b.strip() for b in _MARKER.split(raw) if b.strip()]
         parts: List[str] = []
@@ -145,13 +171,13 @@ SendOne = Callable[[Dict[str, Any], int, bool], Awaitable[Dict[str, Any]]]
 
 
 async def send_in_parts(send_one: SendOne, args: Dict[str, Any], *, pause_between: bool,
-                        single: bool = False) -> Dict[str, Any]:
+                        short: bool = False) -> Dict[str, Any]:
     """
     send_one(args, part_index, skip_rate_limit) отправляет одно сообщение.
     pause_between=True — канал сам не показывает «печатает…», ждём здесь.
-    single=True — салон: весь ответ одним сообщением (split_reply).
+    short=True — салон: фразами, не больше трёх сообщений (split_reply).
     """
-    parts = split_reply(args.get("text") or "", single=single)
+    parts = split_reply(args.get("text") or "", short=short)
     if len(parts) <= 1:
         return await send_one(dict(args, text=parts[0]) if parts else args, 0, False)
 
