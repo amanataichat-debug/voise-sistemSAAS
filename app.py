@@ -168,6 +168,11 @@ app.add_middleware(
     expose_headers=["*"]
 )
 
+# Счётчик голосовых сессий воркера (/ws/...): перезапуск по памяти ждёт, пока на воркере нет звонков
+# (backend/core/worker_memory.py, 03.12.2026)
+from backend.core.worker_memory import VoiceSessionCounter
+app.add_middleware(VoiceSessionCounter)
+
 # ---------------------------------------------------------------------------
 # Безопасность (06.11.2026): заголовки ответа и ограничение частоты попыток входа
 # ---------------------------------------------------------------------------
@@ -661,6 +666,7 @@ def background_jobs():
     from backend.services.booking_notify import start_booking_reminders_loop
     from backend.services.team_service import start_team_seats_loop
     from backend.core.background_loop import leader_only as one
+    from backend.core.worker_memory import monitor_loop as worker_memory_loop
     # one(...) — общие циклы только в «главном» воркере (advisory-блокировка PostgreSQL), см. background_loop
     return [
         one(start_subscription_checker),                             # раз в час
@@ -674,6 +680,7 @@ def background_jobs():
         one(start_signup_notify_loop),                               # админу в Telegram: новая регистрация
         one(start_booking_reminders_loop),                           # онлайн-запись: напоминания клиентам
         one(start_team_seats_loop),                                  # сотрудники: продление мест с кошелька
+        worker_memory_loop,                                          # память воркера: замер, перезапуск (каждый воркер)
     ]
 
 
@@ -4283,6 +4290,7 @@ async def health_check():
     увидела проблему. В базу не ходит.
     """
     from backend.db.session import pool_status
+    from backend.core import worker_memory
     pool = pool_status()
     limit_s = float(os.getenv("DB_HEALTH_FULL_SEC", "90") or 90)
     if pool.get("full_for_s", 0) >= limit_s > 0:
@@ -4291,6 +4299,7 @@ async def health_check():
     return {
         "status": "healthy",
         "db_pool": pool,
+        "worker": worker_memory.status(),
         "service": "wellcome-ai",
         "version": "3.0.0",  # 🆕 Обновлена версия
         "features": {
