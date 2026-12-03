@@ -195,6 +195,32 @@ async def security_headers(request: Request, call_next):
     return response
 
 
+# Клиенты должны видеть только наш домен (01.12.2026): служебный адрес Render
+# (*.onrender.com) попадал к клиентам — после оплаты Finik (HOST_URL), из старых
+# ссылок — и кабинет открывался на нём. Страницы с такого адреса перекидываем
+# на PUBLIC_SITE_URL (по умолчанию https://voksyai.online). /api, /ws, /media
+# не трогаем: на служебный адрес ходят вебхуки Telegram, мост SIP, шлюзы.
+_CANONICAL_SKIP = ("/api/", "/ws/", "/media/", "/.well-known/", "/health", "/status", "/download/")
+
+
+def _canonical_base() -> str:
+    if os.getenv("CANONICAL_REDIRECT", "1") == "0":
+        return ""
+    return (os.getenv("PUBLIC_SITE_URL") or "https://voksyai.online").rstrip("/")
+
+
+@app.middleware("http")
+async def canonical_host_redirect(request: Request, call_next):
+    host = (request.headers.get("host") or "").split(":")[0].lower()
+    if request.method in ("GET", "HEAD") and host.endswith(".onrender.com"):
+        path = request.url.path
+        base = _canonical_base()
+        if base and not path.startswith(_CANONICAL_SKIP) and path not in ("/api", "/ws"):
+            target = base + path + (("?" + request.url.query) if request.url.query else "")
+            return RedirectResponse(target, status_code=301)
+    return await call_next(request)
+
+
 # Попытки входа / регистрации / сброса пароля / кода из письма: не больше N за окно с одного IP.
 # Счётчик в памяти воркера (их несколько) — это защита от перебора, а не точный лимит.
 _AUTH_LIMITS = {
@@ -660,20 +686,27 @@ def background_jobs():
     from backend.services.signup_notify import start_signup_notify_loop
     from backend.services.booking_notify import start_booking_reminders_loop
     from backend.services.team_service import start_team_seats_loop
-    from backend.core.background_loop import leader_only as one
-    # one(...) — общие циклы только в «главном» воркере (advisory-блокировка PostgreSQL), см. background_loop
+    from backend.services.chat_crm import start_loop as chat_crm_loop
+    from backend.core.background_loop import leader_only, job_lane
+
+    def one(factory, lane):
+        # общий цикл: только в «главном» воркере (advisory-блокировка PostgreSQL) и в СВОЁМ потоке —
+        # его синхронные запросы к БД не держат разбор входящих сообщений (30.11.2026, ответы через 3 минуты)
+        return leader_only(job_lane(factory, lane))
+
     return [
-        one(start_subscription_checker),                             # раз в час
-        lambda: start_task_scheduler(check_interval=30),             # задачи обзвона
-        one(start_subscription_blocker),                             # каждые 5 мин
-        start_telegram_user_poller,                                  # личный Telegram агента (TG_POLL_SECONDS)
-        start_instagram_poller,                                      # Instagram DM агента
-        one(start_weekly_jobs_loop),                                 # отчёты, ИИ-управляющий, касса, воронка, чистка
-        demo_voice.setup_demo_bot_on_startup,                        # демо-бот: вебхук и кнопка Mini App
-        one(wa_sweep_loop),                                          # WhatsApp: неотвеченные после деплоя
-        one(start_signup_notify_loop),                               # админу в Telegram: новая регистрация
-        one(start_booking_reminders_loop),                           # онлайн-запись: напоминания клиентам
-        one(start_team_seats_loop),                                  # сотрудники: продление мест с кошелька
+        one(start_subscription_checker, "bg-subscriptions"),         # раз в час
+        job_lane(lambda: start_task_scheduler(check_interval=30), "bg-scheduler"),  # задачи обзвона
+        one(start_subscription_blocker, "bg-subscriptions-block"),   # каждые 5 мин
+        start_telegram_user_poller,                                  # личный Telegram агента — поток переписки
+        job_lane(start_instagram_poller, "bg-instagram"),            # Instagram DM агента
+        one(start_weekly_jobs_loop, "bg-weekly"),                    # отчёты, ИИ-управляющий, касса, воронка, чистка
+        job_lane(demo_voice.setup_demo_bot_on_startup, "bg-demo"),   # демо-бот: вебхук и кнопка Mini App
+        one(wa_sweep_loop, "bg-wa-sweep"),                           # WhatsApp: неотвеченные после деплоя
+        one(start_signup_notify_loop, "bg-signup"),                  # админу в Telegram: новая регистрация
+        one(start_booking_reminders_loop, "bg-booking"),             # онлайн-запись: напоминания клиентам
+        one(start_team_seats_loop, "bg-team"),                       # сотрудники: продление мест с кошелька
+        one(chat_crm_loop, "bg-chat-crm"),                           # карточка клиента после переписки (не во время ответа)
     ]
 
 

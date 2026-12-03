@@ -1850,10 +1850,10 @@ async def fn_instagram_send_message(args: dict, user_id: str, agent_config, db: 
     if connector is None:
         return {"ok": False, "error": "Коннектор Instagram не подключён"}
 
-    from backend.services.message_style import clean_client_text
+    from backend.services.message_style import clean_client_text, rich_for
     text = (args.get("text") or "").strip()
     if sent_by != "owner":          # текст владельца из инбокса — его слова, не правим
-        text = clean_client_text(text)
+        text = clean_client_text(text, rich=rich_for(db, agent_config.user_id))
     if not text and file_row is None:
         return {"ok": False, "error": "Пустой текст сообщения"}
 
@@ -1991,10 +1991,10 @@ async def fn_whatsapp_send_message(args: dict, user_id: str, agent_config, db: S
     if account is None:
         return err("not_connected")
 
-    from backend.services.message_style import clean_client_text
+    from backend.services.message_style import clean_client_text, rich_for
     text = (args.get("text") or "").strip()
     if sent_by != "owner":          # текст владельца из инбокса — его слова, не правим
-        text = clean_client_text(text)
+        text = clean_client_text(text, rich=rich_for(db, agent_config.user_id))
     if not text and file_row is None and voice is None:
         return err("empty_text")
 
@@ -2204,10 +2204,10 @@ async def fn_telegram_send_message(args: dict, user_id: str, agent_config, db: S
     if account is None:
         return {"ok": False, "error": telegram_user_service.error_human("not_connected")}
 
-    from backend.services.message_style import clean_client_text
+    from backend.services.message_style import clean_client_text, rich_for
     text = (args.get("text") or "").strip()
     if sent_by != "owner":          # текст владельца из инбокса — его слова, не правим
-        text = clean_client_text(text)
+        text = clean_client_text(text, rich=rich_for(db, agent_config.user_id))
     if not text and file_bytes is None and voice is None:
         return {"ok": False, "error": telegram_user_service.error_human("empty_text")}
 

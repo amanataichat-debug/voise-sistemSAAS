@@ -687,6 +687,7 @@ _SETTINGS_LOG = {"step_min": "шаг сетки, мин", "buffer_min": "пер�
                  "thanks": "«спасибо» после визита", "address": "адрес", "title": "название",
                  "master_phones": "мастера видят телефоны", "master_can_book": "мастер записывает к себе",
                  "prepay_info": "как внести предоплату",
+                 "prepay_recipient_name": "получатель перевода", "prepay_recipient_phone": "номер получателя",
                  "cancel_hours": "отмена ботом не позже чем за, ч", "enabled": "онлайн-запись", "slug": "адрес ссылки"}
 
 

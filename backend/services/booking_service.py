@@ -65,6 +65,8 @@ DEFAULT_SETTINGS = {
     "master_phones": False,   # мастера (свой журнал) видят телефоны клиентов
     "master_can_book": True,  # мастер сам записывает клиента к себе (01.12.2026: владелец может выключить)
     "prepay_info": "",        # как внести предоплату (реквизиты: Mbank, Элсом, наличные) — клиенту и боту
+    "prepay_recipient_name": "",    # получатель перевода, как в банке («Айпери С.») — бот сверяет чек
+    "prepay_recipient_phone": "",   # номер получателя перевода («0700 123 456») — бот сверяет чек
     "cancel_hours": 0,        # бот и клиент отменяют / переносят не позже чем за N часов (0 — в любое время)
 }
 COLORS = ["#2a5ce8", "#0d9488", "#7c3aed", "#db2777", "#ea580c", "#0891b2", "#4d7c0f", "#b45309"]
@@ -230,6 +232,8 @@ def settings_of(page: Optional[BookingPage]) -> Dict[str, Any]:
     out["buffer_min"] = max(0, min(int(out.get("buffer_min") or 0), 240))
     out["lead_min"] = max(0, min(int(out.get("lead_min") or 0), 7 * 24 * 60))
     out["horizon_days"] = max(1, min(int(out.get("horizon_days") or 30), 180))
+    for k in ("prepay_recipient_name", "prepay_recipient_phone"):
+        out[k] = str(out.get(k) or "").strip()[:120]
     try:
         out["cancel_hours"] = max(0, min(int(out.get("cancel_hours") or 0), 7 * 24))
     except (TypeError, ValueError):

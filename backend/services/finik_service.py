@@ -170,7 +170,10 @@ class FinikService:
 
     @classmethod
     def redirect_url(cls) -> str:
-        return f"{settings.HOST_URL.rstrip('/')}{cls.SUCCESS_PATH}"
+        # Клиент после оплаты возвращается на наш домен, а не на служебный адрес Render
+        import os
+        base = os.getenv("PUBLIC_SITE_URL") or "https://voksyai.online"
+        return f"{base.rstrip('/')}{cls.SUCCESS_PATH}"
 
     @classmethod
     async def create_payment(

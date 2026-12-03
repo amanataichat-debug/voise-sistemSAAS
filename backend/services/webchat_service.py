@@ -612,12 +612,12 @@ async def fn_webchat_send_message(args: dict, user_id, agent_config, db: Session
                                   sent_by: Optional[str] = None, skip_rate_limit: bool = False) -> dict:
     """Ответ в чат на сайте (бот: текст чистится; владелец из инбокса — как написал)."""
     from backend.models.agent_contact import AgentContact
-    from backend.services.message_style import clean_client_text
+    from backend.services.message_style import clean_client_text, rich_for
     if agent_config is None:
         return {"ok": False, "error": "Агент не найден"}
     text = (args.get("text") or args.get("caption") or "").strip()
     if sent_by != "owner":
-        text = clean_client_text(text)
+        text = clean_client_text(text, rich=rich_for(db, agent_config.user_id))
     if not text and file_row is None:
         return {"ok": False, "error": "Пустой текст сообщения"}
     contact = db.query(AgentContact).filter(

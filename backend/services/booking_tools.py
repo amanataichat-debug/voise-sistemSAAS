@@ -27,7 +27,8 @@ from backend.services import booking_service as bs
 logger = logging.getLogger(__name__)
 
 TOOL_NAMES = {"find_booking_slots", "create_booking", "reschedule_booking", "cancel_booking", "list_bookings",
-              "add_to_waitlist", "answer_waitlist_offer"}
+              "add_to_waitlist", "answer_waitlist_offer", "check_prepay_receipt"}
+MAX_GUESTS = 4
 
 TOOLS = [
     {
@@ -50,6 +51,8 @@ TOOLS = [
                 "date": {"type": "string", "description": "С какого дня искать: YYYY-MM-DD, «сегодня», «завтра», «в субботу». Пусто — с сегодня"},
                 "time": {"type": "string", "description": "Примерное время словами клиента: «15:00», «в 3», «после 18», «вечером»"},
                 "all_day": {"type": "boolean", "description": "Показать все свободные часы дня из date (список столбиком)"},
+                "guests": {"type": "integer", "description": "Сколько человек придут ВМЕСТЕ на одно время (пара, подруги, семья): 2–4. "
+                                                             "Вернутся только времена, где свободно столько мастеров"},
                 "count": {"type": "integer", "description": "Сколько вариантов вернуть (по умолчанию 3)"},
             },
         },
@@ -77,6 +80,12 @@ TOOLS = [
                 "client_name": {"type": "string", "description": "Имя клиента, если карточки нет"},
                 "client_phone": {"type": "string", "description": "Телефон клиента, если карточки нет"},
                 "note": {"type": "string", "description": "Комментарий к записи (пожелания клиента)"},
+                "guests": {"type": "integer", "description": "Сколько человек на одно время (2–4): каждому свой мастер, "
+                                                             "одна услуга на всех (или guest_services)"},
+                "guest_names": {"type": "array", "items": {"type": "string"},
+                                "description": "Имена гостей группы по порядку (первый — сам клиент), если назвал"},
+                "guest_services": {"type": "array", "items": {"type": "string"},
+                                   "description": "Услуга каждого гостя по порядку, если у гостей разные услуги"},
                 "confirmation_id": {"type": "string", "description": "Из первого вызова — когда клиент согласился с итогом"},
             },
         },
@@ -171,6 +180,11 @@ TOOLS = [
 ]
 
 
+from backend.services import prepay_receipt as _prepay_receipt  # noqa: E402
+
+TOOLS.append(_prepay_receipt.TOOL)
+
+
 def booking_enabled(db: Session, user) -> bool:
     try:
         from backend.services.business_profile import modules_of
@@ -211,6 +225,11 @@ PROMPT_BLOCK = (
     "Цену называй как в поле price_text (диапазон «1 500–2 500 сом» — так и говори, точную назовёт мастер). "
     "Если в ответе create_booking есть prepay — скажи клиенту сумму предоплаты и как её внести (prepay.how); "
     "запись подтвердят после оплаты. "
+    "Придут несколько человек ВМЕСТЕ на одно время (пара, подруги, мама с дочкой) — guests=N в find_booking_slots "
+    "и в create_booking (имена — guest_names, разные услуги — guest_services): каждому свой мастер, записываешь сам. "
+    "После записи с предоплатой отправь QR из prepay.qr_file_id (это файл салона) и попроси прислать сюда чек. "
+    "Клиент прислал чек — check_prepay_receipt(file_id): код сам сверит получателя, сумму и дату. "
+    "Нет prepay.qr_file_id — реквизиты только из prepay.how, свои не придумывай. "
     "Нет подходящего времени — предложи лист ожидания (add_to_waitlist): освободится — клиенту придёт сообщение. "
     "Клиент ответил на «освободилось время» из листа ожидания — answer_waitlist_offer. "
     "Подтверждать визиты звонком — только если так сказано в инструкции владельца или он попросил в чате: "
@@ -298,8 +317,11 @@ async def _execute(tool_name: str, args: Dict[str, Any], context: Dict[str, Any]
         if tool_name == "find_booking_slots":
             res = _match_resource(db, user.id, args.get("master"))
             count = max(1, min(int(args.get("count") or 3), 8))
-            if len(_service_queries(args)) > 1:
+            guests = _guests(args)
+            if len(_service_queries(args)) > 1 and guests == 1:
                 return _visit_slots(db, user, args, res, count, names)
+            if guests > 1:
+                return _group_slots(db, user, args, guests, count)
             service = bs.find_service(db, user.id, None, args.get("service")) if args.get("service") else None
             rid = res.id if res else None
             wish = bs.parse_time_wish(args.get("time"))
@@ -337,6 +359,8 @@ async def _execute(tool_name: str, args: Dict[str, Any], context: Dict[str, Any]
             return json.dumps(out, ensure_ascii=False)
         if tool_name == "create_booking":
             return _create(db, user, args, context, names)
+        if tool_name == "check_prepay_receipt":
+            return _prepay_receipt.run(db, user, args, context)
         if tool_name == "reschedule_booking":
             return _reschedule(db, user, args, context, names)
         if tool_name == "cancel_booking":
@@ -425,6 +449,62 @@ class _Refusal(Exception):
         self.message, self.extra = message, extra
 
 
+def _guests(args: Dict[str, Any]) -> int:
+    try:
+        n = int(args.get("guests") or 1)
+    except (TypeError, ValueError):
+        n = 1
+    gs = args.get("guest_services")
+    if isinstance(gs, list) and len([x for x in gs if str(x).strip()]) > 1:
+        n = max(n, len([x for x in gs if str(x).strip()]))
+    return max(1, min(n, MAX_GUESTS))
+
+
+def _group_slots(db: Session, user, args: Dict[str, Any], guests: int, count: int) -> str:
+    """Группа на одно время (пара, подруги): только времена, где свободно не меньше guests мастеров.
+    Одна услуга на всех — точная проверка у каждого гостя будет на create_booking."""
+    queries = _guest_service_queries(args, guests)
+    service = bs.find_service(db, user.id, None, queries[0]) if queries and queries[0] else None
+    if queries and queries[0] and service is None:
+        raise bs.BookingError(f"Не нашёл услугу «{queries[0]}» в прайсе — уточни у клиента (get_services — весь прайс)")
+    wish = bs.parse_time_wish(args.get("time"))
+    around = bs.nearest_slots(db, user, service, None, args.get("date"), count=200, wish=None)
+    fit = [x for x in around if len(x.get("resources") or []) >= guests]
+    if args.get("date"):            # клиент назвал день — сначала этот день, иначе ближайшие следующие
+        want = bs.parse_day(args.get("date")).isoformat()
+        fit = [x for x in fit if str(x.get("day")) == want] or fit
+    if args.get("all_day") and fit:
+        day = fit[0].get("day")
+        slots = [x for x in fit if x.get("day") == day]
+    elif wish and fit:
+        day = fit[0].get("day")
+        same = [x for x in fit if x.get("day") == day]
+        slots = [x for x in same if bs.fits_wish(x["start"], wish)][:count] or bs.near_wish(same, wish, count)
+    else:
+        slots = fit[:count]
+    db.commit()
+    out = {"ok": True, "guests": guests, "service": bs.service_to_dict(service) if service else None,
+           "slots": [{"start": x["start"], "label": x["label"], "time": bs.to_local(bs.parse_start(x["start"])).strftime("%H:%M"),
+                      "free_masters": len(x.get("resources") or [])} for x in slots]}
+    if args.get("all_day") and slots:
+        out["day_list"] = "\n".join(x["time"] for x in out["slots"])
+    if not slots:
+        out["note"] = (f"Времени, где свободно сразу {guests} мастера, в ближайшие 2 недели нет — предложи другой день "
+                       "или передай администратору (notify_owner_handoff)")
+    else:
+        out["note"] = f"На каждое из этих времён свободно не меньше {guests} мастеров — можно записать всех вместе"
+    return json.dumps(out, ensure_ascii=False)
+
+
+def _guest_service_queries(args: Dict[str, Any], guests: int) -> List[str]:
+    """Услуга каждого гостя: guest_services по порядку, иначе одна услуга на всех."""
+    gs = [str(x).strip() for x in (args.get("guest_services") or []) if str(x).strip()] \
+        if isinstance(args.get("guest_services"), list) else []
+    base = _service_queries(args)
+    one = base[0] if base else (gs[0] if gs else "")
+    return [(gs[i] if i < len(gs) else one) for i in range(guests)]
+
+
 def _service_queries(args: Dict[str, Any]) -> List[str]:
     raw = args.get("services")
     items = [str(x).strip() for x in raw if str(x).strip()] if isinstance(raw, list) else []
@@ -490,45 +570,77 @@ def _day_words(dt) -> str:
     return f"{_WEEKDAYS[loc.weekday()].capitalize()}, {loc.day} {_MONTHS[loc.month - 1]}{extra}"
 
 
+def _is_beauty(user) -> bool:
+    try:
+        from backend.services.plan_catalog import is_beauty_user
+        return is_beauty_user(user)
+    except Exception:
+        return False
+
+
+# Салону (Voksy Beauty) итог записи — в оформлении, как пишет администратор: строка на пункт со значком.
+_CARD_ICONS = {"Услуга": "💆", "Мастер": "👤", "Стоимость": "💰", "Когда": "📅", "Итого": "💰", "Предоплата": "💳",
+               "Адрес": "📍", "Гостей": "👥"}
+
+
+def _dur_text(b) -> str:
+    mins = int((bs._aw(b.end_at) - bs._aw(b.start_at)).total_seconds() // 60)
+    return f"{mins // 60} ч {mins % 60} мин" if mins >= 60 and mins % 60 else (f"{mins // 60} ч" if mins >= 60 else f"{mins} мин")
+
+
+def _price_of(db: Session, user, b) -> str:
+    svc = bs.find_service(db, user.id, b.service_entry_id) if b.service_entry_id else None
+    same = svc is not None and b.price is not None and svc.price is not None and float(b.price) == float(svc.price)
+    return bs.price_text(b.price, getattr(svc, "price_to", None) if same else None,
+                         getattr(svc, "currency", None) or "KGS")
+
+
 def _card(db: Session, user, rows: List[Any], names: Dict[str, str]) -> str:
     """Итог записи целиком — клиенту одним сообщением, строка на пункт."""
     rows = sorted(rows, key=lambda b: b.start_at)
     first, last = rows[0], rows[-1]
-    lines = []
-    for b in rows:
-        svc = bs.find_service(db, user.id, b.service_entry_id) if b.service_entry_id else None
-        mins = int((bs._aw(b.end_at) - bs._aw(b.start_at)).total_seconds() // 60)
-        dur = f"{mins // 60} ч {mins % 60} мин" if mins >= 60 and mins % 60 else (f"{mins // 60} ч" if mins >= 60 else f"{mins} мин")
-        lines.append(f"Услуга: {b.service_title or 'визит'} ({dur})")
-        master = names.get(str(b.resource_id)) if b.resource_id else None
-        if master and len(rows) > 1:
-            lines.append(f"Мастер: {master}")
-        same = svc is not None and b.price is not None and svc.price is not None and float(b.price) == float(svc.price)
-        price = bs.price_text(b.price, getattr(svc, "price_to", None) if same else None,
-                              getattr(svc, "currency", None) or "KGS")
-        if price and len(rows) > 1:
-            lines.append(f"Стоимость: {price}")
-    lines.append(f"Когда: {_day_words(first.start_at)}, {bs.to_local(first.start_at).strftime('%H:%M')}–"
-                 f"{bs.to_local(last.end_at).strftime('%H:%M')}")
-    if len(rows) == 1:
-        master = names.get(str(first.resource_id)) if first.resource_id else None
-        if master:
-            lines.append(f"Мастер: {master}")
-        svc = bs.find_service(db, user.id, first.service_entry_id) if first.service_entry_id else None
-        same = svc is not None and first.price is not None and svc.price is not None and float(first.price) == float(svc.price)
-        price = bs.price_text(first.price, getattr(svc, "price_to", None) if same else None,
-                              getattr(svc, "currency", None) or "KGS")
-        if price:
-            lines.append(f"Стоимость: {price}")
-    elif any(b.price for b in rows):
-        lines.append(f"Итого: {bs._num(sum(float(b.price or 0) for b in rows))} сом")
+    lines: List[tuple] = []
+    group = len(rows) > 1 and all(bs._aw(b.start_at) == bs._aw(first.start_at) for b in rows)
+    if group:
+        lines.append(("Гостей", f"{len(rows)}, все вместе в одно время"))
+        titles = {}
+        for b in rows:
+            key = f"{b.service_title or 'визит'} ({_dur_text(b)})"
+            titles[key] = titles.get(key, 0) + 1
+        for key, n in titles.items():
+            lines.append(("Услуга", key + (f" × {n}" if n > 1 else "")))
+        lines.append(("Когда", f"{_day_words(first.start_at)}, {bs.to_local(first.start_at).strftime('%H:%M')}"))
+        if any(b.price for b in rows):
+            lines.append(("Итого", f"{bs._num(sum(float(b.price or 0) for b in rows))} сом"))
+    else:
+        for b in rows:
+            lines.append(("Услуга", f"{b.service_title or 'визит'} ({_dur_text(b)})"))
+            master = names.get(str(b.resource_id)) if b.resource_id else None
+            if master and len(rows) > 1:
+                lines.append(("Мастер", master))
+            price = _price_of(db, user, b)
+            if price and len(rows) > 1:
+                lines.append(("Стоимость", price))
+        lines.append(("Когда", f"{_day_words(first.start_at)}, {bs.to_local(first.start_at).strftime('%H:%M')}–"
+                               f"{bs.to_local(last.end_at).strftime('%H:%M')}"))
+        if len(rows) == 1:
+            master = names.get(str(first.resource_id)) if first.resource_id else None
+            if master:
+                lines.append(("Мастер", master))
+            price = _price_of(db, user, first)
+            if price:
+                lines.append(("Стоимость", price))
+        elif any(b.price for b in rows):
+            lines.append(("Итого", f"{bs._num(sum(float(b.price or 0) for b in rows))} сом"))
     prepay = sum(float(b.prepay_amount or 0) for b in rows)
     if prepay:
-        lines.append(f"Предоплата: {bs._num(prepay)} сом")
+        lines.append(("Предоплата", f"{bs._num(prepay)} сом"))
     address = bs.settings_of(bs.get_page(db, user, create=False)).get("address") or ""
     if address:
-        lines.append(f"Адрес: {address}")
-    return "\n".join(lines)
+        lines.append(("Адрес", address))
+    if _is_beauty(user):
+        return "\n".join(f"{_CARD_ICONS.get(k, '▫️')} {k}: {v}" for k, v in lines)
+    return "\n".join(f"{k}: {v}" for k, v in lines)
 
 
 def _channel(context: Dict[str, Any]) -> Optional[str]:
@@ -539,6 +651,18 @@ def _do_create(db: Session, user, p: Dict[str, Any]) -> List[Any]:
     common = dict(client_name=p.get("client_name"), client_phone=p.get("client_phone"),
                   contact_id=p.get("contact_id"), source="bot", channel=p.get("channel"), note=p.get("note"))
     items = p.get("items") or []
+    if p.get("group"):
+        # Группа на одно время: каждому гостю — своя запись и свой свободный мастер (всё или ничего:
+        # не нашлось мастера одному — BookingError, транзакция откатывается целиком).
+        rows, names_in = [], p.get("guest_names") or []
+        base = (p.get("client_name") or "").strip()
+        for i, it in enumerate(items):
+            guest = names_in[i] if i < len(names_in) else (base if i == 0 else (f"{base}, гость {i + 1}" if base else f"Гость {i + 1}"))
+            note = f"Группа из {len(items)} — вместе на одно время" + (f". {p.get('note')}" if p.get("note") else "")
+            rows.append(bs.create_booking(db, user, start=p["start"], service_id=it.get("service_id"),
+                                          resource_id=it.get("resource_id"),
+                                          **dict(common, client_name=guest or None, note=note)))
+        return rows
     if len(items) > 1:
         return bs.create_visit(db, user, items, p["start"], **common)
     it = items[0] if items else {}
@@ -572,6 +696,39 @@ def _summary(db: Session, user, rows: List[Any], names: Dict[str, str]) -> Dict[
             "bookings": [bs.booking_to_dict(b, names) for b in rows]}
 
 
+def prepay_qr_file(db: Session, user_id) -> Optional[Dict[str, Any]]:
+    """QR для предоплаты из файлов агента (то, что салон загрузил сам): картинка, в названии или описании —
+    «QR», «кюар», «предоплат» или «оплат». Бот отправляет именно этот файл, а не придумывает реквизиты."""
+    try:
+        from sqlalchemy import or_
+        from backend.models.agent_file import AgentFile
+        pats = ["%qr%", "%кюар%", "%предоплат%", "%оплат%"]
+        conds = []
+        for col in (AgentFile.title, AgentFile.filename, AgentFile.description):
+            conds += [col.ilike(p) for p in pats]
+        row = (db.query(AgentFile).filter(AgentFile.user_id == user_id, AgentFile.kind.in_(("image", "document")),
+                                          AgentFile.source.in_(("library", "upload")), or_(*conds))
+               .order_by(AgentFile.created_at.desc()).first())
+        if row is None:
+            return None
+        return {"file_id": str(row.id), "title": row.title or row.filename}
+    except Exception as e:
+        db.rollback()
+        logger.warning(f"[BOOKING-TOOLS] qr lookup failed: {e}")
+        return None
+
+
+def _prepay_block(db: Session, user, amount) -> Dict[str, Any]:
+    out: Dict[str, Any] = {"amount": amount, "how": _prepay_how(db, user)}
+    qr = prepay_qr_file(db, user.id)
+    if qr:
+        out["qr_file_id"] = qr["file_id"]
+        out["qr_hint"] = ("Отправь клиенту ЭТОТ файл (whatsapp_send_file / telegram_send_file / instagram_send_file, "
+                          f"file_id={qr['file_id']}) с подписью: сумма предоплаты и «пришлите сюда чек». "
+                          "Другие реквизиты не придумывай.")
+    return out
+
+
 def _prepay_how(db: Session, user) -> str:
     return (bs.settings_of(bs.get_page(db, user, create=False)).get("prepay_info")
             or "Реквизиты для оплаты пришлёт администратор")
@@ -592,7 +749,7 @@ def _done(db: Session, user, rows, names) -> str:
            "say": "Записал: " + summ["text"], "card": summ["card"],
            "next": "Запись создана. Подтверди клиенту одной строкой и отправь card целиком (что, когда, где)."}
     if summ["prepay"]:
-        out["prepay"] = {"amount": summ["prepay"], "how": _prepay_how(db, user)}
+        out["prepay"] = _prepay_block(db, user, summ["prepay"])
     return json.dumps(out, ensure_ascii=False)
 
 
@@ -628,12 +785,25 @@ def _create(db: Session, user, args, context, names) -> str:
     if not args.get("start"):
         raise bs.BookingError("Укажи start — время из find_booking_slots")
     res = _match_resource(db, user.id, args.get("master"))
-    items = _resolve_items(db, user, args, res) if _service_queries(args) else []
+    guests = _guests(args)
+    group = guests > 1
+    if group:
+        items = []
+        for q in _guest_service_queries(args, guests):
+            svc = bs.find_service(db, user.id, None, q) if q else None
+            if q and svc is None:
+                raise bs.BookingError(f"Не нашёл услугу «{q}» в прайсе — уточни у клиента (get_services — весь прайс)")
+            items.append({"service_id": str(svc.id) if svc else None})
+    else:
+        items = _resolve_items(db, user, args, res) if _service_queries(args) else []
     if not items and res is not None:
         items = [{"service_id": None, "resource_id": str(res.id)}]
+    names_in = [str(x).strip()[:80] for x in (args.get("guest_names") or []) if str(x).strip()] \
+        if isinstance(args.get("guest_names"), list) else []
     payload = {"start": args.get("start"), "items": items, "contact_id": contact_id,
-               "client_name": args.get("client_name"), "client_phone": args.get("client_phone"),
-               "note": args.get("note"), "channel": _channel(context)}
+               "client_name": args.get("client_name") or (names_in[0] if names_in else None),
+               "client_phone": args.get("client_phone"),
+               "note": args.get("note"), "channel": _channel(context), "group": group, "guest_names": names_in}
     if not two_step:
         rows = _do_create(db, user, payload)
         db.commit()
