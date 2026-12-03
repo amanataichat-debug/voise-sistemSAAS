@@ -1,0 +1,277 @@
+"""Голоса библиотеки Gemini 4 Live: найти (кыргызские, русские…), послушать, открыть владельцам. Render Shell.
+
+У Gemini 4 Live больше 2000 готовых голосов (у 3.8 — 30). Кабинет показывает 30 классических + те, что открыты
+здесь (таблица gemini_library_voices, реестр backend/services/gemini_voices.py, видно всем воркерам через минуту).
+
+    python scripts/gemini_voices.py --find --lang ky              # голоса библиотеки на кыргызском
+    python scripts/gemini_voices.py --find --lang ru --gender female --search warm
+    python scripts/gemini_voices.py --find --lang ky --lang kk --lang ru   # несколько языков подряд
+    python scripts/gemini_voices.py --sample NAME --lang ky        # послушать: голос говорит фразу (ссылка на 7 дней)
+    python scripts/gemini_voices.py --sample NAME --text "Саламатсызбы! …"
+    python scripts/gemini_voices.py --add NAME [NAME …]            # открыть владельцам (данные голоса — из библиотеки)
+    python scripts/gemini_voices.py --add NAME --title "Айзада — Бишкек" --gender f
+    python scripts/gemini_voices.py --auto ky --max 12             # открыть все кыргызские голоса (до 12)
+    python scripts/gemini_voices.py --list                         # открытые голоса
+    python scripts/gemini_voices.py --disable NAME                 # скрыть из кабинета (карточки с ним → Aoede)
+
+Ключ — GEMINI_API_KEY (или --key). Язык фильтра — BCP-47, как в таблице языков Live API (ky, ru, kk …); Google
+сравнивает его точно, поэтому «ru» и «ru-RU» — разные запросы: если пусто, попробуйте второй вариант.
+"""
+import argparse
+import asyncio
+import base64
+import io
+import json
+import os
+import sys
+import time
+import wave
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+import backend.core.config  # noqa: F401,E402  — первым: иначе цикл импортов backend.core ↔ backend.db
+
+from backend.services import gemini_voices as gv  # noqa: E402
+
+WS_URL = ("wss://generativelanguage.googleapis.com/ws/"
+          "google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent")
+SAMPLE_TEXT = {
+    "ky": "Саламатсызбы! Мен сиздин жардамчыңызмын. Сизге ыңгайлуу убакытка жазып берейин: эртең саат беште болобу?",
+    "ru": "Здравствуйте! Я ваш помощник. Давайте подберу удобное время: завтра в пять вечера подойдёт?",
+}
+
+
+def _key(args) -> str:
+    key = args.key or os.getenv("GEMINI_API_KEY", "")
+    if not key:
+        print("Нет ключа: задайте GEMINI_API_KEY или --key")
+        sys.exit(1)
+    return key
+
+
+def _line(v) -> str:
+    g = {"f": "жен.", "m": "муж."}.get(v.get("gender"), "—")
+    extra = ", ".join(x for x in (v.get("accent"), v.get("persona"), v.get("pitch")) if x)
+    desc = (v.get("description") or "").replace("\n", " ")[:90]
+    return (f"  {v['name']:<24} {g:<5} {v.get('language_code') or '—':<7} {v.get('region_code') or '':<4} "
+            f"{v.get('title') or '':<20} {extra:<28} {desc}")
+
+
+def find(args) -> list:
+    key = _key(args)
+    langs = args.lang or [None]
+    found = []
+    for lang in langs:
+        try:
+            voices = gv.list_library(key, language_code=lang, gender=args.gender, search=args.search,
+                                     accent=args.accent, voice_type=args.type)
+        except Exception as exc:
+            print(f"ПРОВАЛ: {exc}")
+            continue
+        print(f"\nЯзык {lang or 'любой'}: голосов {len(voices)}"
+              + (f" (показаны первые {args.limit})" if len(voices) > args.limit else ""))
+        for v in voices[:args.limit]:
+            print(_line(v))
+        found += voices
+    if args.lang and not found:
+        print("\nПусто. Попробуйте код с регионом (ru-RU, ky-KG) или без фильтра языка с --search.")
+    return found
+
+
+def _lookup(key: str, name: str) -> dict:
+    """Данные голоса из библиотеки по имени (поиск по имени; точное совпадение — первым)."""
+    try:
+        for v in gv.list_library(key, search=name, voice_type="", max_pages=3):
+            if v["name"].lower() == name.lower():
+                return v
+    except Exception as exc:
+        print(f"  (данные голоса {name} не получены: {exc})")
+    return {"name": name}
+
+
+def _session():
+    from backend.db.session import SessionLocal
+    return SessionLocal()
+
+
+def add(args, names) -> None:
+    from backend.models.gemini_voice import GeminiLibraryVoice
+    key = _key(args)
+    db = _session()
+    try:
+        for name in names:
+            if gv.is_classic(name):
+                print(f"  {name}: классический голос — уже есть в кабинете")
+                continue
+            v = _lookup(key, name)
+            row = db.query(GeminiLibraryVoice).filter(GeminiLibraryVoice.voice_name.ilike(v["name"])).first()
+            if row is None:
+                row = GeminiLibraryVoice(voice_name=v["name"])
+                db.add(row)
+            row.title = args.title or row.title or v.get("title") or None
+            row.gender = (args.gender or "")[:1].lower() or v.get("gender") or row.gender or None
+            row.language_code = v.get("language_code") or row.language_code
+            row.accent = v.get("accent") or row.accent
+            row.description = v.get("description") or row.description
+            row.active = True
+            print(f"  открыт: {_line({**v, 'title': row.title, 'gender': row.gender})}")
+        db.commit()
+    finally:
+        db.close()
+    gv.invalidate()
+    print("Готово: в кабинете голоса появятся в течение минуты (Voksy Live Go → голос).")
+
+
+def auto(args) -> None:
+    key = _key(args)
+    voices = gv.list_library(key, language_code=args.auto, gender=args.gender, search=args.search,
+                             voice_type="prebuilt")
+    names = [v["name"] for v in voices if not gv.is_classic(v["name"])][:args.max]
+    if not names:
+        print(f"Голосов на языке {args.auto} в библиотеке нет")
+        return
+    print(f"Открываю {len(names)} голосов на {args.auto}:")
+    add(args, names)
+
+
+def list_open() -> None:
+    from backend.models.gemini_voice import GeminiLibraryVoice
+    db = _session()
+    try:
+        rows = db.query(GeminiLibraryVoice).order_by(GeminiLibraryVoice.id).all()
+        if not rows:
+            print("Голосов библиотеки в кабинете нет — только 30 классических")
+        for r in rows:
+            print(("  " if r.active else "  [скрыт] ") + _line({"name": r.voice_name, "title": r.title or "",
+                  "gender": r.gender, "language_code": r.language_code, "accent": r.accent,
+                  "description": r.description}))
+    finally:
+        db.close()
+
+
+def disable(names) -> None:
+    from backend.models.gemini_voice import GeminiLibraryVoice
+    db = _session()
+    try:
+        for name in names:
+            row = db.query(GeminiLibraryVoice).filter(GeminiLibraryVoice.voice_name.ilike(name)).first()
+            if row is None:
+                print(f"  {name}: такого открытого голоса нет")
+                continue
+            row.active = False
+            print(f"  {name}: скрыт (карточки с этим голосом говорят голосом по умолчанию)")
+        db.commit()
+    finally:
+        db.close()
+    gv.invalidate()
+
+
+async def sample(args) -> None:
+    """Открыть сессию gemini-4-live с голосом и языком, попросить сказать фразу дословно, сохранить WAV."""
+    import websockets
+    key = _key(args)
+    lang = (args.lang or ["ky"])[0]
+    text = args.text or SAMPLE_TEXT.get(lang.split("-")[0], SAMPLE_TEXT["ru"])
+    speech = {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": args.sample}}}
+    if lang:
+        speech["languageCode"] = lang
+    setup = {"model": f"models/{args.model}",
+             "generationConfig": {"responseModalities": ["AUDIO"], "speechConfig": speech},
+             "systemInstruction": {"parts": [{"text": "Ты диктор. Произноси присланную фразу дословно, живым "
+                                                      "разговорным голосом, без комментариев."}]},
+             "outputAudioTranscription": {}}
+    async with websockets.connect(f"{WS_URL}?key={key}", max_size=15 * 1024 * 1024, open_timeout=20) as ws:
+        await ws.send(json.dumps({"setup": setup}))
+        try:
+            first = json.loads(await asyncio.wait_for(ws.recv(), timeout=15))
+        except websockets.exceptions.ConnectionClosed as exc:
+            print(f"ПРОВАЛ: Google закрыл сессию: код {exc.code}, «{exc.reason}»")
+            return
+        if "setupComplete" not in first:
+            print(f"ПРОВАЛ: {json.dumps(first, ensure_ascii=False)[:300]}")
+            return
+        await ws.send(json.dumps({"realtimeInput": {"text": f"Скажи дословно: {text}"}}))
+        pcm, said, started, first_at = b"", "", time.time(), None
+        while time.time() - started < 30:
+            try:
+                msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=30))
+            except (asyncio.TimeoutError, websockets.exceptions.ConnectionClosed):
+                break
+            sc = msg.get("serverContent") or {}
+            for part in (sc.get("modelTurn") or {}).get("parts", []):
+                data = (part.get("inlineData") or {}).get("data")
+                if data:
+                    pcm += base64.b64decode(data)
+                    first_at = first_at or time.time() - started
+            said += (sc.get("outputTranscription") or {}).get("text", "")
+            if sc.get("turnComplete"):
+                break
+    if not pcm:
+        print("Звука нет")
+        return
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(24000)
+        w.writeframes(pcm)
+    name = f"{args.sample}-{lang}-{int(time.time())}.wav"
+    path = os.path.join(args.out, name)
+    os.makedirs(args.out, exist_ok=True)
+    with open(path, "wb") as f:
+        f.write(buf.getvalue())
+    print(f"Голос {args.sample}, язык {lang}: {len(pcm) / 48000:.1f} с звука, первый звук через {first_at:.2f} с")
+    print(f"Сказал: «{said.strip()}»")
+    print(f"Файл: {path}")
+    try:
+        from backend.services.r2_storage import R2StorageService as R2
+        if R2.objects_available():
+            r2_key = f"bench/gemini-voices/{name}"
+            if await R2.put_object(r2_key, buf.getvalue(), "audio/wav"):
+                print(f"Послушать (7 дней): {R2.presigned_url(r2_key, 7 * 24 * 3600, filename=name)}")
+    except Exception as exc:
+        print(f"(ссылка не создана: {exc})")
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--key", default="")
+    ap.add_argument("--find", action="store_true", help="искать голоса в библиотеке Google")
+    ap.add_argument("--lang", action="append", help="язык BCP-47 (ky, ru, kk …); можно несколько раз")
+    ap.add_argument("--gender", choices=["female", "male", "neutral", "f", "m"])
+    ap.add_argument("--search", help="подстрока в имени или описании голоса")
+    ap.add_argument("--accent")
+    ap.add_argument("--type", default="prebuilt", help="prebuilt (по умолчанию) | replicated | prompted")
+    ap.add_argument("--limit", type=int, default=60)
+    ap.add_argument("--sample", metavar="NAME", help="озвучить фразу этим голосом")
+    ap.add_argument("--text")
+    ap.add_argument("--model", default=os.getenv("GEMINI_LIVE_MODEL", "gemini-4-live"))
+    ap.add_argument("--out", default="/tmp/gemini-voices")
+    ap.add_argument("--add", nargs="+", metavar="NAME")
+    ap.add_argument("--title")
+    ap.add_argument("--auto", metavar="LANG")
+    ap.add_argument("--max", type=int, default=12)
+    ap.add_argument("--list", action="store_true")
+    ap.add_argument("--disable", nargs="+", metavar="NAME")
+    args = ap.parse_args()
+    if args.gender in ("f", "m"):
+        args.gender = {"f": "female", "m": "male"}[args.gender]
+
+    if args.find:
+        find(args)
+    elif args.sample:
+        asyncio.run(sample(args))
+    elif args.add:
+        add(args, args.add)
+    elif args.auto:
+        auto(args)
+    elif args.list:
+        list_open()
+    elif args.disable:
+        disable(args.disable)
+    else:
+        ap.print_help()
+
+
+if __name__ == "__main__":
+    main()

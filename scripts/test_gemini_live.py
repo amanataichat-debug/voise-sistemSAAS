@@ -2,7 +2,8 @@
 """
 Проверка Gemini Live из Render Shell: ключ, список Live-моделей, настройка сессии, звук в ответ.
 
-    python scripts/test_gemini_live.py                  # ключ GEMINI_API_KEY, модель GEMINI_LIVE_MODEL
+    python scripts/test_gemini_live.py                  # ключ GEMINI_API_KEY, модель GEMINI_LIVE_MODEL (gemini-4-live)
+    python scripts/test_gemini_live.py --model gemini-4-live --model gemini-3.8-live   # сравнить новую и запасную
     python scripts/test_gemini_live.py --model NAME     # другая модель (можно несколько раз)
     python scripts/test_gemini_live.py --key AIza...    # ключ из аргумента
 
@@ -94,8 +95,22 @@ def setups(model, voice):
     # Поля для долгих звонков (лимит сессии без них ~15 мин аудио / ~10 мин соединения). В приложение они НЕ
     # включены, пока этот вариант не пройдёт на вашем ключе: принято → можно включать, отклонено → видна причина.
     long_calls = {**app_like, "sessionResumption": {}, "contextWindowCompression": {"slidingWindow": {}}}
-    return [("минимальная", base), ("+ транскрипция", with_tr), ("как в приложении (VAD + промпт)", app_like),
-            ("долгие звонки (sessionResumption + contextWindowCompression)", long_calls)]
+    out = [("минимальная", base), ("+ транскрипция", with_tr), ("как в приложении (VAD + промпт)", app_like),
+           ("долгие звонки (sessionResumption + contextWindowCompression)", long_calls)]
+    if model.startswith("gemini-4"):
+        # Gemini 4 Live (03.12.2026): язык и акцент голоса + всё, что шлёт карточка (функция BLOCKING, языки текста)
+        def with_lang(code):
+            gen = {**long_calls["generationConfig"],
+                   "speechConfig": {**long_calls["generationConfig"]["speechConfig"], "languageCode": code}}
+            return {**long_calls, "generationConfig": gen}
+        card = {**with_lang("ky"), "inputAudioTranscription": {"languageCodes": ["ru", "ky"]},
+                "tools": [{"function_declarations": [{
+                    "name": "search_knowledge_base", "description": "Поиск по базе знаний компании",
+                    "parameters": {"type": "object", "properties": {"query": {"type": "string"}}, "required": ["query"]},
+                    "behavior": "BLOCKING"}]}]}
+        out += [("4 Live: язык голоса ky", with_lang("ky")), ("4 Live: язык голоса ru", with_lang("ru")),
+                ("4 Live: как у карточки (ky + функция BLOCKING + языки текста ru,ky)", card)]
+    return out
 
 
 async def connect(key):
@@ -190,7 +205,7 @@ async def main():
     if not args.key:
         print("Нет ключа: задайте GEMINI_API_KEY или --key")
         return 1
-    models = args.model or [os.getenv("GEMINI_LIVE_MODEL", "gemini-3.8-live")]
+    models = args.model or [os.getenv("GEMINI_LIVE_MODEL", "gemini-4-live")]
     print(f"Ключ {args.key[:6]}…{args.key[-4:]}, проверяем модели: {', '.join(models)}")
     live = list_models(args.key)
     if live is not None:

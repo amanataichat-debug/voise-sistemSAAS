@@ -1,6 +1,20 @@
 # backend/websockets/gemini_client.py
 """
-Клиент Google Gemini Live API (v2.0) — модель gemini-3.8-live.
+Клиент Google Gemini Live API (v2.1) — модель gemini-4-live (с 03.12.2026; запасная — gemini-3.8-live).
+
+Gemini 4 Live (`gemini-4-live`, 02.12.2026, stable): тот же протокол и тот же жизненный цикл turnComplete, что у 3.8,
+если рассуждения не включать (thinkingLevel не передаётся = MINIMAL: первый звук в 3+ раза быстрее, функции BLOCKING
+и scheduling работают). Что поменялось и как мы это используем (справочник: docs/gemini_live_4_reference.md):
+- `speechConfig.languageCode` — язык и акцент голоса. Без него готовые голоса звучат с американским акцентом (en-US),
+  и он перебивает указания промпта. Передаём язык карточки (`ky` / `ru`, gemini_voices.speech_language_code);
+  Google не принял — повтор без поля.
+- Больше 2000 готовых голосов (у 3.8 — 30); выбранные голоса библиотеки — services/gemini_voices.py. Голос не
+  принят или модель не открылась на ключе — звонок идёт на gemini-3.8-live с классическим голосом того же рода.
+- Телефон 8 кГц (`audio/pcm;rate=8000`) — у 4 Live детектор речи, настроенный под шумную линию, короткие «да/нет»
+  и перебивания: звук оператора уходит в Gemini как есть, 8 кГц (handler_gemini_live, GEMINI_PHONE_8K).
+- Рассуждения по желанию: GEMINI_4_THINKING_LEVEL = low | medium | high (по умолчанию нет). С ними функции только
+  NON_BLOCKING и без scheduling, конец задачи — serverContent.interactionStatus = IDLE (не проверено на звонке).
+- Старые Gemini-ассистенты (не карточки, без ожидания ответа на setup и без отката) остаются на gemini-3.8-live.
 
 Протокол: WebSocket BidiGenerateContent (v1beta), первое сообщение `setup`,
 готовность — `setupComplete`. Аудио PCM16 16 кГц на вход (`realtimeInput.audio`),
@@ -50,13 +64,23 @@ logger = get_logger(__name__)
 
 DEFAULT_VOICE = "Aoede"
 STABLE_LIVE_MODEL = "gemini-3.8-live"   # запасная модель, если выбранная в env не открылась
-GEMINI_LIVE_MODEL = getattr(settings, "GEMINI_LIVE_MODEL", None) or "gemini-3.8-live"
+GEMINI_LIVE_MODEL = getattr(settings, "GEMINI_LIVE_MODEL", None) or "gemini-4-live"
+
+
+def is_gemini4(model: Optional[str]) -> bool:
+    """Gemini 4 Live (и её будущие версии), но не модель перевода gemini-4-live-translate."""
+    m = (model or "").lower().replace("models/", "")
+    return m.startswith("gemini-4") and "live" in m and "translate" not in m
 # Как модель озвучивает результат асинхронной функции: WHEN_IDLE — договорить и
 # затем озвучить, INTERRUPT — сразу, SILENT — молча учесть.
 def language_note_for_gemini(language: str) -> str:
     from backend.websockets.voice_hints import language_note
     return language_note(language)
 
+
+# Новая модель (gemini-4-live) не открылась на ключе → столько секунд звонки воркера сразу идут на STABLE_LIVE_MODEL
+NEW_MODEL_DOWN_SECONDS = 600
+_MODEL_DOWN: Dict[Any, float] = {}
 
 # Уровни «расширенных» полей setup для долгих звонков (если Google отверг setup — спускаемся ниже)
 EXTRAS_NONE, EXTRAS_BASIC, EXTRAS_FULL = 0, 1, 2
@@ -74,13 +98,32 @@ def input_transcription_languages() -> List[str]:
 
 
 def thinking_level(model: str) -> Optional[str]:
-    """Уровень рассуждений — ТОЛЬКО для gemini-3.8-live-extended-thinking (у gemini-3.8-live поле thinking_level
-    не поддерживается, docs/gemini_live_3_8_reference.md). env GEMINI_THINKING_LEVEL: low (по умолчанию) | medium | high.
-    Больше рассуждений = умнее ответы, но дольше пауза перед ответом."""
-    if "thinking" not in (model or "").lower():
+    """Уровень рассуждений, который уходит в generationConfig.thinkingConfig.thinkingLevel (None — поле не шлём).
+
+    - gemini-3.8-live-extended-thinking: поле ОБЯЗАТЕЛЬНО, env GEMINI_THINKING_LEVEL: low (по умолчанию) | medium | high.
+    - gemini-4-live: по желанию, env GEMINI_4_THINKING_LEVEL: minimal (по умолчанию — поле не шлём: самый быстрый ответ,
+      функции BLOCKING) | low | medium | high (умнее, но функции только NON_BLOCKING и пауза перед ответом дольше).
+    - gemini-3.8-live: поля нет (docs/gemini_live_3_8_reference.md)."""
+    m = (model or "").lower()
+    if is_gemini4(m):
+        level = os.getenv("GEMINI_4_THINKING_LEVEL", "minimal").strip().lower()
+        return level.upper() if level in ("low", "medium", "high") else None
+    if "thinking" not in m:
         return None
     level = os.getenv("GEMINI_THINKING_LEVEL", "low").strip().lower()
     return level.upper() if level in ("low", "medium", "high") else "LOW"
+
+
+_SPEECH_LANG_RE = re.compile(r"(speech_?config[^,;]*language|language_?code(?!s)|unsupported language|"
+                             r"language .{0,20}not supported)")
+
+
+def about_speech_language(reason: str) -> bool:
+    """Отказ Google про speechConfig.languageCode (а не про языки транскрипции inputAudioTranscription.languageCodes)."""
+    r = (reason or "").lower()
+    if any(k in r for k in ("inputaudiotranscription", "input_audio_transcription", "languagecodes", "language_codes")):
+        return False
+    return bool(_SPEECH_LANG_RE.search(r))
 
 
 # Схема параметров функций для Gemini: он принимает только подмножество OpenAPI. Любое чужое поле (examples,
@@ -242,6 +285,14 @@ class GeminiLiveClient:
         self._initial_extras_level = self.extras_level
         self.sent_transcription_languages: List[str] = []   # что ушло в inputAudioTranscription.languageCodes
         self._model_fallback_done = False   # повтор на стабильной модели уже был (см. connect)
+        # Язык и акцент голоса (speechConfig.languageCode, только gemini-4-live у карточек и помощника владельца):
+        # Google не принял поле → повтор без него (см. _connect_once)
+        self.speech_language_enabled = True
+        self._g4_rejections = 0                            # отказов setup на gemini-4-live (после двух — откат на 3.8)
+        self.speech_language: Optional[str] = None        # язык голоса (ставит хендлер: язык приветствия карточки)
+        self.sent_speech_language: Optional[str] = None   # что ушло в последний setup (для журнала звонка)
+        self.voice_used: Optional[str] = None             # голос последнего setup
+        self.phone_8k = False                             # звук линии оператора уходит в Gemini 8 кГц (ставит хендлер)
         self.setup_closed = False        # Google закрыл сокет в ответ на setup (а не промолчал)
         self.reconnect_count = 0
         self.go_away_seen = 0
@@ -257,7 +308,9 @@ class GeminiLiveClient:
         self.ws = None
         self.is_connected = False
         
-        self.model = GEMINI_LIVE_MODEL
+        # Карточки, помощник владельца и демо (await_setup) — на модели из env (gemini-4-live) с откатом на 3.8.
+        # Старые Gemini-ассистенты не ждут ответа на setup, отката у них нет — остаются на проверенной 3.8.
+        self.model = GEMINI_LIVE_MODEL if await_setup else STABLE_LIVE_MODEL
         self.base_url = "wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent"
         self.gemini_url = f"{self.base_url}?key={self.api_key}"
         
@@ -305,29 +358,66 @@ class GeminiLiveClient:
 
     @property
     def use_blocking_tools(self) -> bool:
-        """BLOCKING-функции, если просили и модель их умеет. gemini-3.8-live-extended-thinking их не принимает
-        (звонок 02.11.2026: «BLOCKING function calls are not supported for this model», код 1007)."""
+        """BLOCKING-функции, если просили и модель их умеет. С рассуждениями (gemini-3.8-live-extended-thinking,
+        gemini-4-live с GEMINI_4_THINKING_LEVEL) их нет (звонок 02.11.2026: «BLOCKING function calls are not supported
+        for this model», код 1007)."""
         return bool(self.blocking_tools) and not thinking_level(self.model)
 
+    @property
+    def audio_in_rate(self) -> int:
+        """Частота звука, который уходит в realtimeInput: 8 кГц — линия оператора на gemini-4-live, иначе 16 кГц."""
+        return 8000 if (self.phone_8k and is_gemini4(self.model)) else 16000
+
+    def _current_voice(self) -> str:
+        return self.voice_override or getattr(self.assistant_config, "voice", None) or DEFAULT_VOICE
+
+    def _key_tag(self) -> str:
+        import hashlib
+        return hashlib.sha256((self.api_key or "").encode()).hexdigest()[:16]
+
     async def connect(self) -> bool:
-        """Подключение к Gemini Live. Если выбранная в env модель (например gemini-3.8-live-extended-thinking)
-        не открылась — один повтор на стабильной gemini-3.8-live: звонок не должен обрываться из-за эксперимента
-        с моделью (01.11.2026: GEMINI_LIVE_MODEL=…extended-thinking → звонок сбросился сразу)."""
+        """Подключение к Gemini Live. Если выбранная в env модель (gemini-4-live, gemini-3.8-live-extended-thinking)
+        не открылась или не приняла голос — один повтор на стабильной gemini-3.8-live с классическим голосом того же
+        рода: звонок не должен обрываться из-за новой модели (01.11.2026: GEMINI_LIVE_MODEL=…extended-thinking →
+        звонок сбросился сразу). Модель не открылась на ключе — следующие звонки этого воркера NEW_MODEL_DOWN_SECONDS
+        сразу идут на 3.8 (без лишней секунды на попытку)."""
+        if (self.await_setup and self.model != STABLE_LIVE_MODEL and not self._model_fallback_done
+                and not self.resume_handle and not self.greeting_sent   # не посреди разговора (reconnect)
+                and _MODEL_DOWN.get((self.model, self._key_tag()), 0) > time.time()):
+            failed_model = self.model
+            self._switch_to_stable(f"Модель {failed_model} недавно не открылась на этом ключе — звонок сразу на "
+                                   f"{STABLE_LIVE_MODEL}")
+            return await self._connect_once()
         ok = await self._connect_once()
         if (ok or not self.await_setup or self.model == STABLE_LIVE_MODEL or self._model_fallback_done
                 or "api key" in (self.connect_error or "").lower()):
             return ok
-        self._model_fallback_done = True
         failed_model, reason = self.model, self.connect_error
+        if "voice" not in (reason or "").lower():   # голос библиотеки не принят — это голос, а не модель
+            _MODEL_DOWN[(failed_model, self._key_tag())] = time.time() + NEW_MODEL_DOWN_SECONDS
+        self._switch_to_stable(f"Модель {failed_model} не открылась ({reason or 'без причины от Google'}); "
+                               f"звонок идёт на {STABLE_LIVE_MODEL}")
+        return await self._connect_once()
+
+    def _switch_to_stable(self, note: str) -> None:
+        """Сессия переходит на gemini-3.8-live: настройки отката — с начала, голос библиотеки → классический."""
+        self._model_fallback_done = True
         self.model = STABLE_LIVE_MODEL
         self.extras_level = self._initial_extras_level
         self.tools_enabled = True
         self.resume_handle = None
         self._pending.clear()
         self.connect_error = None
-        self._note_session(f"Модель {failed_model} не открылась ({reason or 'без причины от Google'}); "
-                           f"звонок идёт на {STABLE_LIVE_MODEL}", "warning")
-        return await self._connect_once()
+        voice_note = ""
+        try:
+            from backend.services import gemini_voices
+            voice = self._current_voice()
+            if not gemini_voices.is_classic(voice):
+                self.voice_override = gemini_voices.classic_for(voice)
+                voice_note = f" (голос {voice} есть только у Gemini 4 Live — вместо него {self.voice_override})"
+        except Exception as e:
+            logger.warning(f"[GEMINI-CLIENT] classic voice fallback skipped: {e}")
+        self._note_session(note + voice_note, "warning")
 
     async def _connect_once(self) -> bool:
         """Establish WebSocket connection to Gemini Live API."""
@@ -368,7 +458,7 @@ class GeminiLiveClient:
             logger.info(f"[GEMINI-CLIENT] Model: {self.model}")
 
             # Get settings
-            voice = self.voice_override or getattr(self.assistant_config, "voice", None) or DEFAULT_VOICE
+            voice = self._current_voice()
             system_message = getattr(self.assistant_config, "system_prompt", None) or DEFAULT_SYSTEM_MESSAGE
             if self.voice_hints:
                 # Карточка ElevenLabs на Gemini Live: правило языка (язык карточки = язык приветствия, явная
@@ -442,7 +532,9 @@ class GeminiLiveClient:
 
             if self.await_setup and not await self._wait_setup_reply():
                 await self.close()
-                if (self.setup_closed and (self.extras_level > EXTRAS_NONE or self.tools_enabled or self.resume_handle)
+                language_on = bool(self.sent_speech_language)
+                if (self.setup_closed and (self.extras_level > EXTRAS_NONE or self.tools_enabled or self.resume_handle
+                                           or language_on)
                         and "api key" not in (self.connect_error or "").lower()):
                     # Google закрыл сессию на setup, возможно из-за расширенных полей: пробуем проще
                     rejected = self.connect_error
@@ -450,6 +542,44 @@ class GeminiLiveClient:
                     about_tools = any(k in reason for k in ("tools", "function_declarations", "functiondeclaration", "parameters"))
                     about_extras = any(k in reason for k in ("sessionresumption", "session_resumption", "contextwindow",
                                                              "context_window", "inputaudiotranscription", "input_audio_transcription"))
+                    about_language = language_on and about_speech_language(reason)
+                    if is_gemini4(self.model) and not self._model_fallback_done and not self.resume_handle:
+                        # Новая модель: одна упрощённая попытка, дальше connect() уходит на проверенную gemini-3.8-live
+                        # (её лестница отката своя). Голос или сама модель не приняты — сразу на 3.8.
+                        model_problem = (not about_language and ("voice" in reason or (
+                            "model" in reason and any(k in reason for k in (
+                                "not found", "not supported", "does not exist", "not available", "unsupported")))))
+                        self._g4_rejections += 1
+                        if model_problem or self._g4_rejections > 1:
+                            return False
+                        if about_language:
+                            self.speech_language_enabled = False
+                            self._note_session(f"Google не принял язык голоса {self.sent_speech_language} ({rejected}); "
+                                               f"повторяю без него (акцент голоса — по промпту)", "warning")
+                        elif about_tools and not about_extras:
+                            self.tools_enabled = False
+                            self._note_session(f"Google не принял функции ({rejected}); повторяю без них", "error")
+                        elif about_extras:
+                            self.extras_level = max(EXTRAS_NONE, self.extras_level - 1)
+                            self._note_session(f"Gemini 4 Live не принял поля долгих звонков ({rejected}); повторяю с "
+                                               f"урезанным набором (уровень {self.extras_level})", "warning")
+                        else:
+                            # причина непонятна: снимаем самое новое и непроверенное — язык голоса и подсказку языков
+                            # текста (уровень FULL → BASIC); возобновление сессии и сжатие контекста остаются
+                            self.speech_language_enabled = False
+                            self.extras_level = max(EXTRAS_NONE, self.extras_level - 1)
+                            self._note_session(f"Gemini 4 Live не принял настройку сессии ({rejected}); повторяю без языка "
+                                               f"голоса (уровень полей {self.extras_level})", "warning")
+                        self._pending.clear()
+                        self.connect_error = None
+                        return await self._connect_once()
+                    if about_language:
+                        self.speech_language_enabled = False
+                        self._note_session(f"Google не принял язык голоса {self.sent_speech_language} ({rejected}); "
+                                           f"повторяю без него (акцент голоса — по промпту)", "warning")
+                        self._pending.clear()
+                        self.connect_error = None
+                        return await self._connect_once()
                     if self.resume_handle:
                         # вероятнее всего устарела ручка возобновления — не отказываемся из-за неё от самой функции
                         self.resume_handle = None
@@ -463,6 +593,10 @@ class GeminiLiveClient:
                         self.extras_level -= 1
                         self._note_session(f"Google не принял настройку сессии ({rejected}); "
                                            f"повторяю с урезанным набором полей (уровень {self.extras_level})", "warning")
+                    elif language_on:
+                        self.speech_language_enabled = False
+                        self._note_session(f"Google не принял настройку сессии ({rejected}); повторяю без языка голоса",
+                                           "warning")
                     else:
                         self.tools_enabled = False
                         self._note_session(f"Google не принял настройку сессии ({rejected}); последняя попытка без функций", "error")
@@ -668,6 +802,20 @@ class GeminiLiveClient:
                 }
             }
         }
+        self.voice_used = voice
+        # Gemini 4 Live: язык и акцент голоса. Без поля готовые голоса звучат с американским акцентом (en-US).
+        # Только у тех, кто ждёт ответа на setup (есть откат при отказе); у gemini-3.8-live — как было, без поля.
+        self.sent_speech_language = None
+        if self.await_setup and self.speech_language_enabled and is_gemini4(self.model):
+            try:
+                from backend.services.gemini_voices import speech_language_code
+                code = speech_language_code(self.speech_language or self.language)
+            except Exception as e:
+                logger.warning(f"[GEMINI-CLIENT] speech language skipped: {e}")
+                code = None
+            if code:
+                speech_config["languageCode"] = code
+                self.sent_speech_language = code
         
         # ✅ Generation config - ТОЛЬКО модальности и голос (БЕЗ транскрипции)
         generation_config = {
@@ -959,8 +1107,10 @@ class GeminiLiveClient:
             }
             name = self.call_names.pop(function_call_id, None) or self.last_function_name
             behavior = (getattr(self, "function_behaviors", None) or {}).get(normalize_function_name(name or ""))
-            if (behavior == "NON_BLOCKING") if behavior else (not self.use_blocking_tools):
-                function_response["scheduling"] = GEMINI_TOOL_SCHEDULING  # у BLOCKING-функций его нет
+            if (((behavior == "NON_BLOCKING") if behavior else (not self.use_blocking_tools))
+                    and not (is_gemini4(self.model) and thinking_level(self.model))):
+                # у BLOCKING-функций его нет; у gemini-4-live с рассуждениями scheduling — ошибка (документация Live API)
+                function_response["scheduling"] = GEMINI_TOOL_SCHEDULING
             if name:
                 function_response["name"] = name
             result_payload = {"toolResponse": {"functionResponses": [function_response]}}
@@ -1044,13 +1194,13 @@ class GeminiLiveClient:
         if not self.is_connected or not self.ws or not audio_buffer:
             return False
         try:
-            # Gemini expects base64-encoded PCM16 audio at 16kHz
+            # PCM16 16 кГц; линия оператора на gemini-4-live — 8 кГц (audio_in_rate, хендлер отдаёт уже 8 кГц)
             data_b64 = base64.b64encode(audio_buffer).decode("utf-8")
             
             payload = {
                 "realtimeInput": {
                     "audio": {
-                        "mimeType": "audio/pcm;rate=16000",
+                        "mimeType": f"audio/pcm;rate={self.audio_in_rate}",
                         "data": data_b64
                     }
                 }

@@ -182,7 +182,11 @@ def _voice_gender(voice: str) -> Optional[str]:
         return "m"
     if v in _FEMININE_VOICES:
         return "f"
-    return None
+    try:  # голос библиотеки Gemini 4 Live: род из реестра (gemini_library_voices.gender)
+        from backend.services import gemini_voices
+        return gemini_voices.gender(v)
+    except Exception:
+        return None
 
 
 _KY_WORDS = ("саламатсыз", "кандайсыз", "жардам", "кантип", "рахмат", "сиз", "мен ", "биз ", "ооба", "макул")
@@ -283,7 +287,7 @@ def call_context_block(context: str) -> str:
 def gemini_prompt_tail(voice: str) -> str:
     tail = ("\n\nНАПОМИНАНИЕ. Один и тот же голос весь звонок. Язык — по правилу ЯЗЫК в начале: попросили язык — "
             "держи его до конца. Факты — только из инструкции или поиска по базе, ничего не додумывай.")
-    return tail + voice_gender_hint(voice, full=False)
+    return tail + voice_gender_hint(voice, gender=_voice_gender(voice), full=False)
 
 
 def persona_gender_conflict(prompt: str, voice: str) -> Optional[str]:

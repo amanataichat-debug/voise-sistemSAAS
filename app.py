@@ -2310,6 +2310,25 @@ def ensure_live_voice_table():
         logger.error(f"❌ ensure_live_voice_table: {e}")
 
 
+def ensure_gemini_voice_table():
+    """
+    Голоса библиотеки Gemini 4 Live, открытые владельцам (03.12.2026): таблица gemini_library_voices. Голоса
+    выбирает scripts/gemini_voices.py, реестр — backend/services/gemini_voices.py. Идемпотентно, в каждом воркере.
+    """
+    try:
+        from sqlalchemy import inspect
+        from backend.models.base import Base as ModelsBase
+        from backend.models.gemini_voice import GeminiLibraryVoice
+        existing = set(inspect(engine).get_table_names())
+        if "users" not in existing:
+            return  # пустая база: таблицы создаст общий create_all
+        if "gemini_library_voices" not in existing:
+            ModelsBase.metadata.create_all(bind=engine, tables=[GeminiLibraryVoice.__table__], checkfirst=True)
+            logger.info("✅ Created gemini_library_voices")
+    except Exception as e:
+        logger.error(f"❌ ensure_gemini_voice_table: {e}")
+
+
 def ensure_wa_call_tables():
     """
     Звонки WhatsApp голосового агента (ТЗ docs/tz_whatsapp_calls.md): таблица agent_wa_call_accounts.
@@ -3712,6 +3731,7 @@ async def startup_event():
         ensure_order_tables()  # заказы магазинов и доставки
         ensure_finance_tables()  # расходы бизнеса и оплата мастеров (прибыль)
         ensure_live_voice_table()  # свои голоса GPT-Live (prompt-to-voice)
+        ensure_gemini_voice_table()  # голоса библиотеки Gemini 4 Live, открытые владельцам
         ensure_wa_call_tables()  # звонки WhatsApp голосового агента (аккаунты шлюза wa-call-1)
         ensure_ig_requests_tables()  # Instagram: авто-принятие «Запросов» (вход instagrapi, зашифрованная сессия)
 
