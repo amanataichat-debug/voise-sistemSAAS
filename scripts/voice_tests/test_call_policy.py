@@ -355,8 +355,14 @@ check("одна запись: имя из записи", automations.recipient_n
 mm = contact("Айжан", "+996700111222")
 b_mm = book(mm, 1, "16:00", phone="+996700111222")
 b_mm.client_phone = "+996555999888"
+b_mm.source = "owner"
 db.commit()
 check("номер записи не совпадает с карточкой — «напоминание» не ставим", automations.phone_mismatch(b_mm, mm))
+b_mm.source = "bot"
+check("записал бот в переписке на другой номер — напоминание уходит тому, кто писал",
+      not automations.phone_mismatch(b_mm, mm))
+b_mm.source = "owner"
+db.commit()
 check("совпадает — ставим", not automations.phone_mismatch(b_ka, ka))
 
 # ── журнал: выбрали клиента из подсказки, вписали другой номер → другая карточка ──

@@ -1112,13 +1112,19 @@
         sel('cancel_hours', 'Бот отменяет и переносит не позже чем за', [[0, 'В любое время'], [2, '2 часа'], [3, '3 часа'], [6, '6 часов'], [12, '12 часов'], [24, 'Сутки']], cfg.cancel_hours || 0) +
         '</div><div class="field"><label class="label">Адрес (уходит клиенту в подтверждении и напоминании)</label><input class="input" id="bk-addr" value="' + esc(cfg.address || '') + '" placeholder="г. Бишкек, ул. Киевская 95, 2 этаж"></div>' +
         '<div class="field"><label class="label">Название на странице записи</label><input class="input" id="bk-title" value="' + esc(cfg.title || '') + '" placeholder="Например: Салон «Айдана»"></div>' +
-        tgl('reminders', 'Напоминать клиенту', 'В WhatsApp или Telegram — одно сообщение на визит, даже если пришли компанией', cfg.reminders) +
+        // Напоминания и «спасибо» — те же правила, что в «Автоматизациях» (03.12.2026): здесь показываем их
+        // настоящее состояние. Раньше рядом был отдельный «Напоминать клиенту» по старой галочке салона —
+        // выключен он, и «в день визита за 1 час» молча не уходило; «спасибо» показывалось по старой галочке
+        // и сохранение правил включало его обратно.
+        '<div class="st-sub-h" style="margin-top:6px">Напоминания клиенту</div>' +
+        '<div class="hint" style="margin:-2px 0 8px">В WhatsApp или Telegram — одно сообщение на визит, даже если пришли компанией. «Не отправлять» — это напоминание не уходит.</div>' +
         '<div class="st-grid2" id="bk-remwhen">' +
-        '<div class="field"><label class="label" for="bk-r24">Напоминание накануне</label><select class="select-native" id="bk-r24">' +
-        '<option value="0">Не отправлять</option><option value="12">За 12 часов</option><option value="24" selected>За сутки</option><option value="48">За 2 дня</option></select></div>' +
-        '<div class="field"><label class="label" for="bk-r2">Напоминание в день визита</label><select class="select-native" id="bk-r2">' +
-        '<option value="0">Не отправлять</option><option value="1">За 1 час</option><option value="2" selected>За 2 часа</option><option value="3">За 3 часа</option></select></div></div>' +
-        tgl('thanks', '«Спасибо» после визита', 'Через час после визита — короткое сообщение и приглашение снова', cfg.thanks) +
+        '<div class="field"><label class="label" for="bk-r24">Накануне визита</label><select class="select-native" id="bk-r24" disabled>' +
+        '<option value="">Загружаем…</option><option value="0">Не отправлять</option><option value="12">За 12 часов</option><option value="24">За сутки</option><option value="48">За 2 дня</option></select></div>' +
+        '<div class="field"><label class="label" for="bk-r2">В день визита</label><select class="select-native" id="bk-r2" disabled>' +
+        '<option value="">Загружаем…</option><option value="0">Не отправлять</option><option value="1">За 1 час</option><option value="2">За 2 часа</option><option value="3">За 3 часа</option></select></div></div>' +
+        '<div class="hint" id="bk-remex" style="margin:-4px 0 10px"></div>' +
+        tgl('thanks', '«Спасибо» после визита', 'Через час после визита. Текст и просьбу оценить визит меняют в «Автоматизациях»', cfg.thanks) +
         tgl('master_phones', 'Мастера видят телефоны клиентов', 'В своём кабинете. Выключено — мастер видит только имя: так клиентская база остаётся у салона', cfg.master_phones) +
         tgl('master_can_book', 'Мастер сам записывает клиентов к себе', 'Кнопка «Записать» в кабинете мастера. Выключено — записывает только администратор', cfg.master_can_book !== false) +
         '<div class="field" style="margin-top:10px"><label class="label" for="bk-ppinfo">Как внести предоплату <span class="muted">(для услуг с предоплатой)</span></label>' +
@@ -1164,18 +1170,21 @@
       });
     });
     S.$('#bk-save-r', d.el).addEventListener('click', function () {
+      var h24 = +S.$('#bk-r24', d.el).value || 0, h2 = +S.$('#bk-r2', d.el).value || 0;
       var body = { settings: { address: S.$('#bk-addr', d.el).value.trim(), title: S.$('#bk-title', d.el).value.trim(),
-        reminders: S.$('#t-reminders', d.el).checked, thanks: S.$('#t-thanks', d.el).checked,
+        thanks: S.$('#t-thanks', d.el).checked,
         master_phones: S.$('#t-master_phones', d.el).checked, master_can_book: S.$('#t-master_can_book', d.el).checked, prepay_info: S.$('#bk-ppinfo', d.el).value.trim(),
         prepay_recipient_name: S.$('#bk-pprn', d.el).value.trim(), prepay_recipient_phone: S.$('#bk-pprp', d.el).value.trim() } };
+      // правила «Автоматизаций» ещё не загрузились — напоминания и «спасибо» не трогаем (иначе сохранили бы
+      // не то, что у салона стоит на самом деле)
+      if (remLoaded) body.settings.reminders = !!(h24 || h2); else delete body.settings.thanks;
       S.$$('[data-set]', d.el).forEach(function (s) { body.settings[s.getAttribute('data-set')] = +s.value; });
       S.api('/api/booking/settings', { method: 'PUT', body: body }).then(function (r) {
         if (!r.ok) { S.toast(S.apiError(r), 'error'); return; }
         st.data.page = r.data.page;
-        // когда напоминать — это правила «Автоматизаций»; включены, только если включено «Напоминать клиенту»
-        var on = body.settings.reminders, h24 = +S.$('#bk-r24', d.el).value, h2 = +S.$('#bk-r2', d.el).value;
-        var r24 = h24 ? { enabled: on, params: { hours: h24 } } : { enabled: false };
-        var r2 = h2 ? { enabled: on, params: { hours: h2 } } : { enabled: false };
+        if (!remLoaded) { S.toast('Правила сохранены'); return; }
+        var r24 = h24 ? { enabled: true, params: { hours: h24 } } : { enabled: false };
+        var r2 = h2 ? { enabled: true, params: { hours: h2 } } : { enabled: false };
         Promise.all([
           S.api('/api/beauty/automations/reminder_24h', { method: 'PUT', body: r24 }),
           S.api('/api/beauty/automations/reminder_2h', { method: 'PUT', body: r2 }),
@@ -1186,15 +1195,34 @@
         });
       });
     });
+    var remLoaded = false;
+    function remExample() {
+      var h2 = +S.$('#bk-r2', d.el).value || 0, h24 = +S.$('#bk-r24', d.el).value || 0, ex = S.$('#bk-remex', d.el);
+      if (!ex) return;
+      var parts = [];
+      if (h24) parts.push(h24 === 48 ? 'за 2 дня' : h24 === 12 ? 'за 12 часов (ночью не пишем — в 8:00 утра)' : 'накануне в 14:00');
+      if (h2) parts.push('в день визита в ' + (14 - h2) + ':00');
+      ex.textContent = parts.length ? 'Пример: клиент записан на 14:00 — напоминание уйдёт ' + parts.join(' и ') + '.'
+        : 'Напоминания выключены — клиенту перед визитом ничего не уходит.';
+    }
     S.api('/api/beauty/automations').then(function (r) {
-      if (!r.ok || !r.data || !r.data.rules) return;
+      if (!r.ok || !r.data || !r.data.rules) {
+        ['#bk-r24', '#bk-r2'].forEach(function (k) { var o = S.$(k + ' option[value=""]', d.el); if (o) o.textContent = 'Не загрузилось — откройте ещё раз'; });
+        return;
+      }
       r.data.rules.forEach(function (x) {
         var el = x.key === 'reminder_24h' ? S.$('#bk-r24', d.el) : x.key === 'reminder_2h' ? S.$('#bk-r2', d.el) : null;
+        if (x.key === 'thanks') { var t = S.$('#t-thanks', d.el); if (t) t.checked = !!x.enabled; }
         if (!el) return;
-        // «Напоминать клиенту» выключено — правила тоже выключены; показываем их время, а не «не отправлять»
-        el.value = (x.enabled || !cfg.reminders) ? String((x.params || {}).hours || el.value) : '0';
-        if (!el.value) el.value = '0';
+        var h = String((x.params || {}).hours || '');
+        el.value = x.enabled && S.$('option[value="' + h + '"]', el) ? h : '0';
+        var empty = S.$('option[value=""]', el);
+        if (empty) el.removeChild(empty);
+        el.disabled = false;
+        el.addEventListener('change', remExample);
       });
+      remLoaded = true;
+      remExample();
     });
     S.$('#t-enabled', d.el).addEventListener('change', function (e) {
       S.api('/api/booking/settings', { method: 'PUT', body: { enabled: e.target.checked } }).then(function (r) { S.toast(r.ok ? (e.target.checked ? 'Запись по ссылке включена' : 'Запись по ссылке выключена') : S.apiError(r)); });

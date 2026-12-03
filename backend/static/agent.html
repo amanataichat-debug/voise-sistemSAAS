@@ -379,7 +379,8 @@
       <nav class="settings-nav" id="settings-nav">
         <button class="settings-nav-item active" type="button" data-section="main"><i class="fas fa-microphone-lines"></i><span><b>Основное</b><small>Имя и голос Voksy Voice</small></span></button>
         <button class="settings-nav-item" type="button" data-section="orchestrator"><i class="fas fa-brain"></i><span><b>Оркестратор</b><small>Модель, инструкции, вебхук</small></span></button>
-        <button class="settings-nav-item" type="button" data-section="calls"><i class="fas fa-phone"></i><span><b>Звонки</b><small>Номер, первая фраза, поведение</small></span></button>
+        <button class="settings-nav-item" type="button" data-section="rules"><i class="fas fa-shield-halved"></i><span><b>Правила общения</b><small>Кому звонит сам, запретные слова</small></span></button>
+        <button class="settings-nav-item" type="button" data-section="calls"><i class="fas fa-phone"></i><span><b>Звонки</b><small>Номер, первая фраза, цель звонка</small></span></button>
         <button class="settings-nav-item" type="button" data-section="voice-msg"><i class="fas fa-microphone"></i><span><b>Голосовые сообщения</b><small>Голос ответов в Telegram и WhatsApp</small></span></button>
         <button class="settings-nav-item" type="button" data-section="sheet"><i class="fas fa-table"></i><span><b>Google Таблица</b><small>Заявки и прайс из таблицы</small></span></button>
         <button class="settings-nav-item profi-only" type="button" data-section="branding"><i class="fas fa-palette"></i><span><b>Фирменный стиль</b><small>Логотип и цвет в документах агента</small></span></button>
@@ -415,6 +416,25 @@
           </div>
         </section>
 
+        <section class="settings-section" data-section="rules">
+          <div class="settings-section-head"><h3>Правила общения с клиентами</h3><p>Кому агент звонит сам и с кем сразу прекращает переписку. Действует и в переписке, и на звонках. Сохраняется кнопкой «Сохранить» внизу.</p></div>
+          <div class="form-group">
+            <label class="form-label">Клиент замолчал в переписке</label>
+            <select class="form-select" id="i-silence_call_minutes"><option value="0">Не звонить</option><option value="30">Через 30 минут</option><option value="60">Через 1 час</option><option value="120">Через 2 часа</option><option value="180">Через 3 часа</option></select>
+            <div class="form-hint">Клиент писал, агент ответил, а клиент молчит — агент сам звонит: сначала в WhatsApp, не взял — на номер О!. Ответил — записывает на звонке. Не взял — вам сообщение в Telegram и в приложение. Только в часы звонков, не чаще раза в неделю одному клиенту.</div>
+          </div>
+          <div class="form-group">
+            <label class="form-label">Кому агент звонит сам</label>
+            <select class="form-select" id="i-call_initiative"><option value="agent">По своему решению и вашей инструкции</option><option value="silence_only">Только один звонок — когда клиент замолчал</option></select>
+            <div class="form-hint">«Только один звонок»: агент не ставит звонков сам, не обещает перезвонить и не пишет «через полчаса созвонимся». Звонит один раз — клиент замолчал в переписке (настройка выше), без второй попытки; не взял трубку — агент ему ничего не пишет и ждёт, пока клиент напишет сам. Записанным клиентам агент сам не пишет и не звонит. Входящие звонки и сообщения — как обычно. Ваша команда «позвони» в чате с агентом работает всегда. Для «Массаж и СПА» стоит по умолчанию.</div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" style="display:flex;gap:8px;align-items:flex-start;cursor:pointer"><input type="checkbox" id="i-intimate_guard" style="margin-top:3px"> <span>Интим-намёки: отказывать и закрывать чат</span></label>
+            <div class="form-hint">Слово из списка — агент один раз отвечает, что таких услуг нет, больше не отвечает и не звонит этому человеку, отменяет его будущие записи и сообщает вам. Встроенный список: интим, секс, эротика, возбуждение, «с продолжением», хэппи-энд, боди-массаж, тантра и другие, по-русски и по-кыргызски. Для «Массаж и СПА» включено по умолчанию.</div>
+            <textarea class="form-textarea" id="i-forbidden_words" rows="2" maxlength="3000" style="min-height:56px;margin-top:6px" placeholder="Свои запретные слова через запятую: девочки, без белья"></textarea>
+          </div>
+        </section>
+
         <section class="settings-section" data-section="calls">
           <div class="settings-section-head"><h3>Звонки · живой разговор</h3><p>С какого номера агент звонит, с чего начинает разговор и чего избегает.</p></div>
           <div class="form-group">
@@ -442,21 +462,6 @@
             <label class="form-label">Цель звонка</label>
             <textarea class="form-textarea" id="i-voice_goal" rows="2" maxlength="600" style="min-height:64px" placeholder="Например: принять заказ — что и сколько, доставка или самовывоз, адрес, время, оплата"></textarea>
             <div class="form-hint">К какому результату агент ведёт каждый звонок: заказ, запись, встреча, заявка. Агент отвечает коротко, каждым ответом двигает разговор к цели и, всё собрав, подтверждает итог одной фразой. Пусто — цель по нише бизнеса.</div>
-          </div>
-          <div class="form-group">
-            <label class="form-label">Клиент замолчал в переписке</label>
-            <select class="form-select" id="i-silence_call_minutes"><option value="0">Не звонить</option><option value="30">Через 30 минут</option><option value="60">Через 1 час</option><option value="120">Через 2 часа</option><option value="180">Через 3 часа</option></select>
-            <div class="form-hint">Клиент писал, агент ответил, а клиент молчит — агент сам звонит: сначала в WhatsApp, не взял — на номер О!. Ответил — записывает на звонке. Не взял — вам сообщение в Telegram и в приложение. Только в часы звонков, не чаще раза в неделю одному клиенту.</div>
-          </div>
-          <div class="form-group">
-            <label class="form-label">Кому агент звонит сам</label>
-            <select class="form-select" id="i-call_initiative"><option value="agent">По своему решению и вашей инструкции</option><option value="silence_only">Только один звонок — когда клиент замолчал</option></select>
-            <div class="form-hint">«Только один звонок»: агент не ставит звонков сам, не обещает перезвонить и не пишет «через полчаса созвонимся». Звонит один раз — клиент замолчал в переписке (настройка выше), без второй попытки; не взял трубку — агент ему ничего не пишет и ждёт, пока клиент напишет сам. Записанным клиентам агент сам не пишет и не звонит. Входящие звонки и сообщения — как обычно. Ваша команда «позвони» в чате с агентом работает всегда. Для «Массаж и СПА» стоит по умолчанию.</div>
-          </div>
-          <div class="form-group">
-            <label class="form-label" style="display:flex;gap:8px;align-items:flex-start;cursor:pointer"><input type="checkbox" id="i-intimate_guard" style="margin-top:3px"> <span>Интим-намёки: отказывать и закрывать чат</span></label>
-            <div class="form-hint">Слово из списка — агент один раз отвечает, что таких услуг нет, больше не отвечает и не звонит этому человеку, отменяет его будущие записи и сообщает вам. Встроенный список: интим, секс, эротика, возбуждение, «с продолжением», хэппи-энд, боди-массаж, тантра и другие, по-русски и по-кыргызски. Для «Массаж и СПА» включено по умолчанию.</div>
-            <textarea class="form-textarea" id="i-forbidden_words" rows="2" maxlength="3000" style="min-height:56px;margin-top:6px" placeholder="Свои запретные слова через запятую: девочки, без белья"></textarea>
           </div>
           <div class="form-group">
             <label class="form-label">Инструкции для голосового агента</label>

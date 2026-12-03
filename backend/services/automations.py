@@ -63,7 +63,8 @@ RULES: List[Dict[str, Any]] = [
            "[ Дарегибиз: {адрес}.] Пландар өзгөрсө, жазыңыз, ыңгайлуу убакытка которобуз.[ Ырастоо же которуу: {мои_записи}]"},
     {"key": "reminder_2h", "group": "booking", "kind": "service", "title": "Напоминание в день визита",
      "default_on": True, "legacy": "reminders",
-     "desc": "За пару часов до визита — короткое «ждём вас».",
+     "desc": "В день визита за 1, 2 или 3 часа — короткое «ждём вас». Например, запись на 14:00 и «за 1 час» — "
+             "сообщение уйдёт в 13:00, одно.",
      "params": {"hours": 2}, "options": {"hours": [1, 2, 3]},
      "ru": "Здравствуйте[, {имя}]! Ждём вас {когда}[ на {услуга}].[ Адрес: {адрес}.]",
      "ky": "Саламатсызбы[, {имя}]! Сизди {когда} күтөбүз.[ Дарегибиз: {адрес}.]"},
@@ -374,6 +375,10 @@ def phone_mismatch(b, contact) -> bool:
     автоматических сообщений не шлём — номер нужно поправить."""
     raw = str(getattr(b, "client_phone", None) or "")
     if not raw or ":" in raw or contact is None:
+        return False
+    if getattr(b, "source", None) in ("bot", "call"):
+        # записал бот в переписке или агент на звонке — карточка = тот, кто с нами говорил, сообщение уйдёт ему же.
+        # Клиент мог назвать другой номер («запишите на номер жены») — напоминание при этом не теряем.
         return False
     from backend.services.agent_contact_phones import contact_phone_digits, has_phone
     if not contact_phone_digits(contact):
@@ -928,8 +933,18 @@ def client_summary(db: Session, user) -> Dict[str, Any]:
         add("fill_gaps", "У мастера пустые окна", f is not None,
             (f"ИИ-управляющий предлагает окна давним клиентам мастера, до {f['per_day']} в день" + approve) if f else "",
             "manager")
-    return {"items": items, "calls": calls_line(db, user), "manager_calls": mg["calls"],
+    return {"items": items, "calls": calls_line(db, user), "calls_href": rules_href(user), "manager_calls": mg["calls"],
             "sending": sum(1 for x in items if x["on"])}
+
+
+def rules_href(user) -> str:
+    """Где владелец меняет «Кому бот звонит сам» и запретные слова: раздел «Правила общения» настроек агента
+    (Profi / Beauty Pro — страница агента, Старт / Beauty AI — «Чат-бот»)."""
+    try:
+        full = user.agent_mode() == "full"
+    except Exception:
+        full = False
+    return "/static/agent.html?settings=rules" if full else "/static/start-bot.html#s-rules"
 
 
 def calls_line(db: Session, user) -> str:

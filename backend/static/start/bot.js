@@ -40,7 +40,7 @@
   }
 
   var SECTIONS = [
-    ['s-main', 'bot', 'Основное'], ['s-instr', 'file-text', 'Инструкции'], ['s-kb', 'book-open', 'База знаний'],
+    ['s-main', 'bot', 'Основное'], ['s-instr', 'file-text', 'Инструкции'], ['s-rules', 'shield-check', 'Правила общения'], ['s-kb', 'book-open', 'База знаний'],
     ['s-channels', 'messages-square', 'Каналы'], ['s-voicemsg', 'mic', 'Голосовые сообщения'], ['s-docs', 'receipt', 'Документы бота'], ['s-calls', 'phone', 'Входящие звонки'], ['s-notify', 'bell', 'Оповещения вам'],
     ['s-sheet', 'layers', 'Google Таблица'], ['s-credits', 'coins', 'Кредиты']
   ];
@@ -64,7 +64,7 @@
   });
 
   // Каждый раздел — отдельная вкладка: слева меню, справа один раздел. Адрес #s-kb открывает «База знаний»
-  var TAB_ALIAS = { knowledge: 's-kb', channels: 's-channels', instructions: 's-instr', notify: 's-notify' };
+  var TAB_ALIAS = { knowledge: 's-kb', channels: 's-channels', instructions: 's-instr', notify: 's-notify', rules: 's-rules' };
   function showSection(id, push) {
     if (!document.getElementById(id)) id = 's-main';
     startSection(id);
@@ -167,6 +167,7 @@
       }).join('') + '</nav><div class="st-bot-main">' +
       sec('s-main', 'Основное', '', '', 'b-main') +
       sec('s-instr', 'Инструкции для бота', 'Расскажите о бизнесе. На этом бот строит каждый ответ в переписке и по телефону.', '', 'b-instr') +
+      sec('s-rules', 'Правила общения с клиентами', 'Кому бот звонит сам и с кем сразу прекращает переписку. Действует и в переписке, и на звонках.', '', 'b-rules') +
       sec('s-kb', 'База знаний', 'Точные ответы, цены и каталог. Бот берёт факты отсюда и не выдумывает.', '', 'b-kb') +
       sec('s-channels', 'Каналы', 'Где бот общается с клиентами. Подключите нужные.', '', 'b-channels') +
       sec('s-voicemsg', 'Голосовые сообщения в переписке', 'Бот может отвечать голосом в WhatsApp и Telegram. Выберите, чем озвучивать и как часто.', '', 'b-voicemsg') +
@@ -176,7 +177,7 @@
       sec('s-sheet', 'Google Таблица', 'Заявки бот записывает на лист «Заявки», а прайс можно загрузить из таблицы в каталог.', '', 'b-sheet') +
       sec('s-credits', 'Кредиты бота', 'Расход на работу бота: ответы, разбор звонков, фото и голосовые клиентов.', '', 'b-credits') +
       '</div></div>';
-    fillMain(); fillInstr();
+    fillMain(); fillInstr(); fillRules();
     started = {};
     setupScroll();     // откроет нужную вкладку и запустит её загрузку
   }
@@ -344,6 +345,45 @@
     });
   }
 
+  // ══════════════════════════ ПРАВИЛА ОБЩЕНИЯ ══════════════════════════════
+  // Кому бот звонит сам и интим-намёки — свой раздел (03.12.2026): внутри «Инструкций» салон их не находил
+  // («после деплоя настройки исчезли»).
+  function fillRules() {
+    var b = S.$('#b-rules');
+    b.innerHTML =
+      '<div class="st-sub-h">Клиент замолчал в переписке</div>' +
+      '<div class="field"><select class="select-native" id="i-silence">' + '<option value="0"' + (+(A.silence_call_minutes || 0) === 0 ? ' selected' : '') + '>Не звонить</option>' +'<option value="30"' + (+(A.silence_call_minutes || 0) === 30 ? ' selected' : '') + '>Через 30 минут</option>' +'<option value="60"' + (+(A.silence_call_minutes || 0) === 60 ? ' selected' : '') + '>Через 1 час</option>' +'<option value="120"' + (+(A.silence_call_minutes || 0) === 120 ? ' selected' : '') + '>Через 2 часа</option>' +'<option value="180"' + (+(A.silence_call_minutes || 0) === 180 ? ' selected' : '') + '>Через 3 часа</option>' + '</select>' +
+      '<div class="hint">Клиент писал, бот ответил, а клиент молчит — бот сам звонит ему' + (S.waCalls ? ': сначала в WhatsApp, не взял — на номер О!' : ' на номер О!') + '. Ответил — бот записывает на этом же звонке. Не взял — вам приходит сообщение в Telegram и в приложение. Звонки — только в часы звонков, не чаще раза в неделю одному клиенту.</div></div>' +
+      '<div class="field"><label class="label" for="i-callinit">Кому бот звонит сам</label><select class="select-native" id="i-callinit">' +
+        '<option value="agent"' + ((A.call_initiative || 'agent') === 'agent' ? ' selected' : '') + '>По своему решению и вашей инструкции</option>' +
+        '<option value="silence_only"' + (A.call_initiative === 'silence_only' ? ' selected' : '') + '>Только один звонок — когда клиент замолчал</option>' +
+      '</select><div class="hint">«Только один звонок»: бот не ставит звонков сам, не обещает перезвонить и не пишет «через полчаса созвонимся». Звонит один раз — клиент замолчал в переписке (настройка выше), без второй попытки; не взял трубку — бот ему ничего не пишет и ждёт, пока клиент напишет сам. Записанным клиентам бот сам не пишет и не звонит — им уходят только напоминания о визите из «Правил записи». Входящие звонки и сообщения — как обычно. Ваша команда «позвони» в чате с ботом работает всегда.' + (A.call_initiative_auto ? ' Для «Массаж и СПА» стоит по умолчанию.' : '') + '</div></div>' +
+      '<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px"><button class="btn btn-primary" id="i-save-silence" type="button">Сохранить</button></div>' +
+
+      '<div class="st-sub-h" style="margin-top:26px">Интим-намёки и запретные слова</div>' +
+      '<label class="row" style="gap:10px;align-items:flex-start;cursor:pointer;margin-bottom:10px"><input type="checkbox" id="i-intim"' + (A.intimate_guard ? ' checked' : '') + ' style="margin-top:3px">' +
+        '<span>Отказывать и закрывать чат, если клиент намекает на интим<span class="hint" style="display:block">Слово из списка — бот один раз отвечает, что таких услуг нет, больше не отвечает и не звонит этому человеку, отменяет его будущие записи и сообщает вам. Список уже есть: интим, секс, эротика, возбуждение, «с продолжением», хэппи-энд, боди-массаж, тантра и другие, по-русски и по-кыргызски.' + (A.intimate_guard_auto ? ' Для «Массаж и СПА» включено по умолчанию.' : '') + '</span></span></label>' +
+      '<div class="field"><label class="label" for="i-fwords">Свои запретные слова</label><textarea class="textarea" id="i-fwords" rows="2" maxlength="3000" placeholder="Через запятую: девочки, без белья, интимчик">' + esc(A.forbidden_words || '') + '</textarea>' +
+      '<div class="hint">Работают, когда галочка выше включена. Если бот закрыл чат по ошибке — включите бота в карточке клиента.</div></div>' +
+      '<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px"><button class="btn btn-primary" id="i-save-intim" type="button">Сохранить</button></div>';
+
+    function saveBody(body, btn, msg) {
+      btn.disabled = true;
+      put(body).then(function (r) {
+        btn.disabled = false;
+        if (!r.ok) { S.toast(S.apiError(r), 'error'); return; }
+        Object.keys(body).forEach(function (k) { A[k] = body[k]; });
+        S.toast(msg, 'success');
+      });
+    }
+    S.$('#i-save-silence').addEventListener('click', function () {
+      saveBody({ silence_call_minutes: +S.$('#i-silence').value || 0, call_initiative: S.$('#i-callinit').value }, this, 'Сохранено');
+    });
+    S.$('#i-save-intim').addEventListener('click', function () {
+      saveBody({ intimate_guard: S.$('#i-intim').checked, forbidden_words: S.$('#i-fwords').value.trim() }, this, 'Сохранено');
+    });
+  }
+
   // ══════════════════════════════ ИНСТРУКЦИИ ═══════════════════════════════
   var TPL_CHAT = 'Роль: ты менеджер компании. Отвечаешь клиентам в WhatsApp, Instagram и Telegram.\n\n' +
     'Как общаться: коротко, дружелюбно, на «вы». Одно-два предложения, без длинных списков. Отвечай на языке клиента.\n\n' +
@@ -370,22 +410,6 @@
       '<div class="field"><textarea class="textarea" id="i-goal" rows="2" maxlength="600" placeholder="' + esc(A.voice_goal_default ? ('По нише: ' + A.voice_goal_default) : 'Например: принять заказ — что и сколько, доставка или самовывоз, адрес, время, оплата') + '">' + esc(A.voice_goal || '') + '</textarea>' +
       '<div class="hint">К какому результату бот ведёт каждый звонок: заказ, запись, встреча, заявка. Бот отвечает коротко и каждым ответом двигает разговор к этой цели, а всё собрав — подтверждает итог одной фразой. Пусто — цель по вашей нише' + (A.voice_goal_default ? '' : ' (выберите нишу в «Настройки → Мой бизнес»)') + '.</div></div>' +
       '<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px"><button class="btn btn-primary" id="i-save-goal" type="button">Сохранить цель</button></div>' +
-
-      '<div class="st-sub-h" style="margin-top:26px">Клиент замолчал в переписке</div>' +
-      '<div class="field"><select class="select-native" id="i-silence">' + '<option value="0"' + (+(A.silence_call_minutes || 0) === 0 ? ' selected' : '') + '>Не звонить</option>' +'<option value="30"' + (+(A.silence_call_minutes || 0) === 30 ? ' selected' : '') + '>Через 30 минут</option>' +'<option value="60"' + (+(A.silence_call_minutes || 0) === 60 ? ' selected' : '') + '>Через 1 час</option>' +'<option value="120"' + (+(A.silence_call_minutes || 0) === 120 ? ' selected' : '') + '>Через 2 часа</option>' +'<option value="180"' + (+(A.silence_call_minutes || 0) === 180 ? ' selected' : '') + '>Через 3 часа</option>' + '</select>' +
-      '<div class="hint">Клиент писал, бот ответил, а клиент молчит — бот сам звонит ему' + (S.waCalls ? ': сначала в WhatsApp, не взял — на номер О!' : ' на номер О!') + '. Ответил — бот записывает на этом же звонке. Не взял — вам приходит сообщение в Telegram и в приложение. Звонки — только в часы звонков, не чаще раза в неделю одному клиенту.</div></div>' +
-      '<div class="field"><label class="label" for="i-callinit">Кому бот звонит сам</label><select class="select-native" id="i-callinit">' +
-        '<option value="agent"' + ((A.call_initiative || 'agent') === 'agent' ? ' selected' : '') + '>По своему решению и вашей инструкции</option>' +
-        '<option value="silence_only"' + (A.call_initiative === 'silence_only' ? ' selected' : '') + '>Только один звонок — когда клиент замолчал</option>' +
-      '</select><div class="hint">«Только один звонок»: бот не ставит звонков сам, не обещает перезвонить и не пишет «через полчаса созвонимся». Звонит один раз — клиент замолчал в переписке (настройка выше), без второй попытки; не взял трубку — бот ему ничего не пишет и ждёт, пока клиент напишет сам. Записанным клиентам бот сам не пишет и не звонит — им уходят только напоминания о визите из «Правил записи». Входящие звонки и сообщения — как обычно. Ваша команда «позвони» в чате с ботом работает всегда.' + (A.call_initiative_auto ? ' Для «Массаж и СПА» стоит по умолчанию.' : '') + '</div></div>' +
-      '<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px"><button class="btn btn-primary" id="i-save-silence" type="button">Сохранить</button></div>' +
-
-      '<div class="st-sub-h" style="margin-top:26px">Интим-намёки и запретные слова</div>' +
-      '<label class="row" style="gap:10px;align-items:flex-start;cursor:pointer;margin-bottom:10px"><input type="checkbox" id="i-intim"' + (A.intimate_guard ? ' checked' : '') + ' style="margin-top:3px">' +
-        '<span>Отказывать и закрывать чат, если клиент намекает на интим<span class="hint" style="display:block">Слово из списка — бот один раз отвечает, что таких услуг нет, больше не отвечает и не звонит этому человеку, отменяет его будущие записи и сообщает вам. Список уже есть: интим, секс, эротика, возбуждение, «с продолжением», хэппи-энд, боди-массаж, тантра и другие, по-русски и по-кыргызски.' + (A.intimate_guard_auto ? ' Для «Массаж и СПА» включено по умолчанию.' : '') + '</span></span></label>' +
-      '<div class="field"><label class="label" for="i-fwords">Свои запретные слова</label><textarea class="textarea" id="i-fwords" rows="2" maxlength="3000" placeholder="Через запятую: девочки, без белья, интимчик">' + esc(A.forbidden_words || '') + '</textarea>' +
-      '<div class="hint">Работают, когда галочка выше включена. Если бот закрыл чат по ошибке — включите бота в карточке клиента.</div></div>' +
-      '<div class="row" style="gap:8px;flex-wrap:wrap;margin-bottom:8px"><button class="btn btn-primary" id="i-save-intim" type="button">Сохранить</button></div>' +
 
       '<div class="st-sub-h" style="margin-top:26px">Инструкция для звонков</div>' +
       '<div class="field"><textarea class="textarea" id="i-vadd" rows="6" placeholder="Стиль общения по телефону, манера, что говорить и чего не говорить">' + esc(A.voice_additional_instructions || '') + '</textarea>' +
@@ -445,12 +469,6 @@
     S.$('#i-save-chat').addEventListener('click', function () {
       if (!filled(S.$('#i-add').value)) return;
       saveBody({ additional_instructions: S.$('#i-add').value }, this, 'Инструкция для переписки сохранена');
-    });
-    S.$('#i-save-silence').addEventListener('click', function () {
-      saveBody({ silence_call_minutes: +S.$('#i-silence').value || 0, call_initiative: S.$('#i-callinit').value }, this, 'Сохранено');
-    });
-    S.$('#i-save-intim').addEventListener('click', function () {
-      saveBody({ intimate_guard: S.$('#i-intim').checked, forbidden_words: S.$('#i-fwords').value.trim() }, this, 'Сохранено');
     });
     S.$('#i-save-goal').addEventListener('click', function () {
       saveBody({ voice_goal: S.$('#i-goal').value.trim() }, this, 'Цель звонка сохранена');

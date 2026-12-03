@@ -122,7 +122,8 @@
     return '<section class="au-group"><h3>Что сейчас получают клиенты<span class="muted small">' +
       (sum.sending ? 'включено: ' + sum.sending : 'сейчас клиентам ничего не уходит автоматически') + '</span></h3>' +
       '<div class="card au-sum"><ul>' + rows + '</ul>' +
-      (sum.calls ? '<p class="au-sum-calls">' + icon('phone') + '<span>' + esc(sum.calls) + '</span></p>' : '') +
+      (sum.calls ? '<p class="au-sum-calls">' + icon('phone') + '<span>' + esc(sum.calls) +
+        (sum.calls_href ? ' <a href="' + esc(sum.calls_href) + '">Изменить: «Правила общения» агента</a>' : '') + '</span></p>' : '') +
       '<p class="muted small au-note">Агент в переписке отвечает клиентам всегда — это не рассылка. Отчёты ИИ-управляющего приходят только вам.</p></div></section>';
   }
 
