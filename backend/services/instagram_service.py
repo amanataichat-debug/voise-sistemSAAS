@@ -148,19 +148,62 @@ async def list_messages(composio_user_id: str, conversation_id: str, limit: int 
     Сообщения треда (новые первыми у Graph): {ok, messages: [...]}.
     Каждый элемент best-effort: {id, created_time, from:{id,username}, message}.
     """
-    args = {"conversation_id": conversation_id, "limit": limit, "fields": MESSAGE_FIELDS}
-    res = await composio_service.execute("INSTAGRAM_LIST_ALL_MESSAGES", args, composio_user_id)
-    if not res.get("ok"):
-        # Старые версии тулза могут не принимать fields — повтор без вложений.
-        args.pop("fields", None)
+    global _FIELDS_LEVEL
+    res = None
+    # Поля по убыванию: с репостами и историями → прежние → без fields (старые версии тулза).
+    # Отказ уровня запоминаем, чтобы не тратить лишний запрос на каждый тред каждый тик.
+    for level in range(_FIELDS_LEVEL, len(MESSAGE_FIELDS_LADDER)):
+        args = {"conversation_id": conversation_id, "limit": limit}
+        if MESSAGE_FIELDS_LADDER[level]:
+            args["fields"] = MESSAGE_FIELDS_LADDER[level]
         res = await composio_service.execute("INSTAGRAM_LIST_ALL_MESSAGES", args, composio_user_id)
-    if not res.get("ok"):
-        return {"ok": False, "error": res.get("error"), "messages": []}
+        if res.get("ok"):
+            if level != _FIELDS_LEVEL:
+                logger.warning(f"[IG] LIST_ALL_MESSAGES не принял поля уровня {_FIELDS_LEVEL} — дальше уровень {level}")
+                _FIELDS_LEVEL = level
+            break
+    if not res or not res.get("ok"):
+        return {"ok": False, "error": (res or {}).get("error"), "messages": []}
     return {"ok": True, "messages": _inner_list(_data_dict(res))}
 
 
-# Поля сообщения Graph API: attachments нужны для голосовых/фото/файлов клиента.
-MESSAGE_FIELDS = "id,created_time,from,to,message,attachments,is_unsupported"
+# Поля сообщения Graph API: attachments — голосовые/фото/файлы клиента; shares — клиент переслал
+# публикацию или рилс; story — ответ на историю или упоминание в истории. Без shares/story такое
+# сообщение (частое у клиентов из рекламы: «вот это сколько стоит?» + репост) приходило пустым и
+# бот его пропускал (03.12.2026).
+MESSAGE_FIELDS = "id,created_time,from,to,message,attachments,shares,story,is_unsupported"
+MESSAGE_FIELDS_LADDER = (MESSAGE_FIELDS, "id,created_time,from,to,message,attachments,is_unsupported", None)
+_FIELDS_LEVEL = 0
+
+
+UNSUPPORTED_NOTE = ("[Клиент прислал вложение, которое Instagram не отдаёт (стикер, рилс или другой формат) — "
+                    "вежливо попроси написать вопрос словами]")
+
+
+def message_extras_text(message: dict) -> str:
+    """Репост публикации, ответ на историю, упоминание → строки контекста для бота.
+
+    Пусто, если ничего такого в сообщении нет. Ссылки Instagram (lookaside) живут недолго, поэтому
+    в текст кладём только постоянную ссылку на публикацию, если она есть. Неподдерживаемое вложение
+    (is_unsupported) сюда не входит — см. UNSUPPORTED_NOTE, его ставит поллер, только если в
+    сообщении клиента нет ни текста, ни вложений.
+    """
+    parts = []
+    shares = message.get("shares")
+    if isinstance(shares, dict):
+        shares = shares.get("data")
+    for s in shares or []:
+        if isinstance(s, dict):
+            link = s.get("link") or s.get("url") or ""
+            parts.append("[Клиент переслал публикацию Instagram" + (f": {link}" if link.startswith("http") and
+                         "lookaside" not in link else "") + "]")
+    story = message.get("story")
+    if isinstance(story, dict):
+        if story.get("reply_to"):
+            parts.append("[Клиент ответил на вашу историю в Instagram]")
+        elif story.get("mention"):
+            parts.append("[Клиент упомянул вас в своей истории Instagram]")
+    return "\n".join(parts)
 
 
 def parse_attachments(message: dict) -> List[Dict[str, Any]]:
