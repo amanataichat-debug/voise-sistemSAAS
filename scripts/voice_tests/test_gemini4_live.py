@@ -402,10 +402,20 @@ import importlib.util
 _spec = importlib.util.spec_from_file_location("gemini_voices_script", os.path.join(ROOT, "scripts", "gemini_voices.py"))
 gvs = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gvs)
-check("роли кастинга: этап 1 и 2 (11 ролей), у каждой есть характер из справочника",
-      {"female-velvet", "male-calm", "female-sales", "female-young", "female-warm", "female-mature", "male-deep",
+check("роли кастинга: этап 1 и 2 (12 ролей), у каждой есть характер из справочника",
+      {"female-velvet", "female-tender", "male-calm", "female-sales", "female-young", "female-warm", "female-mature", "male-deep",
        "male-announcer", "male-young", "male-sales", "male-senior"} <= set(gvs.ROLES)
       and all(vs.get(r["style"]) for r in gvs.ROLES.values()))
+# 04.12.2026, владелец: «мужские голоса как стариковские, много думают» — молодой парень без возраста и медленной подачи
+_yg = gvs.pick_candidates([{"name": "ru-ru-guy-1", "gender": "m", "language_code": "ru-RU", "pitch": "medium",
+                            "description": "young, quick and witty"},
+                           {"name": "ru-ru-old-2", "gender": "m", "language_code": "ru-RU",
+                            "description": "gravelly, seasoned, slow"},
+                           {"name": "ru-ru-low-1", "gender": "m", "language_code": "ru-RU", "pitch": "low"},
+                           {"name": "ru-ru-plain-1", "gender": "m", "language_code": "ru-RU"}],
+                          gvs.ROLES["male-young"], "humor", ["ru"], [], 5)
+check("кастинг «молодой парень»: быстрый и остроумный — первым, «стариковский» и низкий — мимо",
+      [v["name"] for v in _yg] == ["ru-ru-guy-1", "ru-ru-plain-1"], [(v["name"], v["why"]) for v in _yg])
 check("классические кандидаты ролей существуют и нужного пола",
       all(gv.is_classic(n) and gv.gender(n) == r["gender"] for r in gvs.ROLES.values() for n in r.get("classics", ())))
 check("возраст из описания Google", gvs.voice_age("Female, around 32 years old, warm") == 32

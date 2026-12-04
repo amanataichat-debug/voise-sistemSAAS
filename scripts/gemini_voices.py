@@ -508,6 +508,16 @@ ROLES = {
         "pitch": ("medium", "high"), "age": (18, 27),
         "classics": ["Leda", "Zephyr", "Laomedeia", "Autonoe"],
     },
+    "female-tender": {
+        "title": "Женский нежный, мягкий, молодой", "gender": "f", "style": "warm", "label": "нежный, мягкий",
+        "words": {"tender": 3, "gentle": 3, "soft": 3, "sweet": 2, "delicate": 2, "airy": 2, "young": 2,
+                  "youthful": 2, "warm": 1, "kind": 1, "soothing": 1, "breathy": 1, "smooth": 1, "friendly": 1},
+        "avoid": _AVOID_COMMON + ("harsh", "stern", "strict", "raspy", "gravelly", "elderly", "old", "older",
+                                  "grandmother", "authoritative", "newsreader", "news"),
+        "pitch": ("medium", "high"), "age": (19, 32),
+        "classics": ["Achernar", "Vindemiatrix", "Leda", "Aoede", "Despina"],
+        "exclude": ["ru-ru-podcaster-1", "tr-tr-tutor-1"],
+    },
     "female-warm": {
         "title": "Женщина тёплая, «домашний» голос", "gender": "f", "style": "warm", "label": "тёплый, домашний",
         "words": {"warm": 3, "caring": 2, "gentle": 2, "kind": 2, "soothing": 2, "motherly": 2, "homely": 2,
@@ -551,11 +561,18 @@ ROLES = {
         "pitch": ("low", "medium"), "age": (28, 60), "classics": ["Charon", "Rasalgethi", "Iapetus"],
     },
     "male-young": {
-        "title": "Молодой парень, энергичный", "gender": "m", "style": "energetic", "label": "молодой, энергичный",
-        "words": {"young": 3, "youthful": 3, "energetic": 2, "upbeat": 2, "lively": 2, "cheerful": 2, "dynamic": 1,
-                  "enthusiastic": 1, "friendly": 1, "casual": 1},
-        "avoid": _AVOID_COMMON + ("elderly", "old", "older", "mature", "grandfather"),
-        "pitch": ("medium",), "age": (18, 30), "classics": ["Puck", "Fenrir", "Sadachbia", "Zubenelgenubi"],
+        "title": "Молодой парень: быстрый, живой, с юмором — продажи и консультации", "gender": "m",
+        "style": "energetic", "label": "молодой, быстрый",
+        "words": {"young": 3, "youthful": 3, "energetic": 2, "upbeat": 2, "lively": 2, "cheerful": 2, "fast": 2,
+                  "quick": 2, "brisk": 2, "snappy": 2, "witty": 2, "playful": 2, "charismatic": 2, "dynamic": 1,
+                  "enthusiastic": 1, "friendly": 1, "casual": 1, "conversational": 1, "confident": 1, "bright": 1,
+                  "sales": 1, "sarcastic": 1, "excitable": 1},
+        # владелец 04.12.2026: «мужские голоса как стариковские, много думают» — отсекаем возраст и медленную подачу
+        "avoid": _AVOID_COMMON + ("elderly", "old", "older", "mature", "grandfather", "grandfatherly", "senior",
+                                  "wise", "seasoned", "gravelly", "raspy", "slow", "deliberate", "sleepy",
+                                  "audiobook", "documentary", "meditation"),
+        "pitch": ("medium",), "pitch_avoid": ("low",), "age": (18, 30),
+        "classics": ["Puck", "Fenrir", "Sadachbia", "Zubenelgenubi", "Achird"],
     },
     "male-sales": {
         "title": "Мужчина-продавец, уверенный", "gender": "m", "style": "energetic", "label": "уверенный продавец",
@@ -650,6 +667,9 @@ def score_voice(v: dict, role: dict, style: str = "") -> tuple:
         elif "high" in pitch and "high" not in role["pitch"]:
             score -= 2
             why.append(f"−высота {pitch}")
+    if pitch and any(p in pitch for p in role.get("pitch_avoid", ())):
+        score -= 2                       # у молодого парня низкий голос звучит старше
+        why.append(f"−высота {pitch}")
     age = voice_age(text)
     lo, hi = role.get("age") or (0, 200)
     if age is not None:
