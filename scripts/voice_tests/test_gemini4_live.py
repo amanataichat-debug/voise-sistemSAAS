@@ -685,5 +685,41 @@ check("--voice-check: одинаковые имена у женских и му�
       "одинаковых имён у женских и мужских: 1" in _vc and re.search(r"prebuiltVoiceConfig\.voiceName: 1[01]\d Гц → мужской", _line)
       and re.search(r"voiceConfig\.voice: 2[23]\d Гц → женский", _line) and "Kore" in _vc and "Puck" in _vc, _line or _vc[-600:])
 
+check("кастинг: пол диктора первой строкой подсказки (девушки звучали парнями из-за «Ты энергичный продавец»)",
+      gvs._casting_system("ky", "energetic", "f")[0].startswith(gvs.GENDER_LINES["f"])
+      and gvs._casting_system("ru", "humor", "m")[0].startswith(gvs.GENDER_LINES["m"])
+      and not gvs._casting_system("ky", "energetic")[0].startswith("Ты девушка")
+      and all(s_["systemInstruction"]["parts"][0]["text"].startswith(gvs.GENDER_LINES["f"]) for s_ in _setups))
+
+class _StyleGoogle(_PitchGoogle):
+    """Женский голос с подсказкой характера без пола звучит мужским, со строкой пола — женским."""
+    async def send(self, data):
+        m = json.loads(data)
+        if "setup" in m:
+            self.female_line = m["setup"]["systemInstruction"]["parts"][0]["text"].startswith("Ты девушка")
+        elif "realtimeInput" in m and self.voice not in ("Kore", "Puck"):
+            self.sent.append(m)
+            pcm = base64.b64encode(_tone(230 if self.female_line else 110)).decode()
+            self.out += [{"serverContent": {"modelTurn": {"parts": [{"inlineData": {"data": pcm}}]}}},
+                         {"serverContent": {"turnComplete": True}}]
+            return
+        await super().send(data)
+_ws.connect = lambda url, **kw: _StyleGoogle(url, **kw)
+gvs._raw_library = lambda key, g: ([{"id": "en-gb-commercial-9", "gender": "female"}, {"id": "kore", "gender": "female"}]
+                                   if g == "female" else [{"id": "puck", "gender": "male"}])
+_out = io.StringIO()
+try:
+    with contextlib.redirect_stdout(_out):
+        asyncio.run(asyncio.wait_for(gvs.voice_check(types.SimpleNamespace(
+            voice_check=["en-gb-commercial-9"], key="k", model="gemini-4-live", parallel=3, style="energetic")), 30))
+finally:
+    _ws.connect, gvs._raw_library = _real_connect, _raw_lib
+_vc = _out.getvalue()
+_line = next((l for l in _vc.splitlines() if l.strip().startswith("en-gb-commercial-9 ") and "по списку Google" in l), "")
+check("--voice-check --style: подсказка кастинга без пола → мужской, с полом → женский; Kore по списку (регистр)",
+      re.search(r"кастинг как был: 1[01]\d Гц → мужской", _line) and re.search(r"пол диктора: 2[23]\d Гц → женский", _line)
+      and "одинаковых имён у женских и мужских: 0" in _vc
+      and re.search(r"Kore\s+по списку Google женский", _vc) and "уводит голос" in _vc, _line or _vc[-600:])
+
 print(f"\nПРОВАЛОВ: {failures}")
 sys.exit(1 if failures else 0)

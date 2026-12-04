@@ -15,6 +15,7 @@
     python scripts/gemini_voices.py --sample Aoede Kore --lang ky --prompts ru,ky,accent  # язык подсказки и акцент
     python scripts/gemini_voices.py --latency Aoede ru-ru-podcaster-1 --lang ky --rounds 6   # задержка ответа голоса
     python scripts/gemini_voices.py --voice-check en-gb-commercial-9 cs-cz-tutor-4   # звучит мужским или женским
+    python scripts/gemini_voices.py --voice-check en-gb-commercial-9 --style energetic   # на подсказке кастинга
     python scripts/gemini_voices.py --roles                        # роли кастинга и характеры голосов
     python scripts/gemini_voices.py --casting female-velvet --lang ru --lang tr --lang az --max 12   # раунд кастинга
     python scripts/gemini_voices.py --casting male-calm --lang ru --lang tr --lang az --max 8 --dry  # только кандидаты
@@ -803,10 +804,23 @@ def pick_candidates(voices: list, role: dict, style: str, langs: list, regions: 
     return out
 
 
-def _casting_system(lang: str, style: str) -> tuple:
-    """Подсказка диктору кастинга: (system instruction, приставка к фразе). Кыргызская фраза — с правилом
-    произношения по-кыргызски (раунд 3: так кыргызский чище), манера — описание характера."""
+# Пол диктора первой строкой подсказки (04.12.2026: на кастинге девушек владелец услышал парней — манера характера
+# написана в мужском роде «Ты энергичный продавец…», и Gemini 4 по ней уводил женский голос в мужской; на звонке
+# то же делает voice_hints.gemini_prompt_head — «говори женским голосом, в женском роде»).
+GENDER_LINES = {
+    "f": "Ты девушка: говори своим женским голосом, в женском роде («рада», «готова», «записала»). "
+         "YOU ARE A YOUNG WOMAN: KEEP YOUR OWN FEMALE VOICE.",
+    "m": "Ты парень: говори своим мужским голосом, в мужском роде («рад», «готов», «записал»). "
+         "YOU ARE A YOUNG MAN: KEEP YOUR OWN MALE VOICE.",
+}
+
+
+def _casting_system(lang: str, style: str, gender: str = "") -> tuple:
+    """Подсказка диктору кастинга: (system instruction, приставка к фразе). Пол голоса — первой строкой, кыргызская
+    фраза — с правилом произношения по-кыргызски (раунд 3: так кыргызский чище), манера — описание характера."""
     base_sys, prefix = SAMPLE_PROMPTS["accent" if lang == "ky" else "ru"]
+    if gender in GENDER_LINES:
+        base_sys = GENDER_LINES[gender] + "\n" + base_sys
     hint = voice_styles.dictor_hint(style)
     if hint:
         base_sys += "\nМанера (характер голоса), передай её интонацией, не меняя слов: " + hint
@@ -826,11 +840,12 @@ async def _open_quiet(ws, setup: dict) -> str:
     return "" if "setupComplete" in first else json.dumps(first, ensure_ascii=False)[:300]
 
 
-async def _cast_take(key: str, model: str, voice: str, lang: str, style: str, text: str, rounds: int) -> dict:
+async def _cast_take(key: str, model: str, voice: str, lang: str, style: str, text: str, rounds: int,
+                     gender: str = "") -> dict:
     """Одна сессия: голос с языком голоса `lang` говорит фразу продавца в характере `style`, затем `rounds`
     коротких реплик (как ответы на звонке) — секунды до первого звука. Одна повторная попытка при сбое."""
     import websockets
-    system, prefix = _casting_system(lang, style)
+    system, prefix = _casting_system(lang, style, gender)
     phrases = LATENCY_TEXT.get(lang, LATENCY_TEXT["ru"])
     res = {"pcm": b"", "said": "", "first_at": None, "lat": [], "error": ""}
     for attempt in range(2):
@@ -1054,7 +1069,8 @@ async def casting(args) -> None:
         async with sem:
             r["takes"] = {}
             for lang in ("ky", "ru"):
-                t = await _cast_take(key, args.model, r["name"], lang, style, texts[lang], rounds if lang == "ky" else 0)
+                t = await _cast_take(key, args.model, r["name"], lang, style, texts[lang], rounds if lang == "ky" else 0,
+                                     role.get("gender", ""))
                 if t["pcm"]:
                     name = f"{r['num']:02d}-{r['name']}-{lang}.wav"
                     data = _wav(t["pcm"])
@@ -1158,16 +1174,17 @@ def _raw_library(key: str, gender: str) -> list:
     return out
 
 
-async def _check_take(key: str, model: str, voice: str, field: str) -> dict:
+async def _check_take(key: str, model: str, voice: str, field: str, lang: str = "ru", system: str = "",
+                      text: str = CHECK_TEXT, prefix: str = "") -> dict:
     import websockets
     res = {"hz": None, "error": "", "said": ""}
     try:
         async with websockets.connect(f"{WS_URL}?key={key}", max_size=15 * 1024 * 1024, open_timeout=20) as ws:
-            err = await _open_quiet(ws, _setup(model, voice, "ru", field=field))
+            err = await _open_quiet(ws, _setup(model, voice, lang, field=field, system=system))
             if err:
                 res["error"] = err[:160]
                 return res
-            pcm, res["said"], _first = await _say(ws, CHECK_TEXT, SAMPLE_PROMPTS["ru"][1])
+            pcm, res["said"], _first = await _say(ws, text, prefix or SAMPLE_PROMPTS["ru"][1])
             res["hz"] = pitch_hz(pcm) if pcm else None
             if not pcm:
                 res["error"] = "звука нет"
@@ -1186,7 +1203,7 @@ async def voice_check(args) -> None:
         except Exception as exc:
             print(f"Библиотека ({g}) не прочиталась: {exc}")
             lib[g] = []
-    ids = {g: {str(gv._field(v, "id") or gv._field(v, "name") or "").replace("voices/", "") for v in vs}
+    ids = {g: {str(gv._field(v, "id") or gv._field(v, "name") or "").replace("voices/", "").lower() for v in vs}
            for g, vs in lib.items()}
     both = sorted(ids["female"] & ids["male"])
     print(f"Библиотека: женских {len(lib['female'])}, мужских {len(lib['male'])}; "
@@ -1196,34 +1213,49 @@ async def voice_check(args) -> None:
     for n in names:
         for g in ("female", "male"):
             for v in lib[g]:
-                if str(gv._field(v, "id") or gv._field(v, "name") or "").replace("voices/", "") == n:
+                if str(gv._field(v, "id") or gv._field(v, "name") or "").replace("voices/", "").lower() == n.lower():
                     print(f"  {n} в списке {g}: " + json.dumps(v, ensure_ascii=False)[:400])
 
-    print(f"\nПроверяю высоту голоса ({args.model}): каждый голос говорит фразу двумя способами …")
-    sem = asyncio.Semaphore(max(1, args.parallel))
-
-    async def one(n, field):
-        async with sem:
-            return n, field, await _check_take(key, args.model, n, field)
-
-    results = await asyncio.gather(*(one(n, f) for n in names for f, _ in CHECK_FIELDS))
-    by = {(n, f): r for n, f, r in results}
     expect = {}
     for g in ("female", "male"):
         for n in names:
-            if n in ids[g]:
+            if n.lower() in ids[g]:
                 expect.setdefault(n, set()).add(g)
     expect.setdefault("Kore", {"female"})
     expect.setdefault("Puck", {"male"})
+
+    style = getattr(args, "style", None)
+    if style and style != "none":
+        # как на кастинге: кыргызская фраза продавца в характере style — без строки пола и со строкой пола
+        modes = (("old", "кастинг как был"), ("new", "кастинг + пол диктора"))
+        print(f"\nПроверяю высоту голоса ({args.model}) на подсказке кастинга, характер «{voice_styles.title(style)}» …")
+    else:
+        modes = CHECK_FIELDS
+        print(f"\nПроверяю высоту голоса ({args.model}): каждый голос говорит фразу двумя способами …")
+    sem = asyncio.Semaphore(max(1, args.parallel))
+
+    async def one(n, mode):
+        async with sem:
+            if mode in ("old", "new"):
+                g = {"female": "f", "male": "m"}.get(next(iter(expect.get(n, ())), ""), "")
+                system, prefix = _casting_system("ky", style, g if mode == "new" else "")
+                return n, mode, await _check_take(key, args.model, n, "name", "ky", system,
+                                                  voice_styles.sample(style, "ky"), prefix)
+            return n, mode, await _check_take(key, args.model, n, mode)
+
+    results = await asyncio.gather(*(one(n, m) for n in names for m, _ in modes))
+    by = {(n, f): r for n, f, r in results}
     for n in names:
         want = "/".join({"female": "женский", "male": "мужской"}[g] for g in sorted(expect.get(n, ()))) or "?"
         cells = []
-        for f, title in CHECK_FIELDS:
+        for f, title in modes:
             r = by[(n, f)]
             cells.append(f"{title}: " + (f"ошибка — {r['error']}" if r["error"] else
                                          f"{r['hz']:.0f} Гц → {pitch_gender(r['hz'])}" if r["hz"] else "высота не ясна"))
         print(f"  {n:24} по списку Google {want:9} | " + " | ".join(cells))
-    print("\nМужской там, где по списку женский, — Google озвучивает имя не тем голосом.")
+    print("\nМужской там, где по списку женский: " + ("подсказка кастинга уводит голос в другой пол."
+                                                       if style and style != "none" else
+                                                       "Google озвучивает имя не тем голосом."))
 
 
 def print_roles() -> None:
