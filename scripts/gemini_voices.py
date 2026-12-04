@@ -510,6 +510,35 @@ ROLES = {
         "pitch": ("medium", "high"), "age": (18, 27),
         "classics": ["Leda", "Zephyr", "Laomedeia", "Autonoe"],
     },
+    "female-sales-young": {
+        # владелец 04.12.2026: «девушка 18–25, приятная, для продаж: быстро отвечает, быстро и логично объясняет,
+        # позитивная, живая; в основном быстрые, бархатные — можно, медленных 2–3» (медленные — female-velvet --age-max 25)
+        "title": "Девушка 18–25: быстрая, живая, позитивная — продажи и консультации", "gender": "f",
+        "style": "energetic", "label": "молодая, быстрая",
+        "words": {"young": 3, "youthful": 3, "energetic": 2, "upbeat": 2, "lively": 2, "cheerful": 2, "fast": 2,
+                  "quick": 2, "brisk": 2, "snappy": 2, "eager": 2, "bright": 2, "engaging": 2, "confident": 2,
+                  "persuasive": 2, "velvet": 2, "velvety": 2, "smooth": 2, "commerce": 2, "commercial": 2,
+                  "influencer": 2, "crisp": 1, "articulate": 1, "clear": 1, "friendly": 1, "warm": 1, "bubbly": 1,
+                  "playful": 1, "breezy": 1, "conversational": 1, "marketing": 1, "positive": 1},
+        "avoid": _AVOID_COMMON + ("elderly", "old", "older", "mature", "grandmother", "motherly", "senior", "wise",
+                                  "seasoned", "slow", "unhurried", "deliberate", "sleepy", "meditation", "audiobook",
+                                  "documentary", "authoritative", "stern", "harsh", "raspy", "gravelly",
+                                  "newsreader", "high-pitched"),
+        "pitch": ("medium",), "age": (18, 25), "age_strict": True,
+        "classics": ["Leda", "Laomedeia", "Autonoe", "Zephyr", "Aoede"],
+        "exclude": ["ru-ru-podcaster-1", "tr-tr-tutor-1"],
+    },
+    "female-anime": {
+        # владелец 04.12.2026: «можно добавить пару голосов как в аниме — японский диктор, говорит по-кыргызски»
+        "title": "Девушка в стиле аниме: японский диктор говорит по-кыргызски (2–3 голоса для разнообразия)",
+        "gender": "f", "style": "positive", "label": "аниме, звонкий",
+        "words": {"anime": 3, "kawaii": 3, "cute": 3, "idol": 2, "bubbly": 2, "playful": 2, "cheerful": 2,
+                  "bright": 2, "sweet": 2, "youthful": 2, "young": 2, "energetic": 1, "lively": 1, "friend": 1},
+        "avoid": ("shrill", "piercing", "nasal", "robotic", "monotone", "elderly", "old", "older", "mature",
+                  "grandmother", "motherly", "deep", "stern", "authoritative", "raspy", "gravelly"),
+        "pitch": ("medium", "high"), "age": (16, 25), "age_strict": True,
+        "classics": ["Leda", "Zephyr"],
+    },
     "female-tender": {
         "title": "Женский нежный, мягкий, молодой", "gender": "f", "style": "warm", "label": "нежный, мягкий",
         "words": {"tender": 3, "gentle": 3, "soft": 3, "sweet": 2, "delicate": 2, "airy": 2, "young": 2,
@@ -629,9 +658,9 @@ def voice_age(text: str):
     m = re.search(r"\b(\d{2})\s*(?:-\s*|\s)?(?:years?|yrs?|year-old|y/o|лет|года|год)\b", t)
     if m and 12 <= int(m.group(1)) <= 95:
         return int(m.group(1))
-    m = re.search(r"\b([1-8])0s\b", t)
-    if m:
-        return int(m.group(1)) * 10 + 5
+    m = re.search(r"\b(?:(early|mid|late)[\s-]+)?([1-8])0s\b", t)
+    if m:   # «Late 20s» = 28, «early 20s» = 22, «20s» = 25
+        return int(m.group(2)) * 10 + {"early": 2, "mid": 5, "late": 8}.get(m.group(1) or "", 5)
     for w, age in _AGE_WORDS.items():
         if w in t:
             return age
@@ -687,6 +716,9 @@ def score_voice(v: dict, role: dict, style: str = "") -> tuple:
         if lo <= age <= hi:
             score += 1
             why.append(f"{age} лет")
+        elif role.get("age_strict") and age > hi:
+            score -= 100                 # владелец 04.12.2026: девушки «максимум до 25» — старше не берём совсем
+            why.append(f"−{age} лет (старше {hi})")
         elif age < lo - 6 or age > hi + 6:
             score -= 2
             why.append(f"−{age} лет")
@@ -750,6 +782,8 @@ def pick_candidates(voices: list, role: dict, style: str, langs: list, regions: 
             why.append("−пол не указан")
         if score < 0:
             st["negative"] += 1
+            if any("(старше" in w for w in why):
+                st["too_old"] = st.get("too_old", 0) + 1
             continue
         st["kept"] += 1
         groups.setdefault(group, []).append({**v, "score": score, "why": why or ["описания нет"], "group": group})
@@ -913,7 +947,8 @@ def _print_funnel(st: dict, args, show_samples: bool = False) -> None:
         langs += " · регионы " + ", ".join(args.region)
     print(f"Отбор: всего {st['total']} → не того пола {st['wrong_gender']}, другой язык {st['wrong_lang']} "
           f"(нужны: {langs}), классические / отвергнутые / эталоны {st['skipped']} → подходят по языку "
-          f"{st['lang_ok']} (с описанием {st['with_text']}) → мимо по словам описания {st['negative']} → "
+          f"{st['lang_ok']} (с описанием {st['with_text']}) → мимо по словам описания {st['negative']}"
+          f"{' (из них старше предела возраста ' + str(st['too_old']) + ')' if st.get('too_old') else ''} → "
           f"в кандидаты {st['kept']}")
     # 04.12.2026: из 997 мужских голосов на ru/tr/az — 2, и оба в возрасте. В --dry всегда показываем, на каких
     # языках у библиотеки есть дикторы этого пола, — отсюда выбирать --lang
@@ -935,6 +970,9 @@ async def casting(args) -> None:
     коротких реплик (пауза перед ответом) → одна страница со всеми записями (R2, 7 дней)."""
     role_key = args.casting
     role = ROLES[role_key]
+    if getattr(args, "age_max", None):   # «не старше N»: голоса с возрастом в описании старше — мимо совсем
+        lo = (role.get("age") or (0, 200))[0]
+        role = {**role, "age": (min(lo, args.age_max), args.age_max), "age_strict": True}
     style = args.style if args.style and args.style != "none" else role["style"]
     key = _key(args)
     rounds = 3 if args.rounds is None else max(0, args.rounds)
@@ -945,7 +983,8 @@ async def casting(args) -> None:
     skip = {n.lower() for n in role.get("exclude", ())} | {n.lower() for n in role.get("reference", ())}
     gender = {"f": "female", "m": "male"}.get(role["gender"])
     print(f"Роль: {role['title']} · характер: {voice_styles.title(style)} · языки диктора: "
-          f"{', '.join(args.lang or ['любые'])}{' · регионы: ' + ', '.join(args.region) if args.region else ''}")
+          f"{', '.join(args.lang or ['любые'])}{' · регионы: ' + ', '.join(args.region) if args.region else ''}"
+          f"{' · не старше ' + str(role['age'][1]) + ' лет' if role.get('age_strict') else ''}")
     library, by_gender = [], True
     try:
         library = gv.list_library(key, gender=gender, voice_type=args.type, page_size=1000, max_pages=10)
@@ -1097,6 +1136,8 @@ def main() -> None:
     ap.add_argument("--no-classics", action="store_true", help="кастинг: без классических голосов")
     ap.add_argument("--no-reference", action="store_true", help="кастинг: без эталонов (уже одобренных голосов)")
     ap.add_argument("--dry", action="store_true", help="кастинг: только список кандидатов, без записей")
+    ap.add_argument("--age-max", type=int, default=None,
+                    help="кастинг: не старше N лет (по возрасту в описании Google; без возраста — остаётся)")
     ap.add_argument("--parallel", type=int, default=3, help="кастинг: сколько голосов записывать одновременно")
     ap.add_argument("--model", default=os.getenv("GEMINI_LIVE_MODEL", "gemini-4-live"))
     ap.add_argument("--out", default="/tmp/gemini-voices")

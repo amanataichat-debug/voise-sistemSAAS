@@ -440,6 +440,42 @@ check("кастинг: продажи из персоны Google («Commerce», 
       "ko-kr-commercial-4" in _rp and "commercial" in _rp["ko-kr-commercial-4"]["why"], _rp.get("ko-kr-commercial-4"))
 check("кастинг: «старый, хрипит, медленно» и «юрист 50 лет, авторитетный» — мимо молодого парня",
       "en-us-grandpa-1" not in _rp and "ar-001-advisor-10" not in _rp and _rs["negative"] == 2, (list(_rp), _rs))
+# 04.12.2026, владелец: «девушки 18–25, максимум до 25; в основном быстрые, медленных 2–3; пару голосов как в аниме»
+check("возраст: «Late 20s» = 28, «early 20s» = 22, «20s» = 25",
+      gvs.voice_age("Late 20s Smart-home voice assistant") == 28 and gvs.voice_age("in her early 20s") == 22
+      and gvs.voice_age("a woman in her 20s") == 25 and gvs.voice_age("23-year-old Influencer") == 23)
+_girls = [
+    {"name": "tr-tr-commercial-2", "gender": "f", "language_code": "tr-TR", "pitch": "medium",
+     "persona": "Advertising Pitch & Commerce / Commercial Voiceover (Influencer)", "context": "Growth & Marketing",
+     "description": "22-year-old Influencer from Istanbul. Voice is bright, fast, and eager."},
+    {"name": "ru-ru-assistant-4", "gender": "f", "language_code": "ru-RU", "pitch": "medium",
+     "description": "Late 20s assistant from Moscow. Voice is warm and fast."},
+    {"name": "en-us-host-9", "gender": "f", "language_code": "en-US", "pitch": "medium",
+     "description": "33-year-old Host. Voice is energetic and fast."},
+    {"name": "en-us-calm-2", "gender": "f", "language_code": "en-US", "pitch": "medium",
+     "description": "24-year-old Student. Voice is slow and unhurried."},
+    {"name": "pl-pl-assistant-1", "gender": "f", "language_code": "pl-PL"},
+]
+_gs = {}
+_gp = [v["name"] for v in gvs.pick_candidates(_girls, gvs.ROLES["female-sales-young"], "energetic",
+                                              ["tr", "ru", "en", "pl"], [], 10, stats=_gs, trust_gender=True)]
+check("кастинг «девушка 18–25»: 22 года и быстрая — да; 28 и 33 года — мимо совсем; медленная — мимо; без возраста — остаётся",
+      _gp == ["tr-tr-commercial-2", "pl-pl-assistant-1"] and _gs.get("too_old") == 2, (_gp, _gs))
+_old_ok = gvs.pick_candidates([{"name": "en-us-velvet-3", "gender": "f", "language_code": "en-US",
+                                "description": "31-year-old Narrator. Voice is velvety and smooth."}],
+                              gvs.ROLES["female-velvet"], "charming", ["en"], [], 5, trust_gender=True)
+_cap = {**gvs.ROLES["female-velvet"], "age": (18, 25), "age_strict": True}
+_old_cut = gvs.pick_candidates([{"name": "en-us-velvet-3", "gender": "f", "language_code": "en-US",
+                                 "description": "31-year-old Narrator. Voice is velvety and smooth."}],
+                               _cap, "charming", ["en"], [], 5, trust_gender=True)
+check("--age-max 25: бархатная 31 года проходит в обычном кастинге и отсекается с пределом", len(_old_ok) == 1 and not _old_cut)
+_an = [v["name"] for v in gvs.pick_candidates(
+    [{"name": "ja-jp-idol-1", "gender": "f", "language_code": "ja-JP", "pitch": "high",
+      "description": "19-year-old Idol from Tokyo. Voice is cute, bubbly and playful."},
+     {"name": "ja-jp-narrator-2", "gender": "f", "language_code": "ja-JP", "pitch": "low",
+      "description": "45-year-old Narrator. Voice is deep and calm."}],
+    gvs.ROLES["female-anime"], "positive", ["ja"], [], 5, trust_gender=True)]
+check("кастинг «аниме»: звонкая 19-летняя — да, 45-летняя с низким голосом — нет", _an == ["ja-jp-idol-1"], _an)
 check("классические кандидаты ролей существуют и нужного пола",
       all(gv.is_classic(n) and gv.gender(n) == r["gender"] for r in gvs.ROLES.values() for n in r.get("classics", ())))
 check("возраст из описания Google", gvs.voice_age("Female, around 32 years old, warm") == 32
