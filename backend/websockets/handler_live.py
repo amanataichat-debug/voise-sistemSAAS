@@ -301,6 +301,80 @@ def is_assistant_closing(text: str) -> bool:
         return False
     return "?" not in tail[m.end():]
 
+# ---------------------------------------------------------------- одно прощание и сразу трубка
+# Этап 5 ТЗ голосов (docs/tz_gemini4_voices.md, 04.12.2026). Жалобы владельца: агент попрощался и долго не клал
+# трубку; агент прощался дважды («…жакшы калыңыз» — и ещё раз то же самое). Причина: после hangup_call SIP-адаптер
+# ждал НОВОЕ начало речи агента до 8 с, а модель после ответа функции либо прощалась второй раз, либо молчала (8 с
+# тишины). Теперь решает код: знает, прощался ли агент в этой реплике, и если да — ответ функции «молчи», трубка
+# сразу после доигрывания, звук модели после метки «трубка» в линию не идёт.
+FAREWELL_RECENT_SEC = 30.0          # прощание агента «свежее» — не старше этого и после последней речи клиента
+MUTUAL_FAREWELL_QUIET_SEC = 0.6     # агент попрощался, клиент ответил прощанием и замолчал — трубка, без 2-го прощания
+
+
+FAREWELL_GAP_WORDS = 4   # прощальные фразы через 4+ слова друг от друга — два прощания («…жакшы калыңыз. Спасибо, …»)
+
+
+def farewell_count(text: str) -> int:
+    """Сколько прощаний в реплике: подряд идущие прощальные слова («до свидания, всего доброго») — одно."""
+    t = " ".join((text or "").split())
+    n, last_end = 0, None
+    for m in _FAREWELL_RE.finditer(t):
+        if last_end is None or len(t[last_end:m.start()].split()) >= FAREWELL_GAP_WORDS:
+            n += 1
+        last_end = m.end()
+    return n
+
+
+class FarewellTrack:
+    """Прощания агента за звонок: сколько раз и когда последнее. Реплика агента копится, пока не сменится говорящий
+    (или пока он не замолчит); на каждом фрагменте — вся накопленная реплика. Вызов hangup_call реплику не делит:
+    у GPT-Live он приходит, пока прощание ещё дописывается, и одно прощание посчиталось бы дважды."""
+
+    def __init__(self) -> None:
+        self._base = 0        # прощаний в прошлых репликах
+        self._here = 0        # в текущей реплике
+        self.at: Optional[float] = None
+
+    @property
+    def count(self) -> int:
+        return self._base + self._here
+
+    def on_assistant(self, text: str, closing: bool, now: Optional[float] = None) -> bool:
+        """closing — реплика сейчас кончается прощанием. True — посчитано новое прощание."""
+        now = now or time.time()
+        if closing:
+            n = max(self._here, farewell_count(text), 1)
+            new = n > self._here
+            self._here = n
+            self.at = now
+            return new
+        if len((text or "").split()) >= 4:   # продолжил разговор после прощания — прощания сейчас нет
+            self.at = None
+        return False
+
+    def new_segment(self) -> None:
+        """Реплика агента закончилась (заговорил клиент, агент замолчал)."""
+        self._base += self._here
+        self._here = 0
+
+    def said(self, last_user_voice_at: float, now: Optional[float] = None) -> bool:
+        """Агент уже попрощался после последней речи клиента (и недавно)."""
+        now = now or time.time()
+        return (self.at is not None and self.at >= last_user_voice_at - 1.0
+                and now - self.at <= FAREWELL_RECENT_SEC)
+
+
+def mutual_farewell_ready(assistant_farewell_at: Optional[float], caller_farewell_at: Optional[float],
+                          last_user_voice_at: float, now: Optional[float] = None) -> bool:
+    """Агент попрощался, после него клиент ответил прощанием («рахмат, сизге да») и замолчал — кладём трубку сразу:
+    иначе модель отвечает на прощание клиента вторым прощанием."""
+    now = now or time.time()
+    return (assistant_farewell_at is not None and caller_farewell_at is not None
+            and caller_farewell_at > assistant_farewell_at
+            and last_user_voice_at <= caller_farewell_at + 1.5
+            and now - last_user_voice_at >= MUTUAL_FAREWELL_QUIET_SEC)
+
+
 # Клиент сам хочет закончить: прощание / «всё, спасибо» или явный отказ продолжать разговор.
 _END_INTENT_RE = re.compile(
     r"не\s+(?:надо|нужно|интересно|интересует|звоните|звони|беспокойте)|хватит|положи(?:те)?\s+трубку|"
@@ -570,6 +644,8 @@ class LiveVoiceSession:
         self._last_user_voice_at: float = 0.0
         self._farewell_at: Optional[float] = None
         self._caller_farewell_at: Optional[float] = None   # прощание именно клиента (для hangup_call)
+        self.farewells = FarewellTrack()   # прощания агента: сколько раз и когда последнее (одно прощание → трубка)
+        self._mutual_hangup = False
         self._hangup_sent = False
         # Пейсинг входящего аудио (token bucket): GPT-Live принимает не быстрее 1.2x
         # реального темпа всплесками до ~5 с. Мост копит аудио в очередь при задержке
@@ -885,12 +961,19 @@ class LiveVoiceSession:
         разговор продолжается, прощание снимаем. Прощание ассистента до первой речи клиента (это
         приветствие «спасибо за звонок в …») не считаем.
         """
-        if not self._is_phone() or self._hangup_sent:
+        if not self._is_phone():
+            return
+        if role == "assistant":
+            # прощания агента считаем и после hangup_call: второе прощание — то, что ловим (этап 5)
+            closing = self._last_user_voice_at > 0 and is_assistant_closing(text)
+            if self.farewells.on_assistant(text, closing) and self.farewells.count >= 2 and self.call_log:
+                self.call_log.add("session", f"Агент попрощался ещё раз (прощание №{self.farewells.count})",
+                                  level="warning")
+        if self._hangup_sent:
             return
         if role == "user":
             closing = is_caller_closing(text)
         else:
-            closing = self._last_user_voice_at > 0 and is_assistant_closing(text)
             if not closing:
                 if self._farewell_at is not None and len(text.split()) >= 4:
                     self._farewell_at = None
@@ -918,6 +1001,10 @@ class LiveVoiceSession:
         """
         if not AUTO_HANGUP or self._hangup_sent or self._farewell_at is None or not self._is_phone():
             return False
+        # агент уже попрощался, клиент ответил прощанием и замолчал — трубка сразу, без второго прощания агента
+        if mutual_farewell_ready(self.farewells.at, self._caller_farewell_at, self._last_user_voice_at, now):
+            self._mutual_hangup = True
+            return True
         # клиент заговорил после прощания — разговор продолжается, отменяем прощание
         if self._last_user_voice_at > self._farewell_at + 1.5:
             self._farewell_at = None
@@ -933,10 +1020,13 @@ class LiveVoiceSession:
 
     async def _auto_hangup(self) -> None:
         self._hangup_sent = True
-        _log("auto hangup after farewell")
+        _log("auto hangup after farewell" + (" (mutual)" if self._mutual_hangup else ""))
         if self.call_log:
-            self.call_log.add("session", "Автозавершение звонка: прощание и тишина (модель hangup_call не вызвала)")
-        await self.emit({"type": "call.hangup", "reason": "farewell"})
+            self.call_log.add("session", "Автозавершение звонка: агент попрощался, клиент ответил прощанием — кладём "
+                                         "трубку, не дожидаясь второго прощания агента" if self._mutual_hangup else
+                              "Автозавершение звонка: прощание и тишина (модель hangup_call не вызвала)")
+        # взаимное прощание: агент может ещё доигрывать свою фразу — адаптер дождётся, пока очередь звука проиграна
+        await self.emit({"type": "call.hangup", "reason": "farewell", "drain": self._mutual_hangup})
 
     async def _speech_watch(self) -> None:
         """Ассистент «договорил», если аудио не приходило OUTPUT_IDLE_SEC."""
@@ -990,6 +1080,8 @@ class LiveVoiceSession:
             _log(f"language lock failed: {exc}", "WARNING")
 
     def _flush_log(self, role: str) -> None:
+        if role == "assistant":
+            self.farewells.new_segment()
         text = " ".join(self._log_buf.get(role, "").split())
         if role == "user":
             self._stop_scan_from = 0
@@ -1121,6 +1213,12 @@ class LiveVoiceSession:
         if self.repeats and any(v >= REPEAT_WARN_AT for v in self.repeats.values()):
             top = max(self.repeats.items(), key=lambda x: x[1])
             issues.append(f"слово-паразит «{top[0]}» повторено {top[1]} раз")
+
+        if self._is_phone() and self.farewells.count:
+            if self.farewells.count >= 2:
+                issues.append(f"агент прощался {self.farewells.count} раза — должно быть одно прощание")
+            else:
+                info.append("прощаний агента: 1")
 
         if self.errors:
             issues.append(f"ошибок GPT-Live: {self.errors}")
@@ -1427,8 +1525,20 @@ class LiveVoiceSession:
                                                                  "message": refusal})
                 return
 
+        # Одно прощание (этап 5): уже попрощался в этой реплике → ответ функции «молчи», адаптер кладёт трубку, как
+        # только доиграет текущая речь; не попрощался → одна короткая фраза прощания, потом трубка
+        farewell_said: Optional[bool] = None
+        if normalized == "hangup_call" and self._is_phone():
+            farewell_said = self.farewells.said(self._last_user_voice_at)
+            if self.call_log:
+                self.call_log.add("session", "hangup_call: агент уже попрощался — трубка, как только договорит, "
+                                             "второе прощание не нужно" if farewell_said else
+                                  "hangup_call: агент ещё не попрощался — одна короткая фраза прощания, потом трубка")
+        hangup_extra = {"farewell_said": farewell_said} if farewell_said is not None else {}
+
         # SIP-адаптер по этому событию (function == hangup_call) запускает прощание → hangup
-        await self.emit({"type": "function_call.started", "function": normalized, "function_call_id": call_id})
+        await self.emit({"type": "function_call.started", "function": normalized, "function_call_id": call_id,
+                         **hangup_extra})
 
         arguments = event.get("arguments") or {}
         if isinstance(arguments, str):
@@ -1445,7 +1555,7 @@ class LiveVoiceSession:
             self.call_log.add("function", f"Вызов функции {normalized}",
                               arguments=json.dumps(arguments, ensure_ascii=False, default=str)[:500])
         await self.emit({"type": "function_call.executing", "function": normalized, "function_call_id": call_id,
-                         "arguments": arguments, "async_execution": True})
+                         "arguments": arguments, "async_execution": True, **hangup_extra})
 
         user_text = ""
         for t in reversed(self.transcript.turns()):
@@ -1466,6 +1576,7 @@ class LiveVoiceSession:
                 "websocket": self.ws,
                 "provider": "openai",
                 "live_session_id": self.client.session_id,
+                "farewell_said": farewell_said,
             },
             user_transcript=user_text,
         ))

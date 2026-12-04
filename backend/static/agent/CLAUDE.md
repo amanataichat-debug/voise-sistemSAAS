@@ -158,6 +158,10 @@ mobile drawer, ~13 модалок). Стили вынесены в `agent.css`, 
   в нём: «Доступные голоса по провайдерам (должны совпадать со списками в agent.html)»).
   У Cartesia и Fish списка голосов нет — там текстовое поле с id голоса провайдера;
   `FISH_LATENCY_MODES` ↔ одноимённый список в `backend/models/fish_assistant.py`.
+- **`GEMINI_LIVE_VOICE_NAMES`** (голоса Voksy Live Go в `elevenVoiceControlHtml`) — только запасной список
+  на время загрузки: `loadVoiceEnginePrices` берёт `gemini_voices` + `gemini_voice_labels` из
+  `/api/eleven-assistants/options` и ставит голоса библиотеки Gemini 4 Live (`gemini_library_voices`) первыми.
+  До 03.12.2026 список был только вписанный — голоса библиотеки в настройки агента не попадали.
 
 ### Внешние зависимости (в `<head>` agent.html)
 - `marked` + `dompurify` — рендер markdown в чате (`renderMarkdown` в `core.js`).
