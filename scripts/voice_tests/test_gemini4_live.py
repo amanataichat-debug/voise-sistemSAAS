@@ -416,6 +416,30 @@ _yg = gvs.pick_candidates([{"name": "ru-ru-guy-1", "gender": "m", "language_code
                           gvs.ROLES["male-young"], "humor", ["ru"], [], 5)
 check("кастинг «молодой парень»: быстрый и остроумный — первым, «стариковский» и низкий — мимо",
       [v["name"] for v in _yg] == ["ru-ru-guy-1", "ru-ru-plain-1"], [(v["name"], v["why"]) for v in _yg])
+# 04.12.2026, Render: «22-year-old Concierge…» — «old» из возраста считалось «пожилой», из 981 голоса мимо ушло 943
+_real = [
+    {"name": "de-de-podcaster-3", "gender": "m", "language_code": "de-DE", "pitch": "medium",
+     "persona": "Video Voiceover & Host / Training Voiceover (Trivia Host)", "context": "Content & Media",
+     "description": "29-year-old Trivia Host from Germany. Speaks German. Voice is energetic, colorful, and fast"},
+    {"name": "ko-kr-commercial-4", "gender": "m", "language_code": "ko-KR", "pitch": "medium",
+     "persona": "Advertising Pitch & Commerce / Commercial Voiceover (Influencer)", "context": "Growth & Marketing",
+     "description": "29-year-old Influencer from Busan, South Korea. Voice is clear, medium-pitch, and friendly"},
+    {"name": "ar-001-advisor-10", "gender": "m", "language_code": "ar-001", "pitch": "medium",
+     "persona": "High-Trust Advisor / Authoritative Advisor (Lawyer)", "context": "Enterprise Agent",
+     "description": "50-year-old Lawyer from the Arab World. Tone is professional yet approachable"},
+    {"name": "en-us-grandpa-1", "gender": "m", "language_code": "en-US", "pitch": "low",
+     "description": "An old man, gravelly and slow"},
+]
+_rs = {}
+_rp = {v["name"]: v for v in gvs.pick_candidates(_real, gvs.ROLES["male-young"], "humor", [], [], 10, stats=_rs,
+                                                trust_gender=True)}
+check("кастинг: «N-year-old» в описании Google — не «пожилой»; молодой и быстрый проходит с очками",
+      "de-de-podcaster-3" in _rp and not any(w.startswith("−old") for w in _rp["de-de-podcaster-3"]["why"])
+      and _rp["de-de-podcaster-3"]["score"] >= 5, _rp.get("de-de-podcaster-3"))
+check("кастинг: продажи из персоны Google («Commerce», «Commercial», «Influencer») — плюс молодому продавцу",
+      "ko-kr-commercial-4" in _rp and "commercial" in _rp["ko-kr-commercial-4"]["why"], _rp.get("ko-kr-commercial-4"))
+check("кастинг: «старый, хрипит, медленно» и «юрист 50 лет, авторитетный» — мимо молодого парня",
+      "en-us-grandpa-1" not in _rp and "ar-001-advisor-10" not in _rp and _rs["negative"] == 2, (list(_rp), _rs))
 check("классические кандидаты ролей существуют и нужного пола",
       all(gv.is_classic(n) and gv.gender(n) == r["gender"] for r in gvs.ROLES.values() for n in r.get("classics", ())))
 check("возраст из описания Google", gvs.voice_age("Female, around 32 years old, warm") == 32

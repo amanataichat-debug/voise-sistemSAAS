@@ -40,6 +40,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 import time
 import wave
@@ -495,7 +496,8 @@ ROLES = {
     "female-sales": {
         "title": "Женский энергичный, «отдел продаж»", "gender": "f", "style": "energetic", "label": "энергичный",
         "words": {"energetic": 3, "upbeat": 2, "confident": 2, "enthusiastic": 2, "lively": 2, "sales": 2,
-                  "persuasive": 2, "dynamic": 2, "bright": 1, "friendly": 1, "warm": 1},
+                  "persuasive": 2, "dynamic": 2, "bright": 1, "friendly": 1, "warm": 1, "eager": 1,
+                  "engaging": 2, "commerce": 2, "commercial": 2, "influencer": 2, "marketing": 1},
         "avoid": _AVOID_COMMON + ("high-pitched", "elderly", "old", "sleepy", "whisper"),
         "pitch": ("medium",), "age": (22, 40),
         "classics": ["Laomedeia", "Kore", "Zephyr", "Autonoe"], "exclude": ["tr-tr-tutor-1"],
@@ -566,18 +568,21 @@ ROLES = {
         "words": {"young": 3, "youthful": 3, "energetic": 2, "upbeat": 2, "lively": 2, "cheerful": 2, "fast": 2,
                   "quick": 2, "brisk": 2, "snappy": 2, "witty": 2, "playful": 2, "charismatic": 2, "dynamic": 1,
                   "enthusiastic": 1, "friendly": 1, "casual": 1, "conversational": 1, "confident": 1, "bright": 1,
-                  "sales": 1, "sarcastic": 1, "excitable": 1},
+                  "sales": 1, "sarcastic": 1, "excitable": 1, "eager": 2, "engaging": 2, "breezy": 1,
+                  "crisp": 1, "colorful": 1, "commerce": 2, "commercial": 2, "influencer": 2, "marketing": 1,
+                  "peer": 1, "friend": 1},
         # владелец 04.12.2026: «мужские голоса как стариковские, много думают» — отсекаем возраст и медленную подачу
         "avoid": _AVOID_COMMON + ("elderly", "old", "older", "mature", "grandfather", "grandfatherly", "senior",
                                   "wise", "seasoned", "gravelly", "raspy", "slow", "deliberate", "sleepy",
-                                  "audiobook", "documentary", "meditation"),
+                                  "audiobook", "documentary", "meditation", "unhurried", "authoritative"),
         "pitch": ("medium",), "pitch_avoid": ("low",), "age": (18, 30),
         "classics": ["Puck", "Fenrir", "Sadachbia", "Zubenelgenubi", "Achird"],
     },
     "male-sales": {
         "title": "Мужчина-продавец, уверенный", "gender": "m", "style": "energetic", "label": "уверенный продавец",
         "words": {"confident": 3, "persuasive": 3, "energetic": 2, "friendly": 2, "sales": 2, "assertive": 2,
-                  "charismatic": 2, "firm": 1, "upbeat": 1, "warm": 1},
+                  "charismatic": 2, "firm": 1, "upbeat": 1, "warm": 1, "engaging": 2, "commerce": 2,
+                  "commercial": 2, "marketing": 1},
         "avoid": _AVOID_COMMON + ("timid", "shy", "whisper", "elderly"),
         "pitch": ("low", "medium"), "age": (26, 45), "classics": ["Alnilam", "Orus", "Sadaltager"],
     },
@@ -633,6 +638,9 @@ def voice_age(text: str):
     return None
 
 
+_AGE_PHRASE = re.compile(r"\byears?[\s-]+old\b|\byear-olds?\b")
+
+
 def _has_word(text: str, word: str) -> bool:
     import re
     return re.search(r"(?<![a-z])" + re.escape(word), text) is not None
@@ -645,18 +653,21 @@ def score_voice(v: dict, role: dict, style: str = "") -> tuple:
     # всё, что Google пишет о голосе: описание, имя в каталоге, акцент, персона и контекст (свободный текст), высота
     text = " ".join(str(v.get(k) or "") for k in ("description", "title", "accent", "persona", "context", "pitch")
                     ).lower() + " " + persona
+    # 04.12.2026: Google пишет «22-year-old Concierge» — слово «old» из возраста считалось «пожилой» (−3 каждому),
+    # и из 981 голоса в кастинг не прошёл 943. Возраст берём числом (voice_age), а для слов — без «year-old».
+    words = _AGE_PHRASE.sub(" ", text)
     score, why = 0, []
     for w, weight in role.get("words", {}).items():
-        if _has_word(text, w):
+        if _has_word(words, w):
             score += weight
             why.append(w)
     st = voice_styles.get(style)
     for w in (st or {}).get("words", ()):
-        if w not in role.get("words", {}) and _has_word(text, w):
+        if w not in role.get("words", {}) and _has_word(words, w):
             score += 1
             why.append(w)
     for w in role.get("avoid", ()):
-        if _has_word(text, w):
+        if _has_word(words, w):
             score -= 3
             why.append("−" + w)
     pitch = (v.get("pitch") or "").lower()
@@ -679,7 +690,7 @@ def score_voice(v: dict, role: dict, style: str = "") -> tuple:
         elif age < lo - 6 or age > hi + 6:
             score -= 2
             why.append(f"−{age} лет")
-    liked = next((w for w in role.get("like", ()) if w == persona or _has_word(text, w)), None)
+    liked = next((w for w in role.get("like", ()) if w == persona or _has_word(words, w)), None)
     if liked:
         score += 3
         why.append(f"как {liked}")
