@@ -144,6 +144,32 @@ check("инструменты: карточка в чате и в разборе
 check("инструменты: склад только в чате владельца", "update_product_stock" in names_chat and "update_product_stock" not in names_post
       and "get_catalog_overview" in names_chat)
 
+# Вставка листа таблицы с шапкой (04.12.2026: на сервере не было ключа Google — меню кафе не загружалось)
+from backend.services import sheets_leads as sl  # noqa: E402
+MENU = open(os.path.join(ROOT, "docs", "sushi_yumi_menu.tsv"), encoding="utf-8").read()
+prods = sl.rows_to_products(sl.parse_pasted_table(MENU))
+first = prods[0] if prods else {}
+check("вставка листа: меню кафе — 52 позиции", len(prods) == 52, len(prods))
+check("вставка листа: Раздел → коллекция, Описание → текст, Цена → число",
+      first.get("collection") == "Сеты" and first.get("price") == 1340 and "24 шт" in (first.get("body") or ""), first)
+check("вставка листа: Состав и Порция → характеристики",
+      (first.get("attributes") or {}).get("Состав", "").startswith("Филадельфия") and first["attributes"].get("Порция") == "24 шт",
+      first.get("attributes"))
+check("вставка листа: нет колонки «Количество» — остаток не считаем", all(p_["stock_qty"] is None for p_ in prods))
+rows_q = sl.parse_pasted_table('Название\tЦена\tОписание\r\n\r\nРолл\t500\t"две\nстроки"\n')
+check("вставка листа: ячейка с переводом строки в кавычках, пустые строки", rows_q == [["Название", "Цена", "Описание"],
+                                                                                         ["Ролл", "500", "две\nстроки"]], rows_q)
+for bad, why in (("Ролл 500\nСуп 300", "без табуляции"), ("Блюдо\tЦена\nРолл\t500", "без «Название»")):
+    try:
+        sl.rows_to_products(sl.parse_pasted_table(bad))
+        check("вставка листа: отказ — " + why, False)
+    except sl.SheetError as e:
+        check("вставка листа: отказ — " + why, bool(str(e)), str(e))
+from backend.services import team_service as ts  # noqa: E402
+check("сотрудник: лист вставляет раздел «Каталог», раздел «Чаты» — нет",
+      ts.staff_allowed(["catalog"], "POST", "/api/agent/knowledge/products/import-table")
+      and not ts.staff_allowed(["inbox"], "POST", "/api/agent/knowledge/products/import-table"))
+
 # ============================================================ часть 2: PostgreSQL
 if not PG:
     print("SKIP часть 2: CATALOG_TEST_DATABASE_URL не задан")
@@ -274,6 +300,33 @@ else:
     check("поиск: размер 60 раскуплен — не предлагаем", rows == [], [r.title for r in rows])
     rows = kb.search_products(db, ag.id, query="шапка", size="58")
     check("поиск: размер 58 есть", [r.title for r in rows] == ["Шапка кубанка норка"])
+
+    # Вставка листа таблицы с шапкой → каталог
+    app.dependency_overrides[get_current_user] = lambda: owner      # выше overrides очищены
+    app.dependency_overrides[get_db] = lambda: db
+    sushi = AgentConfig(user_id=owner.id, name="Суши", is_active=True); db.add(sushi); db.commit()
+    url = f"/api/agent/knowledge/products/import-table?agent_id={sushi.id}"
+    rr = cl.post(url, json={"text": MENU})
+    j = rr.json()
+    check("API вставки: 52 новых", rr.status_code == 200 and j.get("created") == 52 and j.get("total") == 52, rr.text[:200])
+    q = db.query(E).filter(E.agent_config_id == sushi.id, E.kind == "product")
+    yumi = q.filter(E.title == "Сет ЮМИ").first()
+    check("API вставки: позиция с коллекцией, ценой, составом", yumi is not None and yumi.collection == "Сеты"
+          and yumi.price == 1340 and yumi.attributes.get("Состав", "").startswith("Филадельфия") and yumi.is_active, yumi and yumi.attributes)
+    db.refresh(sushi)
+    check("API вставки: разделы — в справочнике коллекций", (sushi.catalog_collections or [])[:2] == ["Сеты", "Классические роллы"]
+          and len(sushi.catalog_collections) == 10, sushi.catalog_collections)
+    rr = cl.post(url, json={"text": MENU})
+    check("API вставки: повтор обновляет, а не дублирует", rr.json().get("created") == 0 and rr.json().get("updated") == 52
+          and q.count() == 52, rr.text[:200])
+    drinks = "\n".join([MENU.splitlines()[0]] + [l for l in MENU.splitlines() if "\tНапитки\t" in l]).replace("\t120\t", "\t130\t")
+    rr = cl.post(url, json={"text": drinks})
+    cola = q.filter(E.title.like("%Coca-Cola%")).first(); db.refresh(cola)
+    check("API вставки: часть меню — цена обновилась, остальное не выключено", rr.json().get("updated") == 5
+          and rr.json().get("hidden") == 0 and cola.price == 130 and q.filter(E.is_active.is_(True)).count() == 52, rr.text[:200])
+    rr = cl.post(url, json={"text": "Ролл 500\nСуп 300"})
+    check("API вставки: без шапки → 400 с подсказкой", rr.status_code == 400 and "Ctrl+A" in rr.text, rr.text[:200])
+    app.dependency_overrides.clear()
     db.close()
 
 print("ПРОВАЛОВ:", failures)
