@@ -72,6 +72,11 @@ GEMINI_OUT_RATE = 24000
 # если осталось больше этого (сек). GEMINI_PLAYBACK_BARGE_IN=0 — выключатель.
 PLAYBACK_BARGE_IN = os.getenv("GEMINI_PLAYBACK_BARGE_IN", "1").strip().lower() not in ("0", "false", "no", "off")
 PLAYBACK_BARGE_MIN_LEFT_S = 0.35
+# Одно прощание и сразу трубка (этап 5 ТЗ голосов, 04.12.2026): hangup_call без прощания — ждём одну фразу
+FAREWELL_TEXT_SETTLE_SEC = 0.5   # текст прощания догоняет звук, прежде чем решать «уже попрощался?»
+FAREWELL_START_WAIT_SEC = 4.0    # после hangup_call звука нет столько — трубка без прощания (было 8 с у адаптера)
+FAREWELL_AUDIO_IDLE_SEC = 0.8    # звук прощания перестал приходить — фраза сгенерирована (Gemini быстрее реального)
+FAREWELL_MAX_SEC = 15.0
 _PLACEHOLDERS = {"[no user input]", "[no response]", "[interrupted]", "[incomplete - disconnected]"}
 
 
@@ -188,6 +193,10 @@ class _ObserveSocket:
         self._session = session
 
     async def send_json(self, data, mode: str = "text"):
+        if (isinstance(data, dict) and data.get("function") == "hangup_call"
+                and data.get("type") in ("function_call.started", "function_call.executing")):
+            # одно прощание и сразу трубка (этап 5): трубку на телефоне кладёт сессия, а не ожидание адаптера
+            data = await self._session.on_hangup_event(data)
         if isinstance(data, dict) and data.get("type") == "gemini.voice_activity":
             # служебный сигнал детектора речи Google: решает сессия, клиенту (мост/виджет) не нужен
             try:
@@ -265,6 +274,9 @@ class GeminiLiveVoiceSession:
         # детектор речи Google слышал эхо голоса агента и обрывал его же фразу (on_voice_activity → barge-in)
         self.echo_gate = LineEchoGate(enabled=bool(telephony) and bool(getattr(settings, "LIVE_PHONE_ECHO_GATE", True)))
         self._hangup_in_progress = False   # hangup_call сработал — доигрывание прощания больше не перебиваем
+        self._hangup_decided_at: Optional[float] = None   # hangup_call: когда решили, как кладём трубку
+        self._hangup_task: Optional[asyncio.Task] = None
+        self._last_speech_end_at = 0.0     # последний assistant.speech.ended (у Gemini — turnComplete)
         register = getattr(websocket, "set_wrap_up", None)   # SIP-адаптер: предел длительности звонка
         if callable(register):
             register(self.wrap_up_for_time_limit)
@@ -301,6 +313,8 @@ class GeminiLiveVoiceSession:
             self._play_until = max(now, self._play_until) + secs
         elif mtype == "conversation.interrupted" and not self.greeting_protected():
             self._play_until = 0.0
+        elif mtype == "assistant.speech.ended":
+            self._last_speech_end_at = time.time()
         if not self._greet_generated:
             if mtype == "response.audio.delta":
                 if self._greet_first_audio is None:
@@ -400,6 +414,80 @@ class GeminiLiveVoiceSession:
         self.guard.hangup_sent = True
         if self.call_log is not None:
             self.call_log.add("session", "Прощание: hangup_call выполнен, звонок завершается")
+
+    async def on_hangup_event(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        hangup_call прошёл защиту (call_guard.gate). Этап 5 ТЗ голосов, 04.12.2026: «попрощался и долго не клал
+        трубку», «прощался дважды». Функции у карточек BLOCKING: после ответа функции Gemini начинает НОВУЮ реплику, а
+        адаптер ждал её начала до 8 с. Теперь решает код:
+        - агент уже попрощался в этой реплике (звук прощания пришёл раньше вызова) → ответ функции «молчи», трубка
+          сразу после доигрывания (call.hangup с drain), звук модели после метки «трубка» в линию не идёт;
+        - не попрощался → ответ функции «одна короткая фраза прощания», трубка, как только она доиграет
+          (нет звука за FAREWELL_START_WAIT_SEC — трубка без неё).
+        Адаптеру уходит hangup_by_session: своё ожидание он не запускает.
+
+        Здесь не ждём: этот вызов идёт из цикла чтения сообщений Google, и пауза в нём не дала бы прийти тексту
+        прощания, которого ждём. Решение — в отдельной задаче; ответ функции ждёт его через future
+        (client.farewell_said → контекст hangup_call, backend/functions/hangup_call.py).
+        """
+        if not self.telephony:
+            return data
+        out = dict(data, hangup_by_session=True)
+        if data.get("type") != "function_call.executing" or self._hangup_decided_at is not None:
+            return out
+        self._hangup_decided_at = time.time()
+        decision = asyncio.get_running_loop().create_future()
+        self.client.farewell_said = decision   # handler_gemini кладёт это в контекст функции → текст ответа hangup_call
+        self._note_hangup_started()
+        self._hangup_task = asyncio.create_task(self._decide_hangup(decision))
+        return out
+
+    async def _decide_hangup(self, decision: "asyncio.Future") -> None:
+        """Попрощался ли агент → ответ функции и трубка (сразу после доигрывания или после одной фразы прощания)."""
+        try:
+            said = self.guard.farewell_said()
+            if not said and time.time() - self.guard.last_audio_at < 1.0:
+                # текст прощания (outputTranscription) может прийти чуть позже звука — даём ему догнать
+                await asyncio.sleep(FAREWELL_TEXT_SETTLE_SEC)
+                said = self.guard.farewell_said()
+            if not decision.done():
+                decision.set_result(said)
+            if self.call_log is not None:
+                self.call_log.add("session", "hangup_call: агент уже попрощался — трубка, как только прощание доиграет, "
+                                             "второе прощание не нужно" if said else
+                                  "hangup_call: агент ещё не попрощался — одна короткая фраза прощания, потом трубка")
+            if said:
+                await self._request_hangup("farewell_said")
+            else:
+                await self._hangup_after_farewell(time.time())
+        except asyncio.CancelledError:
+            if not decision.done():
+                decision.cancel()
+
+    async def _hangup_after_farewell(self, since: float) -> None:
+        """Ждём одну фразу прощания после hangup_call: звук пошёл → её конец (turnComplete или пауза в звуке) →
+        трубка после доигрывания. Звука нет FAREWELL_START_WAIT_SEC — трубка без прощания."""
+        try:
+            while True:
+                await asyncio.sleep(0.1)
+                now = time.time()
+                if self.guard.last_audio_at > since:
+                    if (self._last_speech_end_at > self.guard.last_audio_at - 0.05
+                            or now - self.guard.last_audio_at >= FAREWELL_AUDIO_IDLE_SEC
+                            or now - since >= FAREWELL_MAX_SEC):
+                        break
+                elif now - since >= FAREWELL_START_WAIT_SEC:
+                    if self.call_log is not None:
+                        self.call_log.add("session", f"После hangup_call агент молчал {FAREWELL_START_WAIT_SEC:.0f} с — "
+                                                     "кладём трубку без прощания")
+                    break
+            await self._request_hangup("farewell")
+        except asyncio.CancelledError:
+            pass
+
+    async def _request_hangup(self, reason: str) -> None:
+        self.guard.hangup_sent = True
+        await self.websocket.send_json({"type": "call.hangup", "reason": reason, "drain": True})
 
     def playback_left(self, now: Optional[float] = None) -> float:
         """Сколько секунд ответа агента ещё не доиграно у собеседника."""
@@ -537,6 +625,8 @@ class GeminiLiveVoiceSession:
             await self._finish(reason)
 
     async def _finish(self, reason: str) -> None:
+        if self._hangup_task is not None and not self._hangup_task.done():
+            self._hangup_task.cancel()
         elapsed = time.time() - self.started_at
         # Реплика, которую Gemini не успел закрыть turnComplete, уже ушла в turn_saver через финальное сохранение
         saved = 0
@@ -585,6 +675,10 @@ class GeminiLiveVoiceSession:
                    ". Gemini не прислал ни одного звука — смотрите предупреждения выше"),
                 level="info" if self.interruption_state["assistant_audio_ever"] else "warning",
             )
+            if self.telephony and self.guard.farewells.count:
+                n = self.guard.farewells.count
+                self.call_log.add("session", f"Прощаний агента за звонок: {n}"
+                                  + (" — должно быть одно" if n >= 2 else ""), level="warning" if n >= 2 else "info")
             if self._owns_call_log:
                 await self.call_log.save()
         await self._send_webhook()

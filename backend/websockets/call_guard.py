@@ -24,12 +24,14 @@ from typing import Any, Dict, Optional
 
 from backend.websockets.handler_live import (
     AUTO_HANGUP,
+    FarewellTrack,
     HANGUP_ASSISTANT_QUIET_SEC,
     HANGUP_GUARD_SILENCE_SEC,
     HANGUP_SILENCE_SEC,
     hangup_refusal_text,
     is_assistant_closing,
     is_caller_closing,
+    mutual_farewell_ready,
 )
 
 
@@ -46,6 +48,8 @@ class CallEndGuard:
         self.last_user_text = ""                           # последняя реплика клиента целиком
         self.hangup_sent = False
         self.rejections = 0
+        self.farewells = FarewellTrack()   # прощания агента: сколько раз, когда последнее (одно прощание → трубка)
+        self.auto_reason = ""
         self._buf = {"user": "", "assistant": ""}
         self._role: Optional[str] = None
 
@@ -59,6 +63,8 @@ class CallEndGuard:
             return
         if self._role and self._role != role:
             self._buf[self._role] = ""          # реплика прежнего говорящего закончилась
+            if self._role == "assistant":
+                self.farewells.new_segment()
         self._role = role
         self._buf[role] += delta
         if not delta.strip():
@@ -66,6 +72,12 @@ class CallEndGuard:
         if role == "user":
             self.last_user_voice_at = time.time()
             self.last_user_text = self._buf["user"]
+        elif self.phone:
+            # прощания агента считаем и после hangup_call: второе прощание — то, что ловим (этап 5)
+            text = self._buf["assistant"]
+            closing = self.last_user_voice_at > 0 and is_assistant_closing(text)
+            if self.farewells.on_assistant(text, closing) and self.farewells.count >= 2:
+                self._note(f"Агент попрощался ещё раз (прощание №{self.farewells.count})", "warning")
         if AUTO_HANGUP:
             self._scan(role, self._buf[role])
 
@@ -95,10 +107,20 @@ class CallEndGuard:
                 self.caller_farewell_at = self.farewell_at
 
     # ------------------------------------------------------------------ решение
+    def farewell_said(self, now: Optional[float] = None) -> bool:
+        """Агент уже попрощался после последней речи клиента — второе прощание не нужно."""
+        return self.farewells.said(self.last_user_voice_at, now)
+
     def should_auto_hangup(self, now: float) -> bool:
         """Прощание было, клиент и ассистент после него молчат достаточно долго."""
         if not AUTO_HANGUP or self.hangup_sent or self.farewell_at is None or not self.phone:
             return False
+        # агент уже попрощался, клиент ответил прощанием и замолчал — трубка сразу (адаптер дождётся, пока доиграет
+        # звук), не дожидаясь, пока модель попрощается второй раз
+        if mutual_farewell_ready(self.farewells.at, self.caller_farewell_at, self.last_user_voice_at, now):
+            self.auto_reason = "mutual"
+            return True
+        self.auto_reason = "silence"
         if self.last_user_voice_at > self.farewell_at + 1.5:   # клиент заговорил после прощания
             self.farewell_at = None
             return False
@@ -110,7 +132,11 @@ class CallEndGuard:
 
     def mark_hangup_sent(self, reason: str) -> None:
         self.hangup_sent = True
-        self._note(f"Автозавершение звонка: {reason} (модель hangup_call не вызвала)")
+        if self.auto_reason == "mutual":
+            self._note("Автозавершение звонка: агент попрощался, клиент ответил прощанием — кладём трубку, не "
+                       "дожидаясь второго прощания агента")
+        else:
+            self._note(f"Автозавершение звонка: {reason} (модель hangup_call не вызвала)")
 
     def gate(self, name: str, arguments: Any, agent_quiet_since: Optional[float] = None) -> Optional[str]:
         """

@@ -298,6 +298,7 @@ class GeminiLiveClient:
         self.reconnect_count = 0
         self.go_away_seen = 0
         self.function_gate = None          # callable(name, args) -> текст отказа | None (защита hangup_call, call_guard.py)
+        self.farewell_said = None          # hangup_call на телефоне: агент уже попрощался? (сессия, этап 5) → ответ функции
         self.census: Counter = Counter()   # какие события и сколько раз прислал Google (для журнала звонка)
         self.language = (language or "").strip().lower() or None
         # Если задан — реплики (user, assistant) уходят сюда вместо ConversationService/Sheets
