@@ -492,6 +492,7 @@ class RecWS(FakeGeminiWS):
 
 
 def card_client(reject=lambda s: False, handle=None, greeted=False):
+    gc_mod._MODEL_DOWN.clear()   # «новая модель не открылась на ключе» помнится в воркере — у каждого теста свой ключ
     sockets = []
     async def fake_connect(*a, **kw):
         sockets.append(RecWS(reject)); return sockets[-1]
@@ -562,8 +563,14 @@ check("модель extended-thinking не открылась → повтор �
       ok is True and c.model == "gemini-3.8-live" and last_setup(socks)["model"] == "models/gemini-3.8-live"
       and "thinkingConfig" not in last_setup(socks).get("generationConfig", {}), (ok, c.model, len(socks)))
 c, socks, fc = card_client(reject=lambda s: True)
+c.model = "gemini-3.8-live"
 ok = with_connect(fc, c.connect)
 check("стабильная модель не открылась → без бесконечных повторов", ok is False and len(socks) <= 4, (ok, len(socks)))
+c, socks, fc = card_client(reject=lambda s: True)
+ok = with_connect(fc, c.connect)
+check("Gemini 4 Live и 3.8 не открылись → не больше 6 попыток (4 Live: одна упрощённая, дальше лестница 3.8)",
+      ok is False and len(socks) <= 6 and socks[0].sent[0]["setup"]["model"] == "models/gemini-4-live"
+      and last_setup(socks)["model"] == "models/gemini-3.8-live", (ok, len(socks)))
 check("Gemini-ассистент (не карточка): расширенных полей нет, setup как раньше",
       not any(k in sp2["setup"] for k in ("sessionResumption", "contextWindowCompression")) and sp2["setup"]["inputAudioTranscription"] == {})
 

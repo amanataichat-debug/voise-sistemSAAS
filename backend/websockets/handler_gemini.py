@@ -664,6 +664,8 @@ async def _launch_function_call(
             "db_session": gemini_client.db_session,
             "websocket": websocket,
             "provider": "gemini",
+            # hangup_call на телефоне карточки: прощался ли агент (сессия решила до запуска функции, этап 5)
+            "farewell_said": getattr(gemini_client, "farewell_said", None) if normalized == "hangup_call" else None,
         },
         user_transcript=(user_transcript or "").strip(),
     ))

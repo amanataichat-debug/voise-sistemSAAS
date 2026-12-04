@@ -82,6 +82,13 @@ INBOUND_VOICE_RMS = 300      # громче — голос (≈ −40 dBFS), д�
 # Сколько последнего звука клиента оставить, когда хендлер впервые начинает читать (остальное — устаревшее)
 STALE_AUDIO_KEEP_SEC = 0.5
 
+# Конец звонка (этап 5 ТЗ голосов, 04.12.2026: «одно прощание и сразу трубка»). После hangup_call адаптер ждал
+# НОВОЕ начало речи агента до 8 с — модель либо прощалась второй раз, либо молчала, и клиент слушал тишину.
+HANGUP_FAREWELL_START_WAIT_SEC = 5.0   # hangup_call без прощания: ждём начала прощальной фразы (было 8)
+HANGUP_SPEECH_END_WAIT_SEC = 15.0      # hangup_call после прощания: ждём, пока агент договорит текущую фразу
+OUT_VOICED_RMS = 300                   # громче — речь агента (для «агент договорил → трубка через N с»)
+HANGUP_SLOW_SEC = 2.5                  # дольше — предупреждение в журнале звонка
+
 # события хендлера, после которых нужно сбросить очередь воспроизведения у моста (перебивание)
 BARGE_IN_EVENTS = {"speech.started", "conversation.interrupted", "response.cancelled"}
 # события «пользователь договорил» (для замера задержки ответа модели)
@@ -293,6 +300,14 @@ class HandlerSocket:
         self._speech_started = asyncio.Event()
         self._speech_ended = asyncio.Event()
         self._mark_hangup = asyncio.Event()
+        # Конец звонка: когда доиграет отданный мосту звук (оценка по часам, мост играет 1:1), последняя РЕЧЬ агента,
+        # метка «трубка» и звук модели после неё (в линию не идёт: трубка всё равно оборвала бы его на полуслове)
+        self._play_end_est = 0.0
+        self._voiced_end_est = 0.0
+        self._hangup_kind: Optional[str] = None   # farewell | speech_end | drain | now
+        self._hangup_mark_sent_at = 0.0
+        self.after_mark_dropped_sec = 0.0
+        self.hangup_at = 0.0
 
     def _make_voice(self):
         """Подготовка голоса к линии: телефону — срез НЧ и ограничитель (PhoneVoice), WhatsApp — как есть."""
@@ -371,6 +386,9 @@ class HandlerSocket:
                     break
                 if mtype == "mark" and data.get("name") == "hangup":
                     self._mark_hangup.set()
+                    now = time.time()   # мост доиграл всё, что было до метки
+                    self._play_end_est = min(self._play_end_est, now)
+                    self._voiced_end_est = min(self._voiced_end_est, now)
                 elif mtype == "dtmf":
                     logger.info(f"[SIP-MEDIA] call {self.call_id}: DTMF {data.get('digit')}")
                     call_log = CallLogRecorder.current()
@@ -402,11 +420,27 @@ class HandlerSocket:
         if self.hangup_sent or self.ended_by_bridge:
             return
         self.hangup_sent = True
+        self.hangup_at = time.time()
         self.end_reason = self.end_reason or reason
         call_log = CallLogRecorder.current()
         if call_log is not None:
             call_log.add("sip", "Бэкенд кладёт трубку", reason=reason)
+            line = self.hangup_timing_line(reason)
+            if line:
+                call_log.add("sip", line[0], level="warning" if line[1] else "info")
         await self._send_text({"type": "hangup", "reason": reason})
+
+    def hangup_timing_line(self, reason: str) -> Optional[Tuple[str, bool]]:
+        """«Агент договорил → трубка через N с» — только когда трубку кладёт агент (прощание)."""
+        if not reason.startswith("assistant") or not self._voiced_end_est:
+            return None
+        gap = self.hangup_at - self._voiced_end_est
+        dropped = (f"; после метки «трубка» модель начала ещё фразу — в линию не пропущено "
+                   f"{self.after_mark_dropped_sec:.1f} с звука") if self.after_mark_dropped_sec >= 0.2 else ""
+        if gap < -0.3:
+            return (f"Трубка положена, когда агенту оставалось договорить {-gap:.1f} с{dropped}", True)
+        return (f"Конец звонка: агент договорил → трубка через {max(0.0, gap):.1f} с{dropped}",
+                gap > HANGUP_SLOW_SEC)
 
     async def finish(self) -> None:
         """Завершить всё: трубка, задачи, реальный сокет. Вызывается после выхода хендлера."""
@@ -486,6 +520,17 @@ class HandlerSocket:
                 logger.info(f"[SIP-MEDIA] call {self.call_id}: {self.provider} reply latency {latency:.2f}s "
                             f"(user done -> first audio)")
             delta = data.get("delta") or ""
+            if delta and self._hangup_mark_sent_at:
+                # метка «трубка» уже у моста: этот звук трубка оборвала бы на полуслове — в линию не отдаём
+                # (считаем только речь: GPT-Live шлёт и тишину)
+                raw = base64.b64decode(delta)
+                try:
+                    if audioop.rms(raw, 2) >= OUT_VOICED_RMS:
+                        self.after_mark_dropped_sec += len(raw) / 2 / HANDLER_OUT_RATES.get(self.provider,
+                                                                                            HANDLER_OUT_RATE)
+                except Exception:
+                    pass
+                return
             if delta:
                 pcm = self._voice(self._down(base64.b64decode(delta)))
                 if pcm:
@@ -503,6 +548,9 @@ class HandlerSocket:
                 f"{since_delta:.1f}s after last audio delta, {self.audio_bytes_out / self.bytes_per_second:.1f}s of audio sent so far"
             )
             await self._send_text({"type": "clear"})
+            now = time.time()
+            self._play_end_est = min(self._play_end_est, now)
+            self._voiced_end_est = min(self._voiced_end_est, now)
             self._down = Resampler(HANDLER_OUT_RATES.get(self.provider, HANDLER_OUT_RATE), self.line_rate)
             self._voice = self._make_voice()
             self._out_hold.clear()
@@ -521,25 +569,40 @@ class HandlerSocket:
             return
 
         if mtype == "call.hangup":
-            # Хендлер понял, что разговор закончен (прощание + тишина): кладём трубку, не дожидаясь клиента.
-            # Ассистент к этому моменту уже договорил (хендлер шлёт это только после тишины), поэтому
-            # не ждём речи — сразу завершаем.
-            if not self.hangup_sent and self._hangup_task is None:
+            # Хендлер понял, что разговор закончен (прощание + тишина, или hangup_call после прощания): кладём трубку,
+            # не дожидаясь клиента. Ожидание новой фразы после hangup_call (_hangup_after_farewell, метка ещё не ушла)
+            # хендлер может перебить: он лучше знает, что прощание уже сказано.
+            if self.hangup_sent:
+                return
+            pending = self._hangup_task is not None and not self._hangup_task.done()
+            if pending and self._hangup_kind == "farewell" and not self._hangup_mark_sent_at:
+                self._hangup_task.cancel()
+                pending = False
+            if not pending:
                 logger.info(f"[SIP-MEDIA] call {self.call_id}: handler requested hangup ({data.get('reason')})")
                 if data.get("drain"):
                     # Gemini отдаёт звук быстрее реального времени: прощание ещё в очереди моста —
                     # сначала дожидаемся, пока оно проиграно, и только потом кладём трубку
+                    self._hangup_kind = "drain"
                     self._hangup_task = asyncio.create_task(self._hangup_after_drain("assistant_auto_hangup"))
                 else:
+                    self._hangup_kind = "now"
                     self._hangup_task = asyncio.create_task(self.hangup("assistant_auto_hangup"))
             return
 
         if mtype in ("function_call.started", "function_call.executing"):
-            if data.get("function") == "hangup_call" and self._hangup_task is None:
-                logger.info(f"[SIP-MEDIA] call {self.call_id}: assistant requested hangup")
-                self._speech_started.clear()
-                self._speech_ended.clear()
-                self._hangup_task = asyncio.create_task(self._hangup_after_farewell())
+            if data.get("function") == "hangup_call" and self._hangup_task is None and not data.get("hangup_by_session"):
+                if data.get("farewell_said"):
+                    # агент уже попрощался: ждём только, пока договорит текущую фразу, новой не ждём
+                    logger.info(f"[SIP-MEDIA] call {self.call_id}: assistant requested hangup after farewell")
+                    self._hangup_kind = "speech_end"
+                    self._hangup_task = asyncio.create_task(self._hangup_after_current_speech())
+                else:
+                    logger.info(f"[SIP-MEDIA] call {self.call_id}: assistant requested hangup")
+                    self._speech_started.clear()
+                    self._speech_ended.clear()
+                    self._hangup_kind = "farewell"
+                    self._hangup_task = asyncio.create_task(self._hangup_after_farewell())
             return
 
         if mtype == "error":
@@ -723,16 +786,31 @@ class HandlerSocket:
     async def _send_bytes(self, pcm: bytes) -> None:
         if self.closed:
             return
+        if pcm:
+            now = time.time()
+            self._play_end_est = max(now, self._play_end_est) + len(pcm) / (self.line_rate * 2)
+            try:
+                if audioop.rms(pcm, 2) >= OUT_VOICED_RMS:
+                    self._voiced_end_est = self._play_end_est
+            except Exception:
+                pass
         try:
             await self.ws.send_bytes(pcm)
         except Exception:
             pass
 
     # ------------------------------------------------------------- hangup flow
+    async def _send_hangup_mark(self) -> None:
+        """Метка «трубка» мосту — после всего, что агент уже сказал (придержанное начало реплики — тоже)."""
+        if self._out_hold:
+            await self._flush_hold()
+        self._hangup_mark_sent_at = time.time()
+        await self._send_text({"type": "mark", "name": "hangup"})
+
     async def _hangup_after_drain(self, reason: str) -> None:
         """Дождаться, пока мост проиграет очередь звука (метка hangup), и положить трубку."""
         try:
-            await self._send_text({"type": "mark", "name": "hangup"})
+            await self._send_hangup_mark()
             try:
                 await asyncio.wait_for(self._mark_hangup.wait(), timeout=15)
             except asyncio.TimeoutError:
@@ -744,18 +822,42 @@ class HandlerSocket:
             logger.warning(f"[SIP-MEDIA] call {self.call_id}: drain hangup error: {exc}")
             await self.hangup(reason)
 
+    async def _hangup_after_current_speech(self) -> None:
+        """hangup_call после прощания: дождаться конца ТЕКУЩЕЙ речи агента (если он ещё говорит), проиграть очередь
+        и положить трубку. Новой фразы не ждём — второе прощание не нужно."""
+        try:
+            if self._speech_started.is_set() and not self._speech_ended.is_set():
+                try:
+                    await asyncio.wait_for(self._speech_ended.wait(), timeout=HANGUP_SPEECH_END_WAIT_SEC)
+                except asyncio.TimeoutError:
+                    pass
+            await self._send_hangup_mark()
+            try:
+                await asyncio.wait_for(self._mark_hangup.wait(), timeout=15)
+            except asyncio.TimeoutError:
+                pass
+            await self.hangup("assistant_hangup")
+        except asyncio.CancelledError:
+            pass
+        except Exception as exc:
+            logger.warning(f"[SIP-MEDIA] call {self.call_id}: hangup flow error: {exc}")
+            await self.hangup("assistant_hangup")
+
     async def _hangup_after_farewell(self) -> None:
         """Дать ассистенту договорить прощание, дождаться, пока мост его проиграет, и положить трубку."""
         try:
             try:
-                await asyncio.wait_for(self._speech_started.wait(), timeout=8)
+                await asyncio.wait_for(self._speech_started.wait(), timeout=HANGUP_FAREWELL_START_WAIT_SEC)
                 try:
                     await asyncio.wait_for(self._speech_ended.wait(), timeout=40)
                 except asyncio.TimeoutError:
                     pass
             except asyncio.TimeoutError:
-                pass  # ассистент ничего не сказал после функции — кладём трубку так
-            await self._send_text({"type": "mark", "name": "hangup"})
+                call_log = CallLogRecorder.current()
+                if call_log is not None:
+                    call_log.add("sip", f"После hangup_call агент молчал {HANGUP_FAREWELL_START_WAIT_SEC:.0f} с — "
+                                        "кладём трубку без прощания")
+            await self._send_hangup_mark()
             try:
                 await asyncio.wait_for(self._mark_hangup.wait(), timeout=15)
             except asyncio.TimeoutError:

@@ -38,8 +38,6 @@ from backend.models.eleven_assistant import (
     ELEVEN_TTS_MODEL_IDS,
     ELEVEN_TTS_MODELS,
     GEMINI_LIVE_DEFAULT_VOICE,
-    GEMINI_LIVE_VOICES,
-    GEMINI_LIVE_VOICE_LABELS,
     VOICE_ENGINE_IDS,
     VOICE_ENGINES,
     ElevenAssistantConfig,
@@ -48,6 +46,7 @@ from backend.services.wallet_service import som_per_minute
 from backend.websockets.live_client import LIVE_DEFAULT_VOICE, LIVE_VOICE_SET, LIVE_VOICES
 from backend.models.user import User
 import backend.services.live_voices as live_voices
+from backend.services import gemini_voices
 from backend.services.assistant_limit_service import exclude_agent_owned
 
 logger = get_logger(__name__)
@@ -158,10 +157,10 @@ def _validate(data) -> None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown voice engine. Available: {VOICE_ENGINE_IDS}")
     live_voice = (getattr(data, "live_voice", None) or "").strip().lower()
     if (live_voice and not live_voices.is_live_voice(live_voice)
-            and live_voice not in {v.lower() for v in GEMINI_LIVE_VOICES}):
+            and not gemini_voices.is_voice(live_voice)):
         raise HTTPException(status.HTTP_400_BAD_REQUEST,
                             f"Unknown live voice. Voksy Live: {live_voices.all_live_voices()}; "
-                            f"Voksy Live Go: {GEMINI_LIVE_VOICES}")
+                            f"Voksy Live Go: {gemini_voices.all_voices()}")
     language = getattr(data, "language", None)
     if language is not None and language.lower() not in LANGUAGE_CODES:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown language. Available: {sorted(LANGUAGE_CODES)}")
@@ -284,8 +283,10 @@ def get_eleven_options():
         # свои голоса (prompt-to-voice): key → подпись, например «Алия — Бишкек (рус + кырг)»
         "live_voice_labels": live_voices.labels(),
         "default_live_voice": LIVE_DEFAULT_VOICE,
-        "gemini_voices": GEMINI_LIVE_VOICES,
-        "gemini_voice_labels": GEMINI_LIVE_VOICE_LABELS,
+        # 30 классических + голоса библиотеки Gemini 4 Live, открытые скриптом scripts/gemini_voices.py
+        "gemini_voices": gemini_voices.all_voices(),
+        "gemini_voice_labels": gemini_voices.labels(),
+        "gemini_library_voices": gemini_voices.library_names(),
         "default_gemini_voice": GEMINI_LIVE_DEFAULT_VOICE,
         "default_greeting": DEFAULT_ELEVEN_GREETING,
     }

@@ -155,17 +155,17 @@ def _valid_live_voice(voice: Optional[str]) -> Optional[str]:
     import backend.services.live_voices as live_voices
     if v and live_voices.get(v):
         return v  # свой голос GPT-Live (prompt-to-voice)
-    from backend.models.eleven_assistant import GEMINI_LIVE_VOICES  # голоса Gemini Live: тот же столбец live_voice
-    return v if v in {g.lower() for g in GEMINI_LIVE_VOICES} else None
+    from backend.services import gemini_voices  # голоса Gemini Live (классические + библиотека 4 Live): тот же столбец
+    return v if gemini_voices.is_voice(v) else None
 
 
 def _live_voice_for_engine(engine: Optional[str], voice: Optional[str]) -> Optional[str]:
     """Голос «речь в речь» под движок: у GPT-Live и Gemini Live общая колонка, но свои списки голосов.
     Чужой голос (после смены движка) → None, хендлер возьмёт голос по умолчанию своего движка."""
-    from backend.models.eleven_assistant import GEMINI_LIVE_VOICES
+    from backend.services import gemini_voices
     v = (voice or "").strip().lower()
     if engine == "gemini_live":
-        return v if v in {g.lower() for g in GEMINI_LIVE_VOICES} else None
+        return v if gemini_voices.is_voice(v) else None
     if engine == "gpt_live":
         import backend.services.live_voices as live_voices  # свои голоса prompt-to-voice тоже годятся
         return v if live_voices.is_live_voice(v) else None

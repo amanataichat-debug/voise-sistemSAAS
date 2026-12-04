@@ -143,6 +143,28 @@ KYRGYZ_LINE_NOTE = (
     "(«жакшы», «макул», «болот»). Дикция чёткая: короткие законченные фразы, окончания слов проговаривай полностью."
 )
 
+# 03.12.2026 (Gemini 4 Live, владелец: «кыргызский у голосов звучит не как у носителя»): правило выше написано
+# по-русски, а гайды OpenAI и Google по языкам советуют писать указания о речи на языке, на котором модель должна
+# говорить. Здесь то же «как говорить по-кыргызски» — по-кыргызски (вычитано носителем-редактором). Только Gemini,
+# только кыргызская линия; GEMINI_KY_SPEECH_RULE=ru — без него (A/B на звонках без деплоя).
+KYRGYZ_SPEECH_RULE_KY = (
+    "\nКЫРГЫЗЧА СҮЙЛӨГӨНДӨ: сен Бишкекте чоңойгонсуң, кыргыз тили — эне тилиң. Кыргызча табигый жана так сүйлө: "
+    "ө, ү, ң, ы тыбыштарын даана айт, сөздөрдүн аягындагы тыбыштарды түшүрбө, суроолорду табигый суроо интонациясы "
+    "менен бер. Орусча же англисче акцент менен сүйлөбө. Бишкекте күнүмдүк сүйлөшкөндөй сүйлө: «тариф», «клиент», "
+    "«номер» сыяктуу көнүмүш сөздөрдү колдоно бер, бирок сүйлөмдөрдү кыргыз тилинин грамматикасына ылайык түз. "
+    "WHEN YOU SPEAK KYRGYZ, SPEAK IT WITH A NATIVE BISHKEK ACCENT."
+)
+
+
+def kyrgyz_speech_rule_on() -> bool:
+    import os
+    return (os.getenv("GEMINI_KY_SPEECH_RULE", "ky") or "ky").strip().lower() not in ("ru", "off", "0", "false", "no")
+
+
+def kyrgyz_line_note() -> str:
+    """Кыргызская линия Gemini: понимание (по-русски, KYRGYZ_LINE_NOTE) + как говорить (по-кыргызски)."""
+    return KYRGYZ_LINE_NOTE + (KYRGYZ_SPEECH_RULE_KY if kyrgyz_speech_rule_on() else "")
+
 
 def language_note(language: str) -> str:
     """
@@ -171,7 +193,7 @@ def language_note(language: str) -> str:
             "просто линия шумит. Непонятная фраза — переспроси: «кечиресиз, угулбай калды, кайра айтып койосузбу?» / "
             "«извините, не расслышал, повторите?».")
     if (language or "").strip().lower()[:2] == "ky":
-        note += KYRGYZ_LINE_NOTE
+        note += kyrgyz_line_note()
     return note
 
 
@@ -182,7 +204,11 @@ def _voice_gender(voice: str) -> Optional[str]:
         return "m"
     if v in _FEMININE_VOICES:
         return "f"
-    return None
+    try:  # голос библиотеки Gemini 4 Live: род из реестра (gemini_library_voices.gender)
+        from backend.services import gemini_voices
+        return gemini_voices.gender(v)
+    except Exception:
+        return None
 
 
 _KY_WORDS = ("саламатсыз", "кандайсыз", "жардам", "кантип", "рахмат", "сиз", "мен ", "биз ", "ооба", "макул")
@@ -225,11 +251,21 @@ def gemini_prompt_head(voice: str, language: Optional[str], greeting: Optional[s
     start = greeting_language(greeting, card) or card
     note = language_note(start)
     if card == "ky" and start != "ky" and note:
-        note += KYRGYZ_LINE_NOTE   # линия кыргызская, даже если приветствие владелец написал по-русски
+        note += kyrgyz_line_note()   # линия кыргызская, даже если приветствие владелец написал по-русски
     head += note
     # Живой разговор (не эхо, не повторять себя, вау-пример, темп продажи) — тот же блок, что у GPT-Live, тоже в начале;
     # за ним своё у Gemini: характер, объяснять голосом вместо «пришлю», исправиться, память о клиенте
-    return head + "\n\n" + VOICE_CONVERSATION_HEAD + GEMINI_SOUL_HEAD
+    return head + "\n\n" + VOICE_CONVERSATION_HEAD + GEMINI_SOUL_HEAD + voice_style_block(voice)
+
+
+def voice_style_block(voice: str) -> str:
+    """Характер голоса (стиль общения: с юмором, логичный, с иронией…, services/voice_styles.py) — сразу после
+    общего пункта «ХАРАКТЕР» и вместо него. Голос без характера — пусто, всё как раньше."""
+    try:
+        from backend.services import gemini_voices, voice_styles
+        return voice_styles.prompt_block(gemini_voices.style_of(voice))
+    except Exception:
+        return ""
 
 
 # 07.11.2026, звонок d08c06f4 (Анри на Gemini): «без души, только «отправлю в WhatsApp», не объясняет, не помнит
@@ -283,7 +319,7 @@ def call_context_block(context: str) -> str:
 def gemini_prompt_tail(voice: str) -> str:
     tail = ("\n\nНАПОМИНАНИЕ. Один и тот же голос весь звонок. Язык — по правилу ЯЗЫК в начале: попросили язык — "
             "держи его до конца. Факты — только из инструкции или поиска по базе, ничего не додумывай.")
-    return tail + voice_gender_hint(voice, full=False)
+    return tail + voice_gender_hint(voice, gender=_voice_gender(voice), full=False)
 
 
 def persona_gender_conflict(prompt: str, voice: str) -> Optional[str]:
