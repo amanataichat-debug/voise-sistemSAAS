@@ -1245,6 +1245,7 @@ async def voice_check(args) -> None:
 
     results = await asyncio.gather(*(one(n, m) for n in names for m, _ in modes))
     by = {(n, f): r for n, f, r in results}
+    wrong = []
     for n in names:
         want = "/".join({"female": "женский", "male": "мужской"}[g] for g in sorted(expect.get(n, ()))) or "?"
         cells = []
@@ -1253,9 +1254,15 @@ async def voice_check(args) -> None:
             cells.append(f"{title}: " + (f"ошибка — {r['error']}" if r["error"] else
                                          f"{r['hz']:.0f} Гц → {pitch_gender(r['hz'])}" if r["hz"] else "высота не ясна"))
         print(f"  {n:24} по списку Google {want:9} | " + " | ".join(cells))
-    print("\nМужской там, где по списку женский: " + ("подсказка кастинга уводит голос в другой пол."
-                                                       if style and style != "none" else
-                                                       "Google озвучивает имя не тем голосом."))
+        got = {pitch_gender(by[(n, f)]["hz"]) for f, _ in modes if by[(n, f)]["hz"]}
+        if len(expect.get(n, ())) == 1 and got & ({"женский", "мужской"} - {want}):
+            wrong.append(n)
+    if wrong:
+        print("\nНе тем полом звучат: " + ", ".join(wrong) + " — " + ("подсказка кастинга уводит голос в другой пол."
+                                                                   if style and style != "none" else
+                                                                   "Google озвучивает имя не тем голосом."))
+    else:
+        print("\nИтог: все голоса звучат своим полом.")
 
 
 def print_roles() -> None:

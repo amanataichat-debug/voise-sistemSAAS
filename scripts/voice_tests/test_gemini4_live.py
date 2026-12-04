@@ -719,7 +719,8 @@ _line = next((l for l in _vc.splitlines() if l.strip().startswith("en-gb-commerc
 check("--voice-check --style: подсказка кастинга без пола → мужской, с полом → женский; Kore по списку (регистр)",
       re.search(r"кастинг как был: 1[01]\d Гц → мужской", _line) and re.search(r"пол диктора: 2[23]\d Гц → женский", _line)
       and "одинаковых имён у женских и мужских: 0" in _vc
-      and re.search(r"Kore\s+по списку Google женский", _vc) and "уводит голос" in _vc, _line or _vc[-600:])
+      and re.search(r"Kore\s+по списку Google женский", _vc) and "Не тем полом звучат: en-gb-commercial-9 — подсказка кастинга уводит голос" in _vc
+      and "Kore," not in _vc.split("Не тем полом звучат:")[-1], _line or _vc[-600:])
 
 print(f"\nПРОВАЛОВ: {failures}")
 sys.exit(1 if failures else 0)
