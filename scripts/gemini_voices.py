@@ -586,14 +586,18 @@ def voice_lang(v: dict) -> str:
     return head if len(head) == 2 and head.isalpha() else ""
 
 
-def voice_persona(v: dict) -> str:
-    """Персона из имени голоса библиотеки (ru-ru-concierge-1 → concierge) или поля persona."""
-    if v.get("persona"):
-        return str(v["persona"]).lower()
+def name_persona(v: dict) -> str:
+    """Персона из id голоса библиотеки: ru-ru-concierge-1 → concierge (у классических — пусто)."""
     parts = (v.get("name") or "").lower().split("-")
     if len(parts) >= 4 and parts[-1].isdigit():
         return "-".join(parts[2:-1])
     return ""
+
+
+def voice_persona(v: dict) -> str:
+    """Персона голоса: из id (ru-ru-concierge-1 → concierge), иначе поле persona Google (свободный текст,
+    «Warm, Friendly», «Narrator»)."""
+    return name_persona(v) or str(v.get("persona") or "").lower()
 
 
 def voice_age(text: str):
@@ -620,8 +624,10 @@ def _has_word(text: str, word: str) -> bool:
 def score_voice(v: dict, role: dict, style: str = "") -> tuple:
     """(очки, почему) — насколько голос подходит роли: слова описания, нежелательные слова, высота, возраст,
     персона как у эталона, слова характера."""
-    persona = voice_persona(v)
-    text = " ".join(str(v.get(k) or "") for k in ("description", "title", "accent", "pitch")).lower() + " " + persona
+    persona = name_persona(v)
+    # всё, что Google пишет о голосе: описание, имя в каталоге, акцент, персона и контекст (свободный текст), высота
+    text = " ".join(str(v.get(k) or "") for k in ("description", "title", "accent", "persona", "context", "pitch")
+                    ).lower() + " " + persona
     score, why = 0, []
     for w, weight in role.get("words", {}).items():
         if _has_word(text, w):
@@ -653,43 +659,69 @@ def score_voice(v: dict, role: dict, style: str = "") -> tuple:
         elif age < lo - 6 or age > hi + 6:
             score -= 2
             why.append(f"−{age} лет")
-    if persona and persona in role.get("like", ()):
+    liked = next((w for w in role.get("like", ()) if w == persona or _has_word(text, w)), None)
+    if liked:
         score += 3
-        why.append(f"как {persona}")
+        why.append(f"как {liked}")
     return score, why
 
 
 def pick_candidates(voices: list, role: dict, style: str, langs: list, regions: list, max_n: int,
-                    skip: set = frozenset()) -> list:
-    """Кандидаты роли из библиотеки: пол роли, язык диктора из langs (или регион из regions), очки > 0; лучшие из
-    каждого языка по очереди (чтобы не было 12 русских), не больше max_n. Классические и skip — мимо."""
+                    skip: set = frozenset(), stats: dict = None, trust_gender: bool = False) -> list:
+    """Кандидаты роли из библиотеки: пол роли, язык диктора из langs (или регион из regions); лучшие из каждого
+    языка по очереди (чтобы не было 12 русских), не больше max_n. Классические и skip — мимо.
+
+    Мимо идут только голоса с отрицательными очками (в описании — «пронзительный», «диктор новостей», не тот
+    возраст). Голос без описания (0 очков) остаётся кандидатом, просто ниже подходящих по словам: 04.12.2026 на
+    Render из 1096 женских голосов не прошёл ни один — Google в списке почти не пишет описаний, а отбор требовал
+    очков > 0. stats — воронка для --dry (сколько отсеяно на каждом шаге). trust_gender — список уже отфильтрован
+    по полу на стороне Google, пустой пол не штрафуем."""
     langs = [l.lower().split("-")[0] for l in (langs or [])]
     regions = [r.upper() for r in (regions or [])]
+    st = stats if stats is not None else {}
+    for k in ("total", "skipped", "wrong_gender", "wrong_lang", "lang_ok", "with_text", "negative", "kept"):
+        st.setdefault(k, 0)
+    st.setdefault("langs_seen", {})
+    st.setdefault("samples", [])
     groups: dict = {}
     seen = set()
     for v in voices:
+        st["total"] += 1
         name = (v.get("name") or "").lower()
         if not name or name in seen or gv.is_classic(name) or name in skip:
+            st["skipped"] += 1
             continue
         seen.add(name)
         if role.get("gender") and v.get("gender") and v["gender"] != role["gender"]:
+            st["wrong_gender"] += 1
             continue
         lang, region = voice_lang(v), (v.get("region_code") or "").upper()
+        key = lang or "—"
+        st["langs_seen"][key] = st["langs_seen"].get(key, 0) + 1
         if langs or regions:
             if lang in langs:
                 group = lang
             elif region and region in regions:
                 group = region
             else:
+                st["wrong_lang"] += 1
                 continue
         else:
             group = lang or "—"
+        st["lang_ok"] += 1
+        if any(v.get(k) for k in ("description", "persona", "context")):
+            st["with_text"] += 1
+        if len(st["samples"]) < 4:
+            st["samples"].append(v)
         score, why = score_voice(v, role, style)
-        if not v.get("gender"):
+        if not v.get("gender") and not trust_gender:
             score -= 1   # пол неизвестен — ниже тех, у кого он указан
-        if score <= 0:
+            why.append("−пол не указан")
+        if score < 0:
+            st["negative"] += 1
             continue
-        groups.setdefault(group, []).append({**v, "score": score, "why": why, "group": group})
+        st["kept"] += 1
+        groups.setdefault(group, []).append({**v, "score": score, "why": why or ["описания нет"], "group": group})
     order = [g for g in langs + regions if g in groups] + [g for g in groups if g not in langs + regions]
     for g in order:
         groups[g].sort(key=lambda x: -x["score"])
@@ -841,6 +873,29 @@ def _casting_page(role_key: str, role: dict, style: str, model: str, rows: list,
         f'{"".join(out)}</body></html>')
 
 
+def _print_funnel(st: dict, args, show_samples: bool = False) -> None:
+    """Воронка отбора кастинга: где отсеялись голоса библиотеки (и что Google пишет о голосах — для --dry)."""
+    if not st:
+        return
+    langs = ", ".join(args.lang or []) or "любые"
+    if args.region:
+        langs += " · регионы " + ", ".join(args.region)
+    print(f"Отбор: всего {st['total']} → не того пола {st['wrong_gender']}, другой язык {st['wrong_lang']} "
+          f"(нужны: {langs}), классические / отвергнутые / эталоны {st['skipped']} → подходят по языку "
+          f"{st['lang_ok']} (с описанием {st['with_text']}) → мимо по словам описания {st['negative']} → "
+          f"в кандидаты {st['kept']}")
+    if st["lang_ok"] == 0 and st["langs_seen"]:
+        top = sorted(st["langs_seen"].items(), key=lambda x: -x[1])[:15]
+        print("  Языки дикторов в библиотеке: " + ", ".join(f"{k} {n}" for k, n in top)
+              + " — укажите нужные через --lang")
+    if show_samples and st["samples"]:
+        print("  Что Google пишет о голосах (первые подходящие по языку):")
+        for v in st["samples"]:
+            print(f"    {v.get('name')}: язык {v.get('language_code') or '—'}, регион {v.get('region_code') or '—'}, "
+                  f"персона «{v.get('persona') or '—'}», контекст «{v.get('context') or '—'}», "
+                  f"высота {v.get('pitch') or '—'}, описание «{(v.get('description') or '—')[:120]}»")
+
+
 async def casting(args) -> None:
     """Раунд кастинга одной командой: кандидаты роли (пол, слова описания, языки диктора) + классические + эталоны →
     каждый говорит фразу продавца по-кыргызски и по-русски в характере роли (или --style) и отвечает несколько
@@ -858,18 +913,22 @@ async def casting(args) -> None:
     gender = {"f": "female", "m": "male"}.get(role["gender"])
     print(f"Роль: {role['title']} · характер: {voice_styles.title(style)} · языки диктора: "
           f"{', '.join(args.lang or ['любые'])}{' · регионы: ' + ', '.join(args.region) if args.region else ''}")
-    library = []
+    library, by_gender = [], True
     try:
         library = gv.list_library(key, gender=gender, voice_type=args.type, page_size=1000, max_pages=10)
     except Exception as exc:
         print(f"  (фильтр по полу не принят: {exc}; беру всю библиотеку)")
+        by_gender = False
         try:
             library = gv.list_library(key, voice_type=args.type, page_size=1000, max_pages=10)
         except Exception as exc2:
             print(f"ПРОВАЛ: библиотека голосов не получена: {exc2}")
             return
     print(f"В библиотеке голосов этого пола: {len(library)}")
-    picked = pick_candidates(library, role, style, args.lang or [], args.region or [], args.max, skip)
+    stats: dict = {}
+    picked = pick_candidates(library, role, style, args.lang or [], args.region or [], args.max, skip,
+                             stats=stats, trust_gender=by_gender)
+    _print_funnel(stats, args, show_samples=args.dry or not picked)
     by_name = {v["name"].lower(): v for v in library}
     rows = []
     if not args.no_reference:
@@ -895,6 +954,10 @@ async def casting(args) -> None:
     for r in rows:
         print(f"  {r['num']:>2}. {r['name']:<26} {r['kind']:<9} {r.get('lang_title') or '':<11} "
               f"{('очки ' + str(r['score'])) if 'score' in r else '':<8} {', '.join(r.get('why') or [])[:70]}")
+        if r["kind"] != "classic":
+            about = " · ".join(x for x in (r.get("persona"), r.get("context"), r.get("pitch"), r["desc"][:110]) if x)
+            if about:
+                print(f"      {about}")
     if args.dry:
         print("\n--dry: без записей. Уберите --dry, чтобы голоса сказали фразы.")
         return

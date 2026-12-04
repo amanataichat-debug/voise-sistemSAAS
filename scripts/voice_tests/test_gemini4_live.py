@@ -11,7 +11,7 @@
 """
 import os
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import asyncio, base64, json, sys, types
+import asyncio, base64, contextlib, io, json, sys, types
 
 sys.path.insert(0, ROOT)
 os.environ.update(HOST_URL="https://example.com", DATABASE_URL="sqlite://", PRODUCTION="false", OPENAI_API_KEY="k")
@@ -444,6 +444,45 @@ _male = gvs.pick_candidates([{"name": "az-az-concierge-1", "gender": "m", "langu
                             gvs.ROLES["male-calm"], "calm", ["az"], [], 5)
 check("кастинг мужской: персона как у понравившегося concierge — выше", [v["name"] for v in _male][0] == "az-az-concierge-1"
       and "как concierge" in _male[0]["why"], [v.get("why") for v in _male])
+
+# 04.12.2026, Render: из 1096 женских голосов в кандидаты не попал ни один — описаний в списке Google почти нет,
+# а отбор требовал очков > 0. Голос без описания остаётся кандидатом (ниже подходящих по словам).
+_nv = gv.normalize_library_voice({"id": "ru-ru-host-3", "languageCode": "ru-RU", "gender": "female",
+                                  "persona": "Warm, Friendly", "context": "Conversational", "pitch": "low"})
+check("voices.list: поле context читается", _nv["context"] == "Conversational" and _nv["persona"] == "Warm, Friendly", _nv)
+_bare = [{"name": f"ru-ru-host-{i}", "gender": "f", "language_code": "ru-RU"} for i in range(1, 6)] + \
+        [{"name": "tr-tr-host-1", "gender": "f", "language_code": "tr-TR"},
+         {"name": "ru-ru-velvet-9", "gender": "f", "language_code": "ru-RU", "description": "velvet, young"},
+         {"name": "ru-ru-old-1", "gender": "f", "language_code": "ru-RU", "description": "elderly, stern"},
+         {"name": "en-us-host-1", "gender": "f", "language_code": "en-US"},
+         {"name": "ru-ru-man-1", "gender": "m", "language_code": "ru-RU"},
+         {"name": "ru-ru-nogender-1", "gender": "", "language_code": "ru-RU"}]
+_st = {}
+_bp = gvs.pick_candidates(_bare, _role, "charming", ["ru", "tr"], [], 6, stats=_st, trust_gender=True)
+_bn = [v["name"] for v in _bp]
+check("кастинг: голоса без описания проходят (0 очков), с подходящими словами — первыми, с нежелательными — нет",
+      len(_bn) == 6 and _bn[0] == "ru-ru-velvet-9" and "tr-tr-host-1" in _bn and "ru-ru-old-1" not in _bn
+      and "ru-ru-man-1" not in _bn and "en-us-host-1" not in _bn, _bn)
+check("кастинг: воронка отбора для --dry (пол, язык, описание, отсеяно, кандидаты)",
+      _st["total"] == len(_bare) and _st["wrong_gender"] == 1 and _st["wrong_lang"] == 1 and _st["lang_ok"] == 9
+      and _st["with_text"] == 2 and _st["negative"] == 1 and _st["kept"] == 8 and _st["samples"]
+      and _st["langs_seen"].get("en") == 1, _st)
+_bp2 = gvs.pick_candidates(_bare, _role, "charming", ["ru"], [], 20, trust_gender=False)
+check("кастинг: без фильтра пола у Google пустой пол — мимо (может быть мужской голос)",
+      "ru-ru-nogender-1" not in [v["name"] for v in _bp2])
+_m2 = gvs.pick_candidates([{"name": "ru-ru-concierge-2", "gender": "m", "language_code": "ru-RU", "persona": "Polite"},
+                           {"name": "ru-ru-guide-1", "gender": "m", "language_code": "ru-RU",
+                            "persona": "Narrator, Storyteller"},
+                           {"name": "ru-ru-host-7", "gender": "m", "language_code": "ru-RU"}],
+                          gvs.ROLES["male-calm"], "calm", ["ru"], [], 5)
+check("кастинг: «как concierge» по id даже при персоне Google; «storyteller» из персоны свободным текстом",
+      [v["name"] for v in _m2][:2] == ["ru-ru-concierge-2", "ru-ru-guide-1"]
+      and "как concierge" in _m2[0]["why"] and "как storyteller" in _m2[1]["why"], [(v["name"], v["why"]) for v in _m2])
+_out = io.StringIO()
+with contextlib.redirect_stdout(_out):
+    gvs._print_funnel({**_st, "lang_ok": 0}, types.SimpleNamespace(lang=["ky"], region=None), show_samples=True)
+check("кастинг: нет голосов нужного языка — печатаем, какие языки есть, и что Google пишет о голосах",
+      "Языки дикторов в библиотеке" in _out.getvalue() and "Что Google пишет о голосах" in _out.getvalue(), _out.getvalue()[-300:])
 
 # полный прогон кастинга на поддельном Google: записи ky + ru, пауза, одна страница
 class _FakeGoogle:

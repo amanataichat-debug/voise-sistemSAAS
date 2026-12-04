@@ -244,6 +244,7 @@ def normalize_library_voice(raw: Dict[str, Any]) -> Dict[str, Any]:
         "region_code": str(_field(raw, "region_code") or ""),
         "accent": str(_field(raw, "accent") or ""),
         "persona": str(_field(raw, "persona") or ""),
+        "context": str(_field(raw, "context") or ""),   # «Conversational», «Audiobook», «News» (voices.list)
         "pitch": str(_field(raw, "pitch") or ""),
         "description": str(_field(raw, "description") or ""),
         "type": str(_field(raw, "type") or ""),
