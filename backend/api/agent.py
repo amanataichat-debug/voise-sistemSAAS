@@ -2432,6 +2432,40 @@ async def import_catalog_from_sheet(
     return {"success": True, **result, "total": len(products)}
 
 
+class CatalogTableRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=2_000_000)
+
+
+@router.post("/knowledge/products/import-table")
+async def import_catalog_from_paste(
+    body: CatalogTableRequest,
+    agent_id: Optional[str] = Query(None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Лист Google Таблицы или Excel, вставленный в окно «Вставить списком» вместе с шапкой → каталог,
+    тем же разбором колонок, что импорт подключённой таблицы (04.12.2026: на сервере не было ключа
+    Google, и меню кафе не загружалось). Повторная вставка обновляет те же позиции, а не дублирует;
+    позиции, которых нет во вставке, остаются (меню можно вставлять частями).
+    """
+    from backend.services import sheets_leads
+    agent = _resolve_agent(db, current_user, agent_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail="not_found")
+    try:
+        products = sheets_leads.rows_to_products(sheets_leads.parse_pasted_table(body.text))
+    except sheets_leads.SheetError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    result = sheets_leads.import_catalog(db, agent, current_user.id, products, hide_missing=False)
+    for p in products:
+        _remember_collection(agent, p.get("collection"))
+    _voice_sync_kb_functions(db, agent)
+    db.commit()
+    kb_vectors.schedule_sync(agent.id)
+    return {"success": True, **result, "total": len(products)}
+
+
 @router.post("/knowledge/reindex")
 async def reindex_knowledge_vectors(
     agent_id: Optional[str] = Query(None),

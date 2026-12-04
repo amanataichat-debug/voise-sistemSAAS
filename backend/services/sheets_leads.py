@@ -253,8 +253,32 @@ def read_catalog(sheet_id: str) -> List[Dict[str, Any]]:
     return rows_to_products(values)
 
 
-def import_catalog(db, agent, user_id, products: List[Dict[str, Any]]) -> Dict[str, int]:
-    """Создать или обновить позиции каталога из таблицы. Ручные позиции не трогаются."""
+PASTE_MAX_CHARS = 2_000_000
+
+
+def parse_pasted_table(text: str) -> List[List[str]]:
+    """Лист, скопированный из Google Таблицы или Excel (Ctrl+A → Ctrl+C): строки через перевод строки,
+    ячейки через табуляцию; ячейка с переводом строки приходит в кавычках — её держит csv.
+    Пустые строки пропускаются. Без шапки «Название» rows_to_products откажет понятным текстом."""
+    import csv
+    import io
+    text = str(text or "")
+    if len(text) > PASTE_MAX_CHARS:
+        raise SheetError("Слишком большая таблица для вставки. Разбейте её на части или подключите Google Таблицу.")
+    if "\t" not in text:
+        raise SheetError("Скопируйте лист целиком вместе с первой строкой (Название, Цена, …): "
+                         "в таблице выделите всё (Ctrl+A), скопируйте (Ctrl+C) и вставьте сюда.")
+    rows = []
+    for row in csv.reader(io.StringIO(text.replace("\r\n", "\n").replace("\r", "\n")), delimiter="\t"):
+        if any(str(c).strip() for c in row):
+            rows.append([str(c).strip() for c in row])
+    return rows
+
+
+def import_catalog(db, agent, user_id, products: List[Dict[str, Any]], hide_missing: bool = True) -> Dict[str, int]:
+    """Создать или обновить позиции каталога из таблицы. Ручные позиции не трогаются.
+    hide_missing=False (вставка листа в кабинете, 04.12.2026): позиции, которых нет во вставке, остаются —
+    можно вставлять меню частями."""
     from backend.models.agent_knowledge import AgentKnowledgeEntry as E
 
     existing = {}
@@ -293,7 +317,7 @@ def import_catalog(db, agent, user_id, products: List[Dict[str, Any]]) -> Dict[s
         row.vector_status = "pending"
     # Позиции, которых больше нет в таблице, выключаем (не удаляем — вдруг вернутся)
     hidden = 0
-    for row in existing.values():
+    for row in (existing.values() if hide_missing else ()):
         if row.is_active:
             row.is_active = False
             hidden += 1

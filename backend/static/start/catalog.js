@@ -180,7 +180,7 @@
     box.innerHTML =
       '<div class="st-cathead"><div><b>' + esc(CAT_TITLE) + '</b><span class="muted small">' + esc(CAT_HINT) + '</span></div>' +
       '<div class="st-catadd"><button class="btn btn-sm" id="cat-photos" type="button" title="Каждое фото станет позицией: потом допишете цены прямо в таблице">' + icon('image') + '<span>Позиции из фото</span></button>' +
-      '<button class="btn btn-sm" id="cat-paste" type="button" title="Название; цена; размеры; количество — по строке на товар">' + icon('list') + '<span>Вставить списком</span></button>' +
+      '<button class="btn btn-sm" id="cat-paste" type="button" title="Название; цена; размеры; количество — по строке на товар. Или лист Google Таблицы / Excel с первой строкой">' + icon('list') + '<span>Вставить списком</span></button>' +
       (catOpts.sheetHref === false ? '' :   // сотруднику Google Таблица не открыта (подключает владелец)
         '<a class="btn btn-sm" href="' + esc(catOpts.sheetHref || '#s-sheet') + '" title="Импорт из Google Таблицы">' + icon('layers') + '<span>Из таблицы</span></a>') +
       '<button class="btn btn-primary btn-sm" id="kb-add" type="button">' + icon('plus') + '<span>Добавить' + (curCol ? ' в «' + esc(curCol) + '»' : ' позицию') + '</span></button></div></div>' +
@@ -497,19 +497,60 @@
     });
     return out;
   }
+  // Лист Google Таблицы / Excel с шапкой (04.12.2026): первая строка через табуляцию и в ней колонка
+  // «Название» — тогда весь лист уходит на сервер и разбирается так же, как импорт подключённой таблицы
+  // (Раздел → коллекция, Описание, Цена, остальные колонки → характеристики). Слова — как COLUMN_ALIASES.
+  var TITLE_HEADS = ['название', 'наименование', 'товар', 'услуга', 'позиция', 'name', 'title', 'аталышы'];
+  var PRICE_HEADS = ['цена', 'стоимость', 'price', 'баасы', 'баа', 'сом'];
+  function headNorm(c) { return String(c || '').trim().toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' '); }
+  function headIs(c, list) {
+    c = headNorm(c);
+    return list.some(function (a) { return c === a || c.indexOf(a + ' ') === 0 || c.indexOf(a + ',') === 0 || c.indexOf(a + '(') === 0; });
+  }
+  function pastedTable(text) {
+    var lines = String(text || '').split(/\r?\n/).filter(function (l) { return l.trim(); });
+    if (!lines.length || lines[0].indexOf('\t') < 0) return null;
+    var head = lines[0].split('\t');
+    var ti = -1, pi = -1;
+    head.forEach(function (c, i) {
+      if (ti < 0 && headIs(c, TITLE_HEADS)) ti = i;
+      else if (pi < 0 && headIs(c, PRICE_HEADS) && !/до скидки|без скидки|старая/.test(headNorm(c))) pi = i;
+    });
+    if (ti < 0) return null;
+    var rows = lines.slice(1).map(function (l) {
+      var p = l.split('\t');
+      return { title: (p[ti] || '').trim(), price: pi >= 0 ? (p[pi] || '').trim() : '' };
+    }).filter(function (r) { return r.title; });
+    return { head: head.map(function (c) { return c.trim(); }).filter(Boolean), rows: rows };
+  }
   function pasteDialog(col) {
     var d = S.dialog({
       title: 'Вставить списком' + (col ? ' в «' + col + '»' : ''), size: 'lg',
       body: '<div class="hint" style="margin-bottom:8px">По товару на строку. Можно скопировать прямо из Excel или переписать из WhatsApp:<br>' +
-        '<code>Название; цена; размеры; количество</code> — всё, кроме названия, необязательно.</div>' +
+        '<code>Название; цена; размеры; количество</code> — всё, кроме названия, необязательно.<br>' +
+        'Или скопируйте лист Google Таблицы или Excel целиком вместе с первой строкой (Название, Цена, Описание…): ' +
+        'загрузятся все колонки.</div>' +
         '<textarea class="textarea" id="pl-text" rows="9" placeholder="Шапка-ушанка норка; 9500; 56, 58; 5&#10;Берет норка; 8000&#10;Палантин норка 15500"></textarea>' +
         '<div id="pl-prev" class="st-plprev"></div>',
       foot: '<button class="btn" type="button" data-c>Отмена</button><button class="btn btn-primary" type="button" id="pl-ok" disabled>Добавить</button>'
     });
     S.$('[data-c]', d.el).addEventListener('click', d.close);
     var ta = S.$('#pl-text', d.el), prev = S.$('#pl-prev', d.el), ok = S.$('#pl-ok', d.el);
-    var items = [];
+    var items = [], table = null;
     var redraw = function () {
+      table = pastedTable(ta.value);
+      if (table) {
+        items = [];
+        ok.disabled = !table.rows.length;
+        ok.textContent = table.rows.length ? 'Загрузить ' + table.rows.length : 'Добавить';
+        prev.innerHTML = '<div class="muted small" style="margin-bottom:6px">Таблица с шапкой: ' + esc(table.head.join(' · ')) +
+          '. «Раздел» или «Категория» станет коллекцией, остальные колонки — характеристиками. ' +
+          'Повторная вставка обновит те же позиции.</div>' +
+          table.rows.slice(0, 8).map(function (r) {
+            return '<div><b>' + esc(r.title) + '</b><span>' + esc(r.price || 'без цены') + '</span></div>';
+          }).join('') + (table.rows.length > 8 ? '<div class="muted small">…и ещё ' + (table.rows.length - 8) + '</div>' : '');
+        return;
+      }
       items = parsePasted(ta.value, col);
       ok.disabled = !items.length;
       ok.textContent = items.length ? 'Добавить ' + items.length : 'Добавить';
@@ -519,6 +560,19 @@
     };
     ta.addEventListener('input', S.debounce(redraw, 120));
     ok.addEventListener('click', function () {
+      if (table) {
+        if (!table.rows.length) return;
+        ok.disabled = true;
+        S.api('/knowledge/products/import-table', { method: 'POST', body: { text: ta.value } }).then(function (r) {
+          ok.disabled = false;
+          if (!r.ok) { S.toast(S.apiError(r), 'error'); return; }
+          d.close();
+          S.toast('Загружено позиций: ' + (r.data.total || 0) + ' (новых ' + (r.data.created || 0) + ', обновлено ' +
+            (r.data.updated || 0) + '). Фото можно добавить в каждой позиции', 'success');
+          loadKb();
+        });
+        return;
+      }
       if (!items.length) return;
       ok.disabled = true;
       S.api('/knowledge/products/batch', { method: 'POST', body: { items: items.slice(0, 500) } }).then(function (r) {

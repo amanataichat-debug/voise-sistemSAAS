@@ -463,6 +463,15 @@ function openSettingsSection(name){
   if(name === 'voice-msg' && typeof loadVoiceMessages === 'function') loadVoiceMessages();
   if(name === 'branding' && typeof loadBranding === 'function') loadBranding();
   if(name === 'sheet' && typeof loadAgentSheet === 'function') loadAgentSheet();
+  if(name === 'site-widget' && window.VoksySiteWidget){
+    // Код виджета для сайта клиента: карточка голоса агента + /ws/eleven/ (js/site-voice-widget.js)
+    VoksySiteWidget.mount(document.getElementById('i-site-widget'), {
+      assistantId: agentData.assistant_type === 'eleven' ? agentData.eleven_assistant_id : '',
+      missingText: agentData.assistant_type && agentData.assistant_type !== 'eleven'
+        ? 'Агент создан на старом голосовом движке — виджет для сайта работает с агентами на Voksy Voice и Voksy Live.'
+        : 'У агента ещё нет голоса. Выберите голос в разделе «Основное» — и здесь появится код для сайта.'
+    });
+  }
 }
 
 function openInstructionsModal(section){
