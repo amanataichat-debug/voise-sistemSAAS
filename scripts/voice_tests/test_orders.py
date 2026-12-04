@@ -76,6 +76,19 @@ msg = osvc.client_message(_O(), "delivering", osvc.DEFAULT_SETTINGS)
 check("клиенту: передан курьеру, ждать к сроку", "передан курьеру, ждите сегодня после 18:00" in msg, msg)
 check("о выдаче и отмене клиенту не пишем автоматически", osvc.client_message(_O(), "done", {}) == ""
       and osvc.client_message(_O(), "cancelled", {}) == "")
+tg = osvc.owner_order_text(_O(items=[{"title": "Сет ЮМИ", "qty": 1, "price": 1340},
+                                      {"title": "Coca-Cola 1 л", "qty": 2, "price": 120}],
+                               total=1600, delivery_fee=0, client_phone="+996700123456", payment_method="qr",
+                               note="Приборы на 3 персоны"))
+check("владельцу в Telegram: позиции столбиком с суммой, итог, доставка, оплата, комментарий",
+      "№ 1024" in tg and "• Сет ЮМИ: 1 340 сом" in tg and "• Coca-Cola 1 л × 2: 240 сом" in tg
+      and "Итого: 1 600 сом" in tg and "Доставка: ул. Киевская 95, сегодня после 18:00" in tg
+      and "Оплата: по QR" in tg and "Комментарий: Приборы на 3 персоны" in tg, tg)
+tg = osvc.owner_order_text(_O(items=[{"title": f"Ролл {i}", "qty": 1, "price": 400} for i in range(18)],
+                              delivery_type="pickup", payment_method=None, note=None, client_phone=None))
+check("длинный заказ: 15 позиций + «и ещё 3», самовывоз, без строки оплаты",
+      tg.count("• Ролл") == 15 and "• и ещё 3" in tg and "Самовывоз, сегодня после 18:00" in tg
+      and "Оплата" not in tg, tg)
 A = ts.staff_allowed
 check("сотрудник «Заказы»: список, оформление, статус, правка", all(A(["orders"], m, p) for m, p in [
     ("GET", "/api/orders"), ("POST", "/api/orders"), ("GET", "/api/orders/products"), ("GET", "/api/orders/x"),

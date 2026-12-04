@@ -706,6 +706,43 @@ async def notify_client_status(owner_id, order_id, status: str) -> bool:
         db.close()
 
 
+OWNER_ITEMS_MAX = 15
+
+
+def owner_order_text(o: Order) -> str:
+    """Заказ бота владельцу в Telegram: позиции столбиком с суммой, итог, доставка, оплата (04.12.2026 — раньше
+    позиции шли одной строкой «а; б; в и ещё 2», без цен и без способа оплаты)."""
+    items = list(o.items or [])
+    rows = []
+    for it in items[:OWNER_ITEMS_MAX]:
+        qty = int(it.get("qty") or 1)
+        var = ", ".join(x for x in (it.get("size"), it.get("color")) if x)
+        line = f"• {it.get('title')}" + (f" ({var})" if var else "") + (f" × {qty}" if qty > 1 else "")
+        price = float(it.get("price") or 0)
+        rows.append(line + (f": {money(price * qty)}" if price else ""))
+    if len(items) > OWNER_ITEMS_MAX:
+        rows.append(f"• и ещё {len(items) - OWNER_ITEMS_MAX}")
+    total = f"Итого: {money(o.total)}"
+    if o.delivery_fee:
+        total += f" (доставка {money(o.delivery_fee)})"
+    if o.delivery_type == "pickup":
+        how = "Самовывоз"
+    else:
+        how = "Доставка" + (f": {o.address}" if o.address else "")
+    if o.delivery_when:
+        how += f", {o.delivery_when}"
+    pay = PAYMENT_TITLES.get(o.payment_method or "")
+    lines = [f"**🛍 Бот оформил заказ № {o.number}**",
+             f"{o.client_name or 'Клиент'}" + (f" · {o.client_phone}" if o.client_phone else ""),
+             "", *rows, total, how]
+    if pay:
+        lines.append(f"Оплата: {pay}" + (" (оплачен)" if o.paid else ""))
+    if o.note:
+        lines.append(f"Комментарий: {o.note[:300]}")
+    lines += ["", "Подтвердите заказ в кабинете → «Заказы»."]
+    return "\n".join(lines)
+
+
 async def notify_owner_new_order(owner_id, order_id) -> bool:
     """Владельцу в Telegram-бот агента: бот оформил заказ."""
     from backend.db.session import SessionLocal
@@ -716,15 +753,7 @@ async def notify_owner_new_order(owner_id, order_id) -> bool:
         agent = _first_agent(db, owner_id)
         if o is None or agent is None:
             return False
-        how = "самовывоз" if o.delivery_type == "pickup" else ("доставка" + (f": {o.address}" if o.address else ""))
-        lines = [f"**🛍 Бот оформил заказ № {o.number}**",
-                 f"{o.client_name or 'Клиент'}" + (f" · {o.client_phone}" if o.client_phone else ""),
-                 items_text(o.items or [], 6), f"Сумма: {money(o.total)} · {how}"
-                 + (f", {o.delivery_when}" if o.delivery_when else ""),
-                 "Подтвердите заказ в кабинете → «Заказы»."]
-        if o.note:
-            lines.insert(3, f"Комментарий: {o.note[:200]}")
-        return await _send(agent, db, "\n".join(lines))
+        return await _send(agent, db, owner_order_text(o))
     except Exception as e:
         logger.warning(f"[ORDERS] owner notify failed: {e}")
         return False
