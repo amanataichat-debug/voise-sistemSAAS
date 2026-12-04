@@ -904,9 +904,11 @@ def _print_funnel(st: dict, args, show_samples: bool = False) -> None:
           f"(нужны: {langs}), классические / отвергнутые / эталоны {st['skipped']} → подходят по языку "
           f"{st['lang_ok']} (с описанием {st['with_text']}) → мимо по словам описания {st['negative']} → "
           f"в кандидаты {st['kept']}")
-    if st["lang_ok"] == 0 and st["langs_seen"]:
-        top = sorted(st["langs_seen"].items(), key=lambda x: -x[1])[:15]
-        print("  Языки дикторов в библиотеке: " + ", ".join(f"{k} {n}" for k, n in top)
+    # 04.12.2026: из 997 мужских голосов на ru/tr/az — 2, и оба в возрасте. В --dry всегда показываем, на каких
+    # языках у библиотеки есть дикторы этого пола, — отсюда выбирать --lang
+    if st["langs_seen"] and (st["lang_ok"] == 0 or show_samples):
+        top = sorted(st["langs_seen"].items(), key=lambda x: -x[1])[:30]
+        print("  Языки дикторов в библиотеке (этого пола): " + ", ".join(f"{k} {n}" for k, n in top)
               + " — укажите нужные через --lang")
     if show_samples and st["samples"]:
         print("  Что Google пишет о голосах (первые подходящие по языку):")
