@@ -14,6 +14,7 @@
     python scripts/gemini_voices.py --sample Aoede --lang ky --codes ky,ky-KG,kk,none  # влияет ли язык голоса
     python scripts/gemini_voices.py --sample Aoede Kore --lang ky --prompts ru,ky,accent  # язык подсказки и акцент
     python scripts/gemini_voices.py --latency Aoede ru-ru-podcaster-1 --lang ky --rounds 6   # задержка ответа голоса
+    python scripts/gemini_voices.py --voice-check en-gb-commercial-9 cs-cz-tutor-4   # звучит мужским или женским
     python scripts/gemini_voices.py --roles                        # роли кастинга и характеры голосов
     python scripts/gemini_voices.py --casting female-velvet --lang ru --lang tr --lang az --max 12   # раунд кастинга
     python scripts/gemini_voices.py --casting male-calm --lang ru --lang tr --lang az --max 8 --dry  # только кандидаты
@@ -254,8 +255,11 @@ def disable(names) -> None:
     gv.invalidate()
 
 
-def _setup(model: str, voice: str, lang: str, prompt: str = "ru", system: str = "") -> dict:
-    speech = {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}
+def _setup(model: str, voice: str, lang: str, prompt: str = "ru", system: str = "", field: str = "name") -> dict:
+    # field="voice" — голос в speechConfig.voiceConfig.voice (документация Live: «prebuilt name, voice_… ID или
+    # voicekey_…»), иначе prebuiltVoiceConfig.voiceName — как на звонке. --voice-check сравнивает оба.
+    speech = ({"voiceConfig": {"voice": voice}} if field == "voice"
+              else {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}})
     if lang and lang.lower() not in ("none", "off"):
         speech["languageCode"] = lang
     text = system or SAMPLE_PROMPTS.get(prompt, SAMPLE_PROMPTS["ru"])[0]
@@ -1097,6 +1101,131 @@ async def casting(args) -> None:
           "(R2 недоступен — скачайте папку целиком)")
 
 
+# ====================================================================== проверка пола голоса (04.12.2026)
+# Владелец на кастинге девушек услышал мужские голоса. Проверка без ушей: высота голоса (основной тон, медиана по
+# звонким кускам) — у мужчин обычно 85–140 Гц, у женщин 150–300 Гц. Голос говорит фразу двумя способами передачи
+# (prebuiltVoiceConfig.voiceName — как на звонке, и voiceConfig.voice), рядом — классические Kore (жен.) и Puck (муж.).
+CHECK_TEXT = "Здравствуйте! Это проверка голоса. Раз, два, три, четыре, пять."
+CHECK_FIELDS = (("name", "prebuiltVoiceConfig.voiceName"), ("voice", "voiceConfig.voice"))
+
+
+def pitch_hz(pcm: bytes, rate: int = 24000):
+    """Основной тон речи, Гц (медиана по звонким кадрам 40 мс, автокорреляция 70–400 Гц) или None."""
+    import numpy as np
+    x = np.frombuffer(pcm[: len(pcm) // 2 * 2], dtype=np.int16).astype(np.float32)
+    frame, hop = int(rate * 0.04), int(rate * 0.02)
+    if x.size < frame * 10:
+        return None
+    lo, hi = int(rate / 400), int(rate / 70)
+    starts = range(0, x.size - frame, hop)
+    rms = np.array([np.sqrt(np.mean((x[i:i + frame] - x[i:i + frame].mean()) ** 2)) for i in starts])
+    gate = max(200.0, 0.3 * float(np.percentile(rms, 90)))
+    f0 = []
+    for i, e in zip(starts, rms):
+        if e < gate:
+            continue
+        fr = x[i:i + frame] - x[i:i + frame].mean()
+        ac = np.correlate(fr, fr, "full")[frame - 1:]
+        if ac[0] <= 0:
+            continue
+        k = int(np.argmax(ac[lo:hi])) + lo
+        if ac[k] / ac[0] >= 0.45:
+            f0.append(rate / k)
+    return float(np.median(f0)) if len(f0) >= 8 else None
+
+
+def pitch_gender(hz) -> str:
+    if hz is None:
+        return "не ясно"
+    # замер на голосах OpenAI с известным полом: мужские 94–124 Гц, женские 161–200 Гц
+    return "женский" if hz >= 150 else ("мужской" if hz <= 140 else "не ясно")
+
+
+def _raw_library(key: str, gender: str) -> list:
+    import httpx
+    out, token = [], None
+    for _ in range(10):
+        q = {"page_size": 1000, "type": "prebuilt", "gender": gender}
+        if token:
+            q["page_token"] = token
+        r = httpx.get(gv.VOICES_URL, params=q, headers={"x-goog-api-key": key}, timeout=30)
+        r.raise_for_status()
+        data = r.json() or {}
+        out += [v for v in (data.get("voices") or []) if isinstance(v, dict)]
+        token = data.get("nextPageToken") or data.get("next_page_token")
+        if not token:
+            break
+    return out
+
+
+async def _check_take(key: str, model: str, voice: str, field: str) -> dict:
+    import websockets
+    res = {"hz": None, "error": "", "said": ""}
+    try:
+        async with websockets.connect(f"{WS_URL}?key={key}", max_size=15 * 1024 * 1024, open_timeout=20) as ws:
+            err = await _open_quiet(ws, _setup(model, voice, "ru", field=field))
+            if err:
+                res["error"] = err[:160]
+                return res
+            pcm, res["said"], _first = await _say(ws, CHECK_TEXT, SAMPLE_PROMPTS["ru"][1])
+            res["hz"] = pitch_hz(pcm) if pcm else None
+            if not pcm:
+                res["error"] = "звука нет"
+    except Exception as exc:
+        res["error"] = f"{type(exc).__name__}: {exc}"[:160]
+    return res
+
+
+async def voice_check(args) -> None:
+    key = _key(args)
+    names = list(dict.fromkeys(list(args.voice_check) + ["Kore", "Puck"]))
+    lib = {}
+    for g in ("female", "male"):
+        try:
+            lib[g] = _raw_library(key, g)
+        except Exception as exc:
+            print(f"Библиотека ({g}) не прочиталась: {exc}")
+            lib[g] = []
+    ids = {g: {str(gv._field(v, "id") or gv._field(v, "name") or "").replace("voices/", "") for v in vs}
+           for g, vs in lib.items()}
+    both = sorted(ids["female"] & ids["male"])
+    print(f"Библиотека: женских {len(lib['female'])}, мужских {len(lib['male'])}; "
+          f"одинаковых имён у женских и мужских: {len(both)}" + (f" (например: {', '.join(both[:8])})" if both else ""))
+    if lib["female"]:
+        print("Поля голоса у Google (первый женский): " + json.dumps(lib["female"][0], ensure_ascii=False)[:700])
+    for n in names:
+        for g in ("female", "male"):
+            for v in lib[g]:
+                if str(gv._field(v, "id") or gv._field(v, "name") or "").replace("voices/", "") == n:
+                    print(f"  {n} в списке {g}: " + json.dumps(v, ensure_ascii=False)[:400])
+
+    print(f"\nПроверяю высоту голоса ({args.model}): каждый голос говорит фразу двумя способами …")
+    sem = asyncio.Semaphore(max(1, args.parallel))
+
+    async def one(n, field):
+        async with sem:
+            return n, field, await _check_take(key, args.model, n, field)
+
+    results = await asyncio.gather(*(one(n, f) for n in names for f, _ in CHECK_FIELDS))
+    by = {(n, f): r for n, f, r in results}
+    expect = {}
+    for g in ("female", "male"):
+        for n in names:
+            if n in ids[g]:
+                expect.setdefault(n, set()).add(g)
+    expect.setdefault("Kore", {"female"})
+    expect.setdefault("Puck", {"male"})
+    for n in names:
+        want = "/".join({"female": "женский", "male": "мужской"}[g] for g in sorted(expect.get(n, ()))) or "?"
+        cells = []
+        for f, title in CHECK_FIELDS:
+            r = by[(n, f)]
+            cells.append(f"{title}: " + (f"ошибка — {r['error']}" if r["error"] else
+                                         f"{r['hz']:.0f} Гц → {pitch_gender(r['hz'])}" if r["hz"] else "высота не ясна"))
+        print(f"  {n:24} по списку Google {want:9} | " + " | ".join(cells))
+    print("\nМужской там, где по списку женский, — Google озвучивает имя не тем голосом.")
+
+
 def print_roles() -> None:
     print("Роли (--casting РОЛЬ):")
     for k, r in ROLES.items():
@@ -1124,6 +1253,8 @@ def main() -> None:
     ap.add_argument("--codes", help="языки голоса через запятую для сравнения, напр. ky,ky-KG,kk,none (по умолчанию --lang)")
     ap.add_argument("--text")
     ap.add_argument("--latency", nargs="+", metavar="NAME", help="замерить задержку ответа этих голосов")
+    ap.add_argument("--voice-check", nargs="+", metavar="NAME",
+                    help="мужской или женский голос реально звучит (по высоте голоса), два способа передать голос")
     ap.add_argument("--rounds", type=int, default=None,
                     help="коротких реплик на голос: --latency (по умолчанию 6), --casting (по умолчанию 3)")
     ap.add_argument("--casting", choices=sorted(ROLES), metavar="РОЛЬ",
@@ -1161,6 +1292,8 @@ def main() -> None:
         find(args)
     elif args.sample:
         asyncio.run(sample(args))
+    elif args.voice_check:
+        asyncio.run(voice_check(args))
     elif args.latency:
         if args.rounds is None:
             args.rounds = 6

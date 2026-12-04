@@ -637,5 +637,53 @@ check("--add --style: голос библиотеки с характером, �
       and _rows["Sulafat"].style == "warm" and _rows["Sulafat"].title is None and "Kore" not in _rows, list(_rows))
 gv.invalidate()
 
+# --voice-check: высота голоса без ушей (владелец 04.12.2026: на кастинге девушек звучали парни)
+import numpy as _np
+import re
+def _tone(hz, sec=1.5, rate=24000):
+    t = _np.arange(int(rate * sec)) / rate
+    sig = sum(_np.sin(2 * _np.pi * hz * k * t) / k for k in (1, 2, 3, 4))
+    return (sig / _np.abs(sig).max() * 8000).astype(_np.int16).tobytes()
+check("высота голоса: 110 Гц — мужской, 220 Гц — женский, тишина — не ясно",
+      abs(gvs.pitch_hz(_tone(110)) - 110) < 4 and gvs.pitch_gender(gvs.pitch_hz(_tone(110))) == "мужской"
+      and abs(gvs.pitch_hz(_tone(220)) - 220) < 6 and gvs.pitch_gender(gvs.pitch_hz(_tone(220))) == "женский"
+      and gvs.pitch_hz(b"\x00\x00" * 24000) is None and gvs.pitch_gender(None) == "не ясно")
+check("setup: голос в voiceConfig.voice или в prebuiltVoiceConfig.voiceName",
+      gvs._setup("m", "en-gb-x-1", "ru", field="voice")["generationConfig"]["speechConfig"]["voiceConfig"] == {"voice": "en-gb-x-1"}
+      and gvs._setup("m", "Kore", "ru")["generationConfig"]["speechConfig"]["voiceConfig"]
+      == {"prebuiltVoiceConfig": {"voiceName": "Kore"}})
+
+class _PitchGoogle(_FakeGoogle):
+    """Женский голос библиотеки по voiceName звучит мужским (как услышал владелец), по voice — женским."""
+    async def send(self, data):
+        m = json.loads(data)
+        self.sent.append(m)
+        if "setup" in m:
+            vc = m["setup"]["generationConfig"]["speechConfig"]["voiceConfig"]
+            self.voice, self.field = (vc["voice"], "voice") if "voice" in vc else (vc["prebuiltVoiceConfig"]["voiceName"], "name")
+            self.out.append({"setupComplete": {}})
+        else:
+            hz = {"Kore": 220, "Puck": 115}.get(self.voice, 110 if self.field == "name" else 230)
+            pcm = base64.b64encode(_tone(hz)).decode()
+            self.out += [{"serverContent": {"modelTurn": {"parts": [{"inlineData": {"data": pcm}}]}}},
+                         {"serverContent": {"turnComplete": True}}]
+_ws.connect = lambda url, **kw: _PitchGoogle(url, **kw)
+_raw_lib = gvs._raw_library
+gvs._raw_library = lambda key, g: ([{"id": "en-gb-commercial-9", "gender": "female", "displayName": "Commercial 9"}]
+                                   if g == "female" else
+                                   [{"id": "en-gb-commercial-9", "gender": "male"}, {"id": "Puck", "gender": "male"}])
+_out = io.StringIO()
+try:
+    with contextlib.redirect_stdout(_out):
+        asyncio.run(asyncio.wait_for(gvs.voice_check(types.SimpleNamespace(
+            voice_check=["en-gb-commercial-9"], key="k", model="gemini-4-live", parallel=3)), 30))
+finally:
+    _ws.connect, gvs._raw_library = _real_connect, _raw_lib
+_vc = _out.getvalue()
+_line = next((l for l in _vc.splitlines() if l.strip().startswith("en-gb-commercial-9 ") and "по списку Google" in l), "")
+check("--voice-check: одинаковые имена у женских и мужских видны, у голоса — оба способа с высотой и полом",
+      "одинаковых имён у женских и мужских: 1" in _vc and re.search(r"prebuiltVoiceConfig\.voiceName: 1[01]\d Гц → мужской", _line)
+      and re.search(r"voiceConfig\.voice: 2[23]\d Гц → женский", _line) and "Kore" in _vc and "Puck" in _vc, _line or _vc[-600:])
+
 print(f"\nПРОВАЛОВ: {failures}")
 sys.exit(1 if failures else 0)
