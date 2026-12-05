@@ -8,7 +8,7 @@
 (function () {
   'use strict';
   var S, esc, icon;
-  var COLORS = { new: '#2a5ce8', confirmed: '#6250d6', packed: '#eb6834', delivering: '#0891b2', done: '#1baf7a', cancelled: '#94a3b8' };
+  var COLORS = { wait: '#d08a00', new: '#2a5ce8', confirmed: '#6250d6', packed: '#eb6834', delivering: '#0891b2', done: '#1baf7a', cancelled: '#94a3b8' };
   var BOARD = ['new', 'confirmed', 'packed', 'delivering', 'done'];
   var PAY = [['cash', 'Наличными'], ['card', 'Картой'], ['transfer', 'Переводом'], ['qr', 'По QR']];
   var PHONE_TABS = [['new', 'Новые'], ['work', 'В работе'], ['delivering', 'В пути'], ['done', 'Выданы'], ['all', 'Все']];
@@ -128,6 +128,17 @@
     return '<span class="od-tag" title="' + esc(o.address || '') + '">' + icon('truck') + esc(o.delivery_when || 'доставка') + '</span>';
   }
 
+  // Оплата по QR (05.12.2026): агент шлёт QR и сам проверяет чек; «Кухня готовит после оплаты» — заказ ждёт.
+  function waitsPay(o) { return !!(st.settings && st.settings.pay_first) && !!o.pay_online && !o.paid && o.status === 'new'; }
+  function payTag(o) {
+    var c = o.payment_check || null;
+    if (o.paid) return '<span class="od-tag paid">' + icon('check') + (c && c.status === 'ok' ? 'оплачен по чеку' : 'оплачен') + '</span>';
+    if (o.status === 'cancelled' || o.status === 'done') return '';
+    if (c && c.status === 'failed') return '<span class="od-tag warn" title="' + esc((c.problems || []).join('; ')) + '">' + icon('triangle-alert') + 'чек не прошёл</span>';
+    if (o.pay_online) return '<span class="od-tag wait">' + icon('hourglass') + 'ждём оплату</span>';
+    return '';
+  }
+
   function card(o, drag, withStatus) {
     return '<div class="od-card" data-id="' + esc(o.id) + '"' + (drag ? ' draggable="true"' : '') + '>' +
       '<div class="top"><span class="num">' + esc(o.label) + '</span><span>' + esc(String(o.created_label || '').replace(/^сегодня /, '')) + '</span>' +
@@ -137,7 +148,7 @@
       (o.note ? '<div class="od-card-note" title="' + esc(o.note) + '">' + icon('message-square') + esc(o.note) + '</div>' : '') +
       '<div class="foot"><span class="sum">' + money(o.total) + '</span>' +
       (withStatus ? '<span class="od-tag" style="color:' + COLORS[o.status] + '">' + esc(o.status_title) + '</span>' : '') +
-      deliveryTag(o) + (o.paid ? '<span class="od-tag paid">' + icon('check') + 'оплачен</span>' : '') + '</div></div>';
+      deliveryTag(o) + payTag(o) + '</div></div>';
   }
 
   function board() {
@@ -157,7 +168,7 @@
       st.orders.map(function (o) {
         return '<tr data-id="' + esc(o.id) + '"><td><b>' + esc(o.number) + '</b></td>' +
           '<td>' + esc(o.client_name || 'Клиент') + '<div class="muted">' + esc(S.fmtPhone(o.client_phone) || '') + '</div></td>' +
-          '<td>' + esc(o.items_text) + '</td><td><b>' + money(o.total) + '</b>' + (o.paid ? '<div class="muted">оплачен</div>' : '') + '</td>' +
+          '<td>' + esc(o.items_text) + '</td><td><b>' + money(o.total) + '</b>' + (payTag(o) ? '<div>' + payTag(o) + '</div>' : '') + '</td>' +
           '<td>' + (o.delivery_type === 'pickup' ? 'Самовывоз' : esc(o.address || 'Доставка')) + '<div class="muted">' + esc(o.delivery_when || '') + '</div></td>' +
           '<td><span class="od-st"><span class="od-dot" style="--c:' + COLORS[o.status] + '"></span>' + esc(o.status_title) + '</span></td>' +
           '<td class="muted">' + esc(o.created_label) + '</td></tr>';
@@ -225,7 +236,7 @@
       '<button type="button" data-mode="courier">' + icon('truck') + 'Курьер</button></div>';
   }
   function modeBar() {
-    var n = st.orders.filter(function (o) { return o.status === 'new'; }).length;
+    var n = st.orders.filter(function (o) { return o.status === 'new' && !waitsPay(o); }).length;
     return '<div class="od-bar od-mode-bar">' +
       '<div class="od-seg mode">' +
       '<button type="button" data-mode="" >' + icon('layout-grid') + 'Все заказы</button>' +
@@ -267,13 +278,16 @@
       '<div class="od-tk-h"><span class="num">' + esc(o.label) + '</span><span class="age">' + icon('clock') + ageText(m) + '</span></div>' +
       '<div class="od-tk-how">' + howLine(o) + '</div>' + itemsList(o) +
       (o.note ? '<div class="od-tk-note">' + icon('message-square') + esc(o.note) + '</div>' : '') +
-      goButton(o) + '</div>';
+      (waitsPay(o) ? ((o.payment_check && o.payment_check.status === 'failed')
+          ? '<div class="od-tk-wait bad">' + icon('triangle-alert') + 'Чек не прошёл проверку — администратор проверит сам</div>'
+          : '<div class="od-tk-wait">' + icon('hourglass') + 'Ждём оплату по QR — агент проверит чек, и заказ станет новым</div>')
+        : (payTag(o) ? '<div class="od-tk-pay-tag">' + payTag(o) + '</div>' : '') + goButton(o)) + '</div>';
   }
   function courierCard(o) {
     var addr = o.address || '';
     var map = addr ? 'https://2gis.kg/bishkek/search/' + encodeURIComponent(addr) : '';
     var phone = o.client_phone || '';
-    var pay = o.paid ? '<span class="od-tag paid">' + icon('check') + 'оплачен</span>'
+    var pay = o.paid ? payTag(o)
       : '<span class="od-tk-pay">К оплате: <b>' + money(o.total) + '</b>' + (o.payment_title ? ' · ' + esc(o.payment_title.charAt(0).toLowerCase() + o.payment_title.slice(1)) : '') + '</span>';
     if (o.status === 'new' || o.status === 'confirmed') {
       return '<div class="od-tk od-tk-courier soon" data-id="' + esc(o.id) + '">' +
@@ -301,11 +315,14 @@
   }
   function byTime(a, b) { return String(a.created_at).localeCompare(String(b.created_at)); }
   function kitchen() {
-    var pick = function (s) { return st.orders.filter(function (o) { return o.status === s; }).sort(byTime); };
-    return '<div class="od-kitchen">' +
+    var pick = function (s) { return st.orders.filter(function (o) { return o.status === s && !waitsPay(o); }).sort(byTime); };
+    var wait = st.orders.filter(waitsPay).sort(byTime);
+    // «Ждут оплату» — последней колонкой: сначала то, что кухне надо делать сейчас (на телефоне — внизу)
+    return '<div class="od-kitchen' + (wait.length ? ' with-wait' : '') + '">' +
       kcol('new', 'Новые — примите', 'Новых заказов нет', pick('new'), ticket) +
       kcol('confirmed', title('confirmed'), st.food ? 'Сейчас ничего не готовится' : 'Пусто', pick('confirmed'), ticket) +
-      kcol('packed', title('packed') + ' — ждут выдачи', 'Готовых нет', pick('packed'), ticket) + '</div>';
+      kcol('packed', title('packed') + ' — ждут выдачи', 'Готовых нет', pick('packed'), ticket) +
+      (wait.length ? kcol('wait', 'Ждут оплату по QR', '', wait, ticket) : '') + '</div>';
   }
   function courier() {
     var ready = st.orders.filter(function (o) { return o.status === 'packed' && o.delivery_type !== 'pickup'; }).sort(byTime);
@@ -386,7 +403,7 @@
     var fresh = [], ready = [];
     var nowNew = {}, nowReady = {};
     st.orders.forEach(function (o) {
-      if (o.status === 'new') nowNew[o.id] = 1;
+      if (o.status === 'new' && !waitsPay(o)) nowNew[o.id] = 1;
       if (o.status === 'packed' && o.delivery_type !== 'pickup') nowReady[o.id] = 1;
     });
     if (st.known) Object.keys(nowNew).forEach(function (id) { if (!st.known[id]) fresh.push(find(id)); });
@@ -404,7 +421,7 @@
   // Пока на «Кухне» висит непринятый заказ — напоминаем звуком раз в 30 с.
   function remind() {
     if (st.mode !== 'kitchen' || document.hidden) return;
-    var waiting = st.orders.some(function (o) { return o.status === 'new' && minutesSince(o.created_at) >= 1; });
+    var waiting = st.orders.some(function (o) { return o.status === 'new' && !waitsPay(o) && minutesSince(o.created_at) >= 1; });
     if (waiting) beep();
   }
 
@@ -537,6 +554,25 @@
         '<div class="hint">Запись появится через минуту после конца звонка.</div>') + '</div></div>';
   }
 
+  // Что показала проверка чека агентом (05.12.2026)
+  function payCheckBlock(o) {
+    var c = o.payment_check;
+    var when = function (iso) { return iso ? new Date(iso).toLocaleString('ru-RU', { timeZone: 'Asia/Bishkek', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) : ''; };
+    if (c && c.status === 'ok' && o.paid) {
+      return '<div class="od-paycheck ok">' + icon('receipt-text') + '<div><b>Оплачен по чеку</b> — агент проверил получателя, сумму и дату' +
+        (c.amount ? ' · в чеке ' + money(c.amount) : '') + (c.checked_at ? ' · ' + esc(when(c.checked_at)) : '') + '</div></div>';
+    }
+    if (c && c.status === 'failed' && !o.paid) {
+      return '<div class="od-paycheck bad">' + icon('triangle-alert') + '<div><b>Чек не прошёл проверку</b>: ' + esc((c.problems || []).join('; ')) +
+        '. Посмотрите чек в чате с клиентом; всё верно — нажмите «Отметить оплату».</div></div>';
+    }
+    if (o.pay_online && !o.paid && o.status !== 'cancelled') {
+      return '<div class="od-paycheck wait">' + icon('hourglass') + '<div>Ждём оплату: агент отправил клиенту QR и проверит чек сам' +
+        ((st.settings && st.settings.pay_first) ? '. Кухня начнёт готовить после оплаты.' : '.') + '</div></div>';
+    }
+    return '';
+  }
+
   function drawOrder(o) {
     if (!drawer) return;
     drawer.setTitle('<b>' + esc(o.label) + '</b> <span class="od-st" style="margin-left:8px"><span class="od-dot" style="--c:' + COLORS[o.status] + '"></span>' + esc(o.status_title) + '</span>');
@@ -552,7 +588,7 @@
     }).join('');
     var body = '<div class="od-dr">' +
       '<div class="od-dr-st">' + esc(o.created_label) + ' · ' + esc(by) + (ch ? ' · ' + esc(ch) : '') + '</div>' +
-      (o.next_status ? '<button type="button" class="btn btn-primary od-next" id="od-next">' + icon(o.next_status === 'delivering' ? 'truck' : o.next_status === 'done' ? 'package-check' : 'check') + '<span>' + esc(nextLabel(o)) + '</span></button>' : '') +
+      (o.next_status ? '<button type="button" class="btn btn-primary od-next" id="od-next">' + icon(o.next_status === 'delivering' ? 'truck' : o.next_status === 'done' ? 'package-check' : 'check') + '<span>' + esc(waitsPay(o) ? 'Принять без оплаты' : nextLabel(o)) + '</span></button>' : '') +
       '<div class="od-acts">' +
       (o.status === 'cancelled' ? '<button type="button" class="btn btn-sm" id="od-reopen">' + icon('refresh-cw') + '<span>Вернуть в работу</span></button>' :
         (o.status !== 'done' ? '<button type="button" class="btn btn-sm" id="od-edit">' + icon('pencil') + '<span>Изменить состав</span></button>' : '') +
@@ -584,7 +620,7 @@
       '</div>' +
       '<div class="od-sec"><h4>Оплата</h4><div class="od-chips">' + PAY.map(function (p) {
         return '<button type="button" class="od-chip' + (o.payment_method === p[0] ? ' on' : '') + '" data-pm="' + p[0] + '">' + p[1] + '</button>';
-      }).join('') + '</div></div>' +
+      }).join('') + '</div>' + payCheckBlock(o) + '</div>' +
       (notified.length ? '<div class="od-sent">' + icon('circle-check') + 'Клиенту сообщили: ' + esc(notified.join(', ')) + '</div>' : '') +
       '</div>';
     drawer.body.innerHTML = body;
@@ -868,6 +904,16 @@
         '<div class="hint">Агент узнаёт район по адресу клиента и сам называет цену и время доставки. Адрес не попал ни в одну зону — цена «Доставка, сом» выше.</div></div>' +
         '<div class="field"><label class="label" for="os-dnote">Условия доставки (если цену доставки считает не кафе)</label><input class="input" id="os-dnote" value="' + esc(c.delivery_note || '') + '" placeholder="Яндекс Доставка, оплачивается курьеру отдельно"><div class="hint">Агент назовёт это клиенту вместо «доставка бесплатно». Оставьте пустым, если доставка бесплатная или с ценой выше.</div></div>' +
         '<div class="field"><label class="label" for="os-pickup">Адрес самовывоза</label><input class="input" id="os-pickup" value="' + esc(c.pickup_address || '') + '" placeholder="Бишкек, ул. Киевская 95, ТЦ «Ала-Тоо», 2 этаж"></div>' +
+        '<div class="od-qrset"><h4>' + icon('qr-code') + 'Оплата по QR — агент отправит QR и сам проверит чек</h4>' +
+        '<div class="od-qr-row"><div class="od-qr-box" id="os-qr"><div class="hint">Загружаем…</div></div>' +
+        '<div class="od-qr-side">' +
+        '<div class="field"><label class="label" for="os-rname">Получатель перевода — как в банке</label><input class="input" id="os-rname" maxlength="120" value="' + esc(c.pay_recipient_name || '') + '" placeholder="Айгерим Т."></div>' +
+        '<div class="field"><label class="label" for="os-rphone">Номер, на который приходят переводы</label><input class="input" id="os-rphone" inputmode="tel" maxlength="40" value="' + esc(c.pay_recipient_phone || '') + '" placeholder="+996 700 123 456"></div>' +
+        '<div class="hint" id="os-rhint">По имени или номеру агент сверяет чек: получатель, сумма заказа, дата. Сошлось — заказ «оплачен», вам приходит сообщение в Telegram.</div>' +
+        '</div></div>' +
+        '<label class="st-switch-row" style="display:flex;gap:12px;align-items:flex-start;justify-content:space-between;margin-top:12px">' +
+        '<span><b>Кухня готовит после оплаты</b><br><span class="hint">Заказ с оплатой по QR, пока чек не проверен, стоит на «Кухне» в «Ждут оплату» без кнопки «Принять»</span></span>' +
+        '<span class="switch"><input type="checkbox" id="os-payfirst"' + (c.pay_first ? ' checked' : '') + '><span class="track"></span></span></label></div>' +
         '<div class="field"><label class="label" for="os-pay">Как оплатить (уйдёт клиенту в сообщении «заказ принят»)</label><textarea class="textarea" id="os-pay" rows="2" placeholder="Перевод на Mbank +996 700 …, получатель Айгерим Т.">' + esc(c.payment_note || '') + '</textarea></div>',
       foot: '<button class="btn" type="button" data-c>Отмена</button><button class="btn btn-primary" type="button" data-ok>Сохранить</button>' });
     var box = S.$('#os-zones', d.el);
@@ -878,6 +924,48 @@
       var last = box.lastElementChild; if (last) last.querySelector('input').focus();
     });
     S.$('[data-c]', d.el).addEventListener('click', d.close);
+    var qrBox = S.$('#os-qr', d.el);
+    function drawQr(r) {
+      var q = r && r.qr;
+      var mine = q && q.where === 'orders';
+      qrBox.innerHTML = (q ? (q.url && q.kind === 'image' ? '<img src="' + esc(q.url) + '" alt="QR для оплаты">' : '<div class="od-qr-file">' + icon('qr-code') + esc(q.title || 'QR') + '</div>') +
+          (mine ? '' : '<div class="hint">Взят из «' + esc(q.title || 'файлов бота') + '». Загрузите QR для заказов, если счёт другой.</div>')
+        : '<div class="od-qr-empty">' + icon('qr-code') + '<span>QR ещё не загружен</span></div>') +
+        '<div class="od-qr-acts"><button type="button" class="btn btn-sm" id="os-qrup">' + icon('upload') + '<span>' + (mine ? 'Заменить' : 'Загрузить QR-код') + '</span></button>' +
+        (mine ? '<button type="button" class="btn btn-sm btn-ghost" id="os-qrdel">' + icon('trash-2') + '<span>Убрать</span></button>' : '') + '</div>';
+      var rf = r && r.recipient_from_booking;
+      var rn = S.$('#os-rname', d.el), rp = S.$('#os-rphone', d.el);
+      if (rf && !rn.value && !rp.value) {
+        rn.placeholder = rf.name || rn.placeholder; rp.placeholder = rf.phone || rp.placeholder;
+        S.$('#os-rhint', d.el).textContent = 'Сейчас берётся получатель из «Настроек записи»' + (rf.name ? ': ' + rf.name : '') + '. Заполните, если для заказов счёт другой.';
+      }
+      var up = S.$('#os-qrup', qrBox);
+      if (up) up.addEventListener('click', function () {
+        var inp = document.createElement('input');
+        inp.type = 'file'; inp.accept = 'image/*,application/pdf';
+        inp.onchange = function () {
+          var f = inp.files && inp.files[0];
+          if (!f) return;
+          up.disabled = true;
+          S.upload('/api/orders/settings/qr', f).then(function (res) {
+            up.disabled = false;
+            if (!res.ok) { S.toast(S.apiError(res), 'error'); return; }
+            st.settings = Object.assign({}, st.settings, res.data); drawQr(res.data);
+            S.toast('QR загружен — агент будет отправлять его клиентам', 'success');
+          });
+        };
+        inp.click();
+      });
+      var del = S.$('#os-qrdel', qrBox);
+      if (del) del.addEventListener('click', function () {
+        del.disabled = true;
+        api('/settings/qr', { method: 'DELETE' }).then(function (res) {
+          if (!res.ok) { del.disabled = false; S.toast(S.apiError(res), 'error'); return; }
+          st.settings = Object.assign({}, st.settings, res.data); drawQr(res.data);
+        });
+      });
+    }
+    api('/settings').then(function (r) { if (r.ok) drawQr(r.data); else qrBox.innerHTML = '<div class="hint">' + esc(S.apiError(r)) + '</div>'; });
     S.$('[data-ok]', d.el).addEventListener('click', function () {
       var num = function (id) { var v = parseFloat(String(S.$(id, d.el).value).replace(',', '.')); return isNaN(v) ? 0 : v; };
       var zs = S.$$('.od-zone', box).map(function (row) {
@@ -888,7 +976,8 @@
       api('/settings', { method: 'PUT', body: { notify_client: S.$('#os-notify', d.el).checked, delivery_fee: num('#os-fee'), free_delivery_from: num('#os-free'),
         min_order: num('#os-min'), delivery_zones: zs,
         pickup_address: S.$('#os-pickup', d.el).value, payment_note: S.$('#os-pay', d.el).value,
-        delivery_note: S.$('#os-dnote', d.el).value } }).then(function (r) {
+        delivery_note: S.$('#os-dnote', d.el).value, pay_recipient_name: S.$('#os-rname', d.el).value,
+        pay_recipient_phone: S.$('#os-rphone', d.el).value, pay_first: S.$('#os-payfirst', d.el).checked } }).then(function (r) {
         if (!r.ok) { S.toast(S.apiError(r), 'error'); return; }
         st.settings = r.data; d.close(); S.toast('Настройки заказов сохранены', 'success');
       });

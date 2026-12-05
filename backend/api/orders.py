@@ -5,7 +5,8 @@
   POST   /api/orders                     — оформить (позиции из каталога или свободной строкой)
   GET    /api/orders/products?q=         — позиции каталога для заказа (размеры/цвета в наличии)
   GET    /api/orders/summary?period=     — сводка: заказы, выручка, средний чек, топ (главная, голос)
-  GET    /api/orders/settings, PUT       — сообщать клиенту о статусе, доставка, самовывоз, как оплатить
+  GET    /api/orders/settings, PUT       — сообщать клиенту о статусе, доставка, самовывоз, как оплатить, получатель
+  POST   /api/orders/settings/qr, DELETE — QR для оплаты заказа (агент шлёт его клиенту и сверяет чек)
   GET    /api/orders/{id}                — заказ
   PATCH  /api/orders/{id}                — правка: клиент, доставка, оплата, позиции
   POST   /api/orders/{id}/status         — сменить статус {status, reason}; клиенту — сообщение (если включено)
@@ -17,7 +18,7 @@
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
@@ -105,6 +106,10 @@ class SettingsIn(BaseModel):
     delivery_note: Optional[str] = Field(None, max_length=400)
     min_order: Optional[float] = None
     delivery_zones: Optional[List[Dict[str, Any]]] = None
+    # оплата по QR (05.12.2026): получатель перевода — по нему агент сверяет чек; кухня ждёт оплату
+    pay_recipient_name: Optional[str] = Field(None, max_length=120)
+    pay_recipient_phone: Optional[str] = Field(None, max_length=40)
+    pay_first: Optional[bool] = None
 
 
 def _out(db: Session, user: User, o) -> Dict[str, Any]:
@@ -162,19 +167,42 @@ def orders_summary(period: str = Query("today", max_length=16), current_user: Us
 
 @router.get("/settings")
 def orders_settings(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    return osvc.get_settings(db, current_user.id)
+    from backend.services import order_payment
+    return order_payment.public_settings(db, current_user.id)
 
 
 @router.put("/settings")
 def orders_settings_save(body: SettingsIn, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     ensure_owner(current_user, "Настройки заказов")
+    from backend.services import order_payment
     try:
-        out = osvc.save_settings(db, current_user.id, body.model_dump(exclude_none=True))
+        osvc.save_settings(db, current_user.id, body.model_dump(exclude_none=True))
         db.commit()
     except osvc.OrderError as e:
         db.rollback()
         _err(e)
-    return out
+    return order_payment.public_settings(db, current_user.id)
+
+
+@router.post("/settings/qr")
+async def orders_settings_qr(file: UploadFile = File(...), current_user: User = Depends(get_current_user),
+                             db: Session = Depends(get_db)):
+    """QR для оплаты заказа: файл в библиотеку бота, агент шлёт его клиенту после заказа с оплатой по QR."""
+    from backend.services import order_payment
+    ensure_owner(current_user, "Настройки заказов")
+    data = await file.read()
+    try:
+        return await order_payment.upload_qr(db, current_user, data, file.filename or "qr.jpg", file.content_type)
+    except order_payment.PaymentError as e:
+        db.rollback()
+        _err(e)
+
+
+@router.delete("/settings/qr")
+async def orders_settings_qr_delete(current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    from backend.services import order_payment
+    ensure_owner(current_user, "Настройки заказов")
+    return await order_payment.remove_qr(db, current_user)
 
 
 @router.get("/{order_id}")

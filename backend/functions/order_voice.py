@@ -363,6 +363,11 @@ class PlaceOrderFunction(FunctionBase):
             out = {"ok": True, "done": "ordered", "order_number": o.number, "total": osvc.money(o.total),
                    "next": "Подтверди одной фразой: заказ принят, сумма и время. Итог и всё для оплаты клиенту "
                            "придут в мессенджер сразу после звонка — реквизиты и номер карты не диктуй."}
+            if (o.payment_method or "") in ("qr", "transfer"):
+                # 05.12.2026: QR уходит в мессенджер после звонка (разбор звонка или страховка order_payment),
+                # чек клиент присылает туда же — агент переписки проверит его сам
+                out["next"] = ("Подтверди одной фразой: заказ принят, сумма и время. QR для оплаты придёт в WhatsApp "
+                               "сразу после звонка — после оплаты пусть пришлёт чек туда же. Реквизиты не диктуй.")
             if o.delivery_type == "pickup" and cfg.get("pickup_address"):
                 out["pickup_address"] = cfg["pickup_address"]
             return out

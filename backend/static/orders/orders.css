@@ -238,3 +238,36 @@ body.od-mode .od-fab { display: none !important; }
 }
 .od-set-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 12px; }
 @media (max-width: 760px) { .od-set-grid { grid-template-columns: 1fr 1fr; } .od-set-grid .field:last-child { grid-column: 1 / -1; } }
+
+/* ── оплата по QR: агент шлёт QR и проверяет чек (05.12.2026) ── */
+.od-tag.wait { background: #fff4e0; color: #9a5b00; }
+.od-tag.warn { background: var(--vf-danger-soft, #fde8e8); color: var(--vf-danger, #c0262d); }
+.od-kitchen.with-wait { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@media (max-width: 1300px) { .od-kitchen.with-wait { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 760px) { .od-kitchen.with-wait { grid-template-columns: 1fr; } }
+.od-kcol-wait .od-tk { border-left-color: #d08a00; opacity: .86; }
+.od-tk-wait { display: flex; gap: 6px; align-items: flex-start; margin-top: 10px; padding: 8px 10px; border-radius: 10px;
+  background: #fff4e0; color: #7a4800; font-size: 13px; font-weight: 600; line-height: 1.35; }
+.od-tk-wait .ic { width: 15px; height: 15px; flex: none; margin-top: 1px; }
+.od-tk-wait.bad { background: var(--vf-danger-soft, #fde8e8); color: var(--vf-danger, #c0262d); }
+.od-tk-pay-tag { margin-top: 8px; }
+.od-paycheck { display: flex; gap: 8px; align-items: flex-start; margin-top: 10px; padding: 9px 11px; border-radius: 10px;
+  font-size: 13px; line-height: 1.4; }
+.od-paycheck .ic { width: 16px; height: 16px; flex: none; margin-top: 1px; }
+.od-paycheck.ok { background: var(--vf-success-soft); color: var(--vf-success); }
+.od-paycheck.bad { background: var(--vf-danger-soft, #fde8e8); color: var(--vf-danger, #c0262d); }
+.od-paycheck.wait { background: #fff4e0; color: #7a4800; }
+.od-qrset { margin: 4px 0 16px; padding: 14px; border: 1px solid var(--vf-border); border-radius: 14px; background: var(--vf-surface-2); }
+.od-qrset h4 { display: flex; align-items: center; gap: 8px; margin: 0 0 12px; font-size: 14px; }
+.od-qrset h4 .ic { width: 17px; height: 17px; color: var(--vf-accent); }
+.od-qr-row { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 14px; align-items: start; }
+.od-qr-box { display: flex; flex-direction: column; gap: 8px; }
+.od-qr-box img { width: 170px; height: 170px; object-fit: contain; border-radius: 12px; background: #fff; border: 1px solid var(--vf-border); }
+.od-qr-empty, .od-qr-file { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; width: 170px; height: 170px;
+  border: 1px dashed var(--vf-border-strong, var(--vf-border)); border-radius: 12px; color: var(--vf-text-3); font-size: 12.5px; text-align: center; padding: 10px; }
+.od-qr-empty .ic, .od-qr-file .ic { width: 34px; height: 34px; }
+.od-qr-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+@media (max-width: 760px) {
+  .od-qr-row { grid-template-columns: 1fr; }
+  .od-qr-box img, .od-qr-empty, .od-qr-file { width: 150px; height: 150px; }
+}

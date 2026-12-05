@@ -1329,8 +1329,9 @@ class PostCallOrchestrator:
             "   create_order сам по стенограмме: позиции и количество, delivery_type, адрес, время, способ\n"
             "   оплаты, имя. Заказ есть (оформил голосовой агент) или ты его оформил — напиши клиенту в\n"
             "   мессенджер итог заказа одним сообщением: позиции с суммой,\n"
-            "   итого, доставка или самовывоз, адрес, время. Оплата по QR — следом файл с QR для оплаты из\n"
-            "   файлов агента (list_agent_files) с короткой подписью: сумма и «после оплаты пришлите чек».\n"
+            "   итого, доставка или самовывоз, адрес, время. Оплата по QR — list_orders вернёт у заказа pay:\n"
+            "   следом отправь QR файлом (file_id = pay.qr_file_id) с подписью pay.caption; клиент пришлёт\n"
+            "   чек — check_order_receipt.\n"
             "   Не хватает данных (нет адреса для доставки, блюда нет в меню) — не выдумывай: одним\n"
             "   сообщением спроси недостающее. Клиент на звонке отказался или сказал «подумаю» — заказ не\n"
             "   оформляй и вдогонку не пиши."
@@ -2048,6 +2049,9 @@ AGENT_CONTACT_ID: {str(agent_contact.id)}{situation_text}
             # Запись ждёт предоплату, а агент QR не отправил — отправляет код (своя сессия, без исключений)
             from backend.services import prepay_setup
             await prepay_setup.ensure_qr_after_run(call_id, call_direction, run_started)
+            # Заказ с оплатой по QR, а QR клиенту не ушёл — тоже кодом (05.12.2026, суши-доставка)
+            from backend.services import order_payment
+            await order_payment.ensure_qr_after_run(call_id, call_direction, run_started)
             # Оповещение владельцу: новый клиент / итог звонка (своя сессия, без исключений)
             from backend.services import owner_notifications
             first_text = transcript if (call_direction or "").endswith("_inbound") else ""

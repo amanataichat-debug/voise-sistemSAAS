@@ -4,6 +4,7 @@
   create_order  — оформить заказ клиента (позиции из каталога, размер/цвет, доставка или самовывоз)
   list_orders   — заказы клиента (в переписке) или открытые / за сегодня (владельцу)
   update_order  — клиент меняет адрес/время или отменяет; владелец ещё и меняет статус
+  check_order_receipt — клиент прислал чек оплаты по QR: сверка кодом (order_payment)
 
 Даются агенту, только если у владельца включён модуль «Заказы» (профиль бизнеса). В разборе
 переписки бот работает ТОЛЬКО с заказами клиента, чьё обращение разбирает, и не меняет статус
@@ -22,7 +23,7 @@ from backend.services import order_service as osvc
 
 logger = logging.getLogger(__name__)
 
-TOOL_NAMES = {"create_order", "list_orders", "update_order"}
+TOOL_NAMES = {"create_order", "list_orders", "update_order", "check_order_receipt"}
 
 TOOLS = [
     {
@@ -108,6 +109,10 @@ TOOLS = [
     },
 ]
 
+from backend.services import order_payment as _order_payment  # noqa: E402
+
+TOOLS.append(_order_payment.TOOL)
+
 PROMPT_BLOCK = (
     "\n\n## Заказы\n"
     "Клиент хочет купить: найди позицию (find_products), уточни размер/цвет и количество, если они есть у позиции, "
@@ -117,7 +122,11 @@ PROMPT_BLOCK = (
     "update_order. Подтверждает, собирает и отправляет заказ магазин; клиенту об этом придёт сообщение. "
     "Всё, что клиент попросил к заказу (без соуса, не острое, без лука, приборы, домофон), запиши в note — "
     "владелец и кухня видят это в заказе. «Как в прошлый раз» / «то же самое» — create_order с repeat_last=true "
-    "(перед этим назови, что было в прошлом заказе, — list_orders)."
+    "(перед этим назови, что было в прошлом заказе, — list_orders).\n"
+    "Оплата по QR или переводом: create_order с payment_method qr (или transfer) вернёт pay — сразу отправь QR "
+    "файлом с подписью pay.caption (подпись и есть сообщение об оплате). Клиент прислал чек — check_order_receipt "
+    "(file_id чека): получателя, сумму и дату сверит код; ok — поблагодари и скажи, что заказ передан в работу, "
+    "не сошлось — мягко назови причину и попроси верный чек. Реквизиты не придумывай — только QR и текст из pay."
 )
 
 
@@ -168,10 +177,21 @@ def _find_order(db: Session, user, args: Dict[str, Any], context: Dict[str, Any]
     return rows[0]
 
 
+def _lang(db: Session, contact_id) -> str:
+    if not contact_id:
+        return "ru"
+    try:
+        from backend.services.automations import client_lang
+        return client_lang(db, contact_id)
+    except Exception:
+        db.rollback()
+        return "ru"
+
+
 def _short(o, titles) -> Dict[str, Any]:
     d = osvc.order_to_dict(o, titles)
     return {k: d[k] for k in ("number", "label", "status", "status_title", "items_text", "total", "delivery_type",
-                              "address", "delivery_when", "created_label", "client_name", "paid")}
+                              "address", "delivery_when", "created_label", "client_name", "paid", "payment_title")}
 
 
 async def execute(tool_name: str, args: Dict[str, Any], context: Dict[str, Any], db: Session) -> str:
@@ -215,9 +235,12 @@ async def execute(tool_name: str, args: Dict[str, Any], context: Dict[str, Any],
             if postcall:
                 osvc.schedule(osvc.notify_owner_new_order(user.id, o.id))
             d = _short(o, titles)
-            return json.dumps({"ok": True, "order": d,
-                               "say": f"Заказ {d['label']} оформлен: {d['items_text']}, сумма {osvc.money(o.total)}"},
-                              ensure_ascii=False)
+            out = {"ok": True, "order": d,
+                   "say": f"Заказ {d['label']} оформлен: {d['items_text']}, сумма {osvc.money(o.total)}"}
+            pay = _order_payment.pay_block(db, user.id, o, _lang(db, o.contact_id))
+            if pay:
+                out["pay"] = pay
+            return json.dumps(out, ensure_ascii=False)
         if tool_name == "list_orders":
             cid = _contact_for(context, args) if (postcall or args.get("agent_contact_id")) else None
             since = until = None
@@ -226,7 +249,17 @@ async def execute(tool_name: str, args: Dict[str, Any], context: Dict[str, Any],
                 since, until = _period(args.get("period"))
             rows, total = osvc.list_orders(db, user.id, status=args.get("status") or (None if cid or since else "open"),
                                            contact_id=cid, since=since, until=until, limit=10)
-            return json.dumps({"ok": True, "total": total, "orders": [_short(o, titles) for o in rows]}, ensure_ascii=False)
+            out_rows = []
+            for o in rows:
+                d = _short(o, titles)
+                if cid:
+                    pay = _order_payment.pay_block(db, user.id, o, _lang(db, o.contact_id))
+                    if pay:
+                        d["pay"] = pay   # заказ ждёт оплату по QR: QR и подпись — если клиент ещё не платил
+                out_rows.append(d)
+            return json.dumps({"ok": True, "total": total, "orders": out_rows}, ensure_ascii=False)
+        if tool_name == "check_order_receipt":
+            return _order_payment.run(db, user, args, context)
         if tool_name == "update_order":
             o = _find_order(db, user, args, context)
             if args.get("status"):

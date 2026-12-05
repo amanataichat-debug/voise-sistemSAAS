@@ -172,19 +172,20 @@ def fingerprint(text: str) -> str:
 
 
 def check_text(text: str, *, recipient_name: str, recipient_phone: str, amount_due: float,
-               today: date) -> Dict[str, Any]:
-    """Сверка текста чека с реквизитами салона. → {ok, problems, name, phone, amount, date}."""
+               today: date, due_label: str = "предоплата", payee: str = "салона") -> Dict[str, Any]:
+    """Сверка текста чека с реквизитами салона (или кафе — order_payment). → {ok, problems, name, phone, amount, date}."""
     problems: List[str] = []
     by_name = bool(recipient_name) and name_matches(text, recipient_name)
     by_phone = bool(recipient_phone) and phone_matches(text, recipient_phone)
     if not (by_name or by_phone):
-        problems.append("в чеке не видно получателя салона (ни имени, ни номера) — похоже, перевод на другой счёт")
+        who = f"получателя {payee}".strip()
+        problems.append(f"в чеке не видно {who} (ни имени, ни номера) — похоже, перевод на другой счёт")
     found = amounts(text)
     best = max(found) if found else None
     if not found:
         problems.append("в чеке не видно суммы перевода")
     elif amount_due and not any(v + 0.01 >= amount_due for v in found):
-        problems.append(f"сумма в чеке {int(best) if best == int(best) else best} сом, а предоплата {int(amount_due)} сом")
+        problems.append(f"сумма в чеке {int(best) if best == int(best) else best} сом, а {due_label} {int(amount_due)} сом")
     dates = receipt_dates(text, today)
     fresh = [d for d in dates if today - timedelta(days=MAX_AGE_DAYS) <= d <= today + timedelta(days=1)]
     if dates and not fresh:
@@ -266,6 +267,11 @@ def run(db: Session, user, args: Dict[str, Any], context: Dict[str, Any]) -> str
         if old is not None and str(old.booking_id) not in {str(b.id) for b in group}:
             res["ok"] = False
             res["problems"].append("этот чек уже присылали для другой записи")
+        else:
+            from backend.services.order_payment import order_uses_receipt
+            if order_uses_receipt(db, user.id, fp):          # этим чеком уже оплачен заказ
+                res["ok"] = False
+                res["problems"].append("этим чеком уже оплачен заказ")
     if not res["ok"]:
         _notify(user.id, group[0].id, f, res, res["problems"])
         return _dump({"ok": False, "problems": res["problems"],

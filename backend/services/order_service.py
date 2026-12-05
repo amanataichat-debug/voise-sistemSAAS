@@ -49,6 +49,11 @@ DEFAULT_SETTINGS = {
     "payment_note": "",          # как оплатить (номер карты / QR) — в сообщение «принят»
     "min_order": 0,              # минимальный заказ на доставку, сом (0 — нет)
     "delivery_zones": [],        # [{name, words: [районы, улицы], fee, eta}] — цена и время доставки по району
+    # Оплата по QR (05.12.2026, order_payment): QR ставит только загрузка файла (/settings/qr), не PUT
+    "pay_qr_file_id": "",
+    "pay_recipient_name": "",    # получатель перевода, как в банке («Айгерим Т.») — по нему код сверяет чек
+    "pay_recipient_phone": "",   # номер, на который приходят переводы (в чеке бывает частично скрыт)
+    "pay_first": False,          # кухня готовит заказ с оплатой по QR/переводом только после оплаты
 }
 ZONES_MAX = 20
 STATUS_TITLES = {"new": "Новый", "confirmed": "Подтверждён", "packed": "Собран", "delivering": "В пути",
@@ -204,12 +209,14 @@ def min_order_error(sub: float, delivery_type: str, cfg: Dict[str, Any]) -> Opti
     return None
 
 
-def save_settings(db: Session, user_id, patch: Dict[str, Any]) -> Dict[str, Any]:
+def save_settings(db: Session, user_id, patch: Dict[str, Any], internal: bool = False) -> Dict[str, Any]:
     cur = get_settings(db, user_id)
     for k, v in (patch or {}).items():
         if k not in DEFAULT_SETTINGS or v is None:
             continue
-        if k == "notify_client":
+        if k == "pay_qr_file_id" and not internal:
+            continue                         # QR — только загрузкой файла: чужой id сюда не подсунуть
+        if k in ("notify_client", "pay_first"):
             cur[k] = bool(v)
         elif k in ("delivery_fee", "free_delivery_from", "min_order"):
             try:
@@ -490,7 +497,7 @@ def create_order(db: Session, user, *, items, contact_id=None, client_name: Opti
               client_name=(client_name or (contact.name if contact else None) or "")[:200] or None,
               client_phone=real_phone, status="new", items=clean, subtotal=sub, delivery_fee=fee,
               discount=max(0.0, float(discount or 0)), total=total, delivery_type=delivery_type, address=address,
-              delivery_when=(delivery_when or "").strip()[:120] or None, payment_method=payment_method, paid=bool(paid),
+              delivery_when=(delivery_when or "").strip()[:120] or None, payment_method=payment_method, paid=bool(paid), paid_at=now_utc() if paid else None,
               source=source, channel=channel, created_by=(created_by or None) and str(created_by)[:120],
               note=(note or "").strip()[:2000] or None, stock_reserved=True)
     db.add(o)
@@ -576,6 +583,10 @@ def update_order(db: Session, user, order_id, data: Dict[str, Any]) -> Order:
         elif k == "payment_method":
             o.payment_method = v if v in PAYMENT_TITLES else None
         elif k == "paid":
+            if bool(v) != bool(o.paid):
+                o.paid_at = now_utc() if v else None
+                if not v and isinstance(o.payment_info, dict) and o.payment_info.get("status") == "ok":
+                    o.payment_info = dict(o.payment_info, status="unmarked")   # владелец снял оплату руками
             o.paid = bool(v)
         elif k in ("delivery_fee", "discount"):
             try:
@@ -687,7 +698,17 @@ def order_to_dict(o: Order, titles: Optional[Dict[str, str]] = None) -> Dict[str
         "done_at": _aware(o.done_at).isoformat() if o.done_at else None,
         "confirmed_at": _aware(o.confirmed_at).isoformat() if getattr(o, "confirmed_at", None) else None,
         "client_notified": o.client_notified or [],
+        "paid_at": _aware(o.paid_at).isoformat() if getattr(o, "paid_at", None) else None,
+        "pay_online": (o.payment_method or "") in ("qr", "transfer"),
+        "payment_check": _payment_check(getattr(o, "payment_info", None)),
     }
+
+
+def _payment_check(info) -> Optional[Dict[str, Any]]:
+    """Что показала проверка чека агентом — для карточки заказа и «Кухни» (без отпечатка чека)."""
+    if not isinstance(info, dict) or not info.get("status"):
+        return None
+    return {k: info.get(k) for k in ("status", "amount", "date", "checked_at", "problems", "file_id")}
 
 
 RECENT_ORDERS_DAYS = 7

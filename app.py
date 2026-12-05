@@ -2483,6 +2483,18 @@ def ensure_order_tables():
         if not {"orders", "order_settings"} <= existing:
             ModelsBase.metadata.create_all(bind=engine, tables=[Order.__table__, OrderSettings.__table__], checkfirst=True)
             logger.info("✅ Created orders / order_settings")
+            return
+        # 05.12.2026: оплата заказа по чеку — когда оплачен и что показала проверка чека агентом.
+        # ADD COLUMN берёт исключительную блокировку даже при IF NOT EXISTS — только если колонки нет.
+        from sqlalchemy import text as _text
+        cols = {c["name"] for c in inspect(engine).get_columns("orders")}
+        missing = [(n, t) for n, t in (("paid_at", "TIMESTAMPTZ"), ("payment_info", "JSONB")) if n not in cols]
+        if missing:
+            with engine.begin() as conn:
+                conn.execute(_text("SET LOCAL lock_timeout = '5s'"))
+                for name, typ in missing:
+                    conn.execute(_text(f"ALTER TABLE orders ADD COLUMN IF NOT EXISTS {name} {typ}"))
+            logger.info(f"✅ orders: added {', '.join(n for n, _ in missing)}")
     except Exception as e:
         logger.error(f"❌ ensure_order_tables: {e}")
 
