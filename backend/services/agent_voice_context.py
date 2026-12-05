@@ -89,7 +89,10 @@ CONTEXT_FLOOR = 1500
 # Сколько позиций каталога показываем в прайсе. Больше — промпт раздувается,
 # а длинные перечисления на звонке всё равно бесполезны: остальное агент
 # достанет инструментом find_products.
-PRICE_MAX_ITEMS = 40
+# 05.12.2026 (звонок d639b60a, суши «Суши Юми», 52 блюда): при 40 последние 12 по порядку — супы, салаты, напитки —
+# в прайс не попадали, а поиск сломался; агент сказал «колы нет», хотя кола в меню. Строка ~35 символов, 3500
+# символов бюджета вмещают ~90 позиций — потолок теперь ставит бюджет, а не число.
+PRICE_MAX_ITEMS = 120
 
 # Сколько файлов библиотеки перечисляем.
 FILES_MAX_ITEMS = 15
@@ -262,6 +265,23 @@ PRICE_INLINE_DESC_MAX_ITEMS = 25
 PRICE_INLINE_DESC_CHARS = 220
 
 
+_PORTION_KEYS = ("порция", "вес", "объём", "объем", "размер порции", "выход")
+
+
+def _portion(row) -> str:
+    """Порция / вес / объём из характеристик позиции (еда, напитки). «Количество» и «Штук» — остаток склада, не порция."""
+    attrs = getattr(row, "attributes", None)
+    if not isinstance(attrs, dict):
+        return ""
+    for key, value in attrs.items():
+        if str(key).startswith("_") or str(key).strip().lower() not in _PORTION_KEYS:
+            continue
+        text = " ".join(str(value or "").split())
+        if text:
+            return _clip(text, 24)
+    return ""
+
+
 def build_price_block(db, agent_config_id, budget: int = PRICE_BUDGET) -> str:
     """
     Прайс каталога в промпте звонка.
@@ -341,6 +361,9 @@ def build_price_block(db, agent_config_id, budget: int = PRICE_BUDGET) -> str:
         sizes = sizes_in_stock(row)
         if row.in_stock and sizes:
             mark += " (размеры " + ", ".join(str(x) for x in sizes[:8]) + ")"
+        portion = _portion(row)
+        if portion:
+            mark += f" ({portion})"   # «Сет ЮМИ — 1 340 сом (24 шт)»: на сколько человек — без поиска
         piece = f"- {_clip(title, 70)} — {price}{mark}"
         desc = (row.body or "").strip()
         if inline_desc and desc:

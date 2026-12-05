@@ -108,6 +108,7 @@
       (o.source === 'bot' ? '<span class="src od-tag bot">' + icon('bot') + 'бот</span>' : (o.created_by ? '<span class="src">' + icon('user') + esc(o.created_by) + '</span>' : '')) + '</div>' +
       '<div class="who">' + esc(o.client_name || S.fmtPhone(o.client_phone) || 'Клиент') + '</div>' +
       '<div class="what">' + esc(o.items_text) + '</div>' +
+      (o.note ? '<div class="od-card-note" title="' + esc(o.note) + '">' + icon('message-square') + esc(o.note) + '</div>' : '') +
       '<div class="foot"><span class="sum">' + money(o.total) + '</span>' +
       (withStatus ? '<span class="od-tag" style="color:' + COLORS[o.status] + '">' + esc(o.status_title) + '</span>' : '') +
       deliveryTag(o) + (o.paid ? '<span class="od-tag paid">' + icon('check') + 'оплачен</span>' : '') + '</div></div>';
@@ -194,6 +195,7 @@
     return api('/' + o.id + '/status', { method: 'POST', body: { status: status, reason: reason || null } }).then(function (r) {
       if (!r.ok) { S.toast(S.apiError(r), 'error'); return null; }
       var no = r.data.order;
+      if (o.call && !no.call) no.call = o.call;
       st.orders = st.orders.map(function (x) { return x.id === no.id ? no : x; });
       st.counts = r.data.counts || st.counts;
       S.toast(no.label + ': ' + no.status_title.toLowerCase() + (r.data.client_notified ? ' · клиенту отправлено сообщение' : ''), 'success');
@@ -223,6 +225,25 @@
     if (!o) return;
     drawer = S.drawer({ title: '', onClose: function () { drawer = null; } });
     drawOrder(o);
+    // Звонок, на котором приняли заказ (запись послушать) — только у карточки одного заказа
+    api('/' + o.id).then(function (r) {
+      if (!r.ok || !drawer || !r.data || !r.data.order) return;
+      var full = r.data.order;
+      if (!full.call) return;
+      st.orders = st.orders.map(function (x) { return x.id === full.id ? Object.assign(x, { call: full.call }) : x; });
+      drawOrder(find(full.id) || full);
+    });
+  }
+
+  function callBlock(o) {
+    var c = o.call;
+    if (!c) return '';
+    var dur = c.duration_sec ? (Math.floor(c.duration_sec / 60) + ':' + ('0' + (c.duration_sec % 60)).slice(-2)) : '';
+    var head = (c.channel === 'whatsapp' ? 'Звонок WhatsApp' : 'Звонок') + (c.direction === 'outbound' ? ' (исходящий)' : '') +
+      (c.label ? ' · ' + esc(c.label) : '') + (dur ? ' · ' + dur : '');
+    return '<div class="od-sec"><h4>Запись звонка</h4><div class="od-call"><div class="od-call-h">' + icon('phone') + '<span>' + head + '</span></div>' +
+      (c.record_url ? '<audio controls preload="none" src="' + esc(c.record_url) + '"></audio>' :
+        '<div class="hint">Запись появится через минуту после конца звонка.</div>') + '</div></div>';
   }
 
   function drawOrder(o) {
@@ -253,6 +274,11 @@
       (o.delivery_type === 'delivery' ? '<div><span>Доставка</span><span>' + (o.delivery_fee ? money(o.delivery_fee) : ((st.settings && st.settings.delivery_note) ? 'отдельно' : 'бесплатно')) + '</span></div>' : '') +
       (o.discount ? '<div><span>Скидка</span><span>−' + money(o.discount) + '</span></div>' : '') +
       '<div class="total"><span>Итого</span><span>' + money(o.total) + '</span></div></div></div></div>' +
+      // Пожелания клиента (владелец 05.12.2026: «без соуса или нет — комментарий агента, что хочет клиент и как»):
+      // бот пишет их в note заказа, кухня видит сразу под составом; поправить можно здесь же.
+      '<div class="od-sec"><h4>Пожелания клиента' + (o.source === 'bot' && o.note ? ' <span class="od-bot">' + icon('bot') + 'записал агент</span>' : '') + '</h4>' +
+      '<textarea class="textarea od-wish" id="od-note" rows="2" placeholder="Без соуса, не острое, приборы на 3, домофон…">' + esc(o.note || '') + '</textarea></div>' +
+      callBlock(o) +
       '<div class="od-sec"><h4>Клиент</h4><div class="od-kv">' +
       icon('user') + '<div>' + esc(o.client_name || 'Клиент') + '</div><div class="acts">' +
       (o.contact_id && S.staffCan('inbox') ? '<a class="btn btn-sm" href="/static/inbox.html?contact=' + esc(o.contact_id) + '">' + icon('message-circle') + '<span>Чат</span></a>' : '') + '</div>' +
@@ -268,7 +294,6 @@
       '<div class="od-sec"><h4>Оплата</h4><div class="od-chips">' + PAY.map(function (p) {
         return '<button type="button" class="od-chip' + (o.payment_method === p[0] ? ' on' : '') + '" data-pm="' + p[0] + '">' + p[1] + '</button>';
       }).join('') + '</div></div>' +
-      (o.note ? '<div class="od-sec"><h4>Комментарий</h4><div class="od-note">' + esc(o.note) + '</div></div>' : '') +
       (notified.length ? '<div class="od-sent">' + icon('circle-check') + 'Клиенту сообщили: ' + esc(notified.join(', ')) + '</div>' : '') +
       '</div>';
     drawer.body.innerHTML = body;
@@ -288,6 +313,8 @@
     var addr = S.$('#od-addr', b), when = S.$('#od-when', b);
     if (addr) addr.addEventListener('change', function () { patch(o, { address: addr.value.trim() }, true); });
     if (when) when.addEventListener('change', function () { patch(o, { delivery_when: when.value.trim() }, true); });
+    var note = S.$('#od-note', b);
+    if (note) note.addEventListener('change', function () { patch(o, { note: note.value.trim() }, true); });
   }
 
   function patch(o, body, quiet) {

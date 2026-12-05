@@ -599,6 +599,77 @@ def order_to_dict(o: Order, titles: Optional[Dict[str, str]] = None) -> Dict[str
     }
 
 
+RECENT_ORDERS_DAYS = 7
+
+
+def contact_orders_line(db: Session, contact) -> str:
+    """Недавние заказы клиента одной строкой — для звонка (05.12.2026, звонок d639b60a: клиент заказал и перезвонил,
+    а агент снова «что вам приготовить?», будто заказа нет). Карточка или тот же номер (последние 9 цифр), 7 дней,
+    кроме отменённых, до 3 штук. Только данные — как вести разговор, решает инструкция."""
+    if contact is None:
+        return ""
+    try:
+        digits = re.sub(r"\D", "", getattr(contact, "phone", "") or "")[-9:]
+        since = now_utc() - timedelta(days=RECENT_ORDERS_DAYS)
+        rows = (db.query(Order).filter(Order.user_id == contact.user_id, Order.created_at >= since,
+                                       Order.status != "cancelled")
+                .order_by(Order.created_at.desc()).limit(50).all())
+        rows = [o for o in rows if (o.contact_id and str(o.contact_id) == str(contact.id))
+                or (len(digits) == 9 and re.sub(r"\D", "", o.client_phone or "")[-9:] == digits)][:3]
+    except Exception as e:
+        logger.warning(f"[ORDERS] заказы клиента для звонка не собраны: {e}")
+        db.rollback()
+        return ""
+    if not rows:
+        return ""
+    parts = []
+    for o in rows:
+        bits = [f"№ {o.number} {fmt_local(_aware(o.created_at))}", items_text(o.items or [], limit=4), money(o.total)]
+        bits.append("самовывоз" if o.delivery_type == "pickup" else ("доставка " + (o.delivery_when or "")).strip())
+        if o.note:
+            bits.append(f"пожелания: {o.note[:80]}")
+        bits.append(f"статус «{STATUS_TITLES.get(o.status, o.status)}»")
+        parts.append(", ".join(b for b in bits if b))
+    return ("Недавние заказы клиента: " + "; ".join(parts) + ". Если заказ сегодняшний и ещё не выдан — клиент, скорее "
+            "всего, звонит по нему (добавить, изменить, узнать время): начни с этого заказа, а не с «что будете "
+            "заказывать».")
+
+
+CALL_BEFORE_ORDER = timedelta(minutes=45)
+CALL_AFTER_ORDER = timedelta(minutes=3)
+
+
+def order_call(db: Session, o: Order) -> Optional[Dict[str, Any]]:
+    """Звонок, на котором приняли заказ: тот же клиент (последние 9 цифр номера), состоялся за 45 мин до заказа
+    (или сразу после — заказ оформил разбор звонка). Владелец 05.12.2026: «чтобы в карточке заказа была запись
+    звонка — послушать». Только для карточки одного заказа (в списке не считаем)."""
+    digits = re.sub(r"\D", "", o.client_phone or "")[-9:]
+    created = _aware(o.created_at)
+    if len(digits) < 9 or created is None:
+        return None
+    try:
+        from backend.models.sip_gateway import SipCall
+        rows = (db.query(SipCall)
+                .filter(SipCall.user_id == o.user_id, SipCall.answered_at.isnot(None),
+                        SipCall.created_at >= created - CALL_BEFORE_ORDER,
+                        SipCall.created_at <= created + CALL_AFTER_ORDER)
+                .order_by(SipCall.created_at.desc()).limit(20).all())
+    except Exception as e:
+        logger.warning(f"[ORDERS] звонок заказа не найден: {e}")
+        db.rollback()
+        return None
+    for c in rows:
+        other = c.caller if c.direction == "inbound" else c.to_number
+        if re.sub(r"\D", "", other or "")[-9:] != digits:
+            continue
+        meta = c.call_metadata or {}
+        at = _aware(c.answered_at or c.created_at)
+        return {"id": str(c.id), "record_url": c.recording_url, "duration_sec": round(c.duration_sec or 0),
+                "direction": c.direction, "channel": "whatsapp" if meta.get("channel") == "whatsapp" else "phone",
+                "at": at.isoformat() if at else None, "label": fmt_local(at)}
+    return None
+
+
 def next_status(o: Order) -> Optional[str]:
     """Следующий шаг заказа (большая кнопка на телефоне): самовывоз пропускает «в пути»."""
     flow = ["new", "confirmed", "packed", "done"] if o.delivery_type == "pickup" else \

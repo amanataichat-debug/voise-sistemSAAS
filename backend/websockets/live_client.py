@@ -47,6 +47,7 @@ from backend.core.config import settings
 from backend.core.logging import get_logger
 import backend.services.live_voices as live_voices
 from backend.functions import get_enabled_functions, normalize_function_name
+from backend.websockets.live_language import fit_tokens
 from backend.models.conversation import Conversation
 
 logger = get_logger(__name__)
@@ -284,8 +285,9 @@ LIVE_VOICE_RULES = (
     "1. Факты — цены, условия, сроки, характеристики — только из раздела «ЧТО ТЫ ЗНАЕШЬ НАИЗУСТЬ», инструкции или "
     "результата поиска. Не выдумывай; чего не знаешь — честно скажи и пообещай уточнить.\n"
     "2. Спросили цену — назови цифру сразу, а не «зависит» или «пришлю расчёт».\n"
-    "3. Знаешь ответ — говори сразу. Не говори «одну секунду», «секундочку», «сейчас уточню», «сейчас посмотрю», "
-    "«бир секунд», «бир карап айтайын», «тактап айтайын»: для клиента это звучит так, будто ты не знаешь.\n"
+    "3. Отвечай сразу, за функцией иди молча. Не говори «одну секунду», «секундочку», «сейчас уточню», "
+    "«сейчас посмотрю», «бир секунд», «бир карап айтайын», «тактап айтайын», «күтө туруңуз»: это звучит как "
+    "незнание.\n"
     "4. Не повторяй за собеседником его слова и не пересказывай его просьбу — отвечай по сути. "
     "Не начинай ответы одним и тем же словом (понял, түшүндүм, жакшы). No recap. Avoid "
     "repeated acknowledgments and generic closing offers.\n"
@@ -857,7 +859,8 @@ class OpenAILiveClient:
             text += (
                 " Этот человек уже общался с вами — его имя и история в контексте звонка. Поздоровайся по-свойски, "
                 "по имени, не представляйся заново и не спрашивай то, что уже знаешь: сразу к делу, с того, на чём "
-                "остановились."
+                "остановились. Есть у него заказ или запись на сегодня — начни с неё (добавить, изменить, когда "
+                "будет), а не с вопроса, что он хочет, будто ничего не было."
             )
         return text + " Не повторяй приветствие позже."
 
@@ -1075,29 +1078,35 @@ class OpenAILiveClient:
             logger.warning(f"[LIVE-CLIENT] bad base64 audio: {e}")
             return False
 
-    async def append_instructions(self, content: str, delegation_id: Optional[str] = None) -> bool:
+    async def _append(self, kind: str, prefix: str, content: str, delegation_id: Optional[str] = None) -> bool:
+        """session.<kind>.append. Live принимает не больше 500 токенов (звонок d639b60a, 05.12.2026: закрепление
+        языка вышло 650 токенов, сервер ответил invalid_value «Context append text must not exceed 500 tokens» —
+        инструкция не подействовала). Режем с запасом заранее; текст запоминаем, чтобы при отказе повторить короче."""
+        event_id = _short_id(prefix)
+        text = fit_tokens(content or "")
+        if len(text) < len(content or ""):
+            logger.warning(f"[LIVE-CLIENT] {kind}.append обрезан по лимиту 500 токенов: {len(content)} → {len(text)} симв.")
+        sent = getattr(self, "_sent_appends", None)
+        if sent is None:
+            sent = self._sent_appends = {}
+        sent[event_id] = (kind, prefix, text, delegation_id)
+        for old in list(sent)[:-12]:
+            sent.pop(old, None)
         return await self._send({
-            "type": "session.instructions.append",
-            "event_id": _short_id("instr_"),
+            "type": f"session.{kind}.append",
+            "event_id": event_id,
             "delegation_id": delegation_id,
-            "content": content[:2000],
+            "content": text,
         })
+
+    async def append_instructions(self, content: str, delegation_id: Optional[str] = None) -> bool:
+        return await self._append("instructions", "instr_", content, delegation_id)
 
     async def append_thinking(self, content: str, delegation_id: Optional[str] = None) -> bool:
-        return await self._send({
-            "type": "session.thinking.append",
-            "event_id": _short_id("think_"),
-            "delegation_id": delegation_id,
-            "content": content[:2000],
-        })
+        return await self._append("thinking", "think_", content, delegation_id)
 
     async def append_commentary(self, content: str, delegation_id: Optional[str] = None) -> bool:
-        return await self._send({
-            "type": "session.commentary.append",
-            "event_id": _short_id("comm_"),
-            "delegation_id": delegation_id,
-            "content": content[:2000],
-        })
+        return await self._append("commentary", "comm_", content, delegation_id)
 
     async def say_greeting(self, phrase: str) -> bool:
         """
@@ -1283,6 +1292,17 @@ class OpenAILiveClient:
             f"[LIVE-CLIENT] error event: code={err.get('code')} message={err.get('message')} "
             f"client_event_id={client_event_id or '-'}"
         )
+        if "exceed" in str(err.get("message") or "").lower() and client_event_id.startswith(("instr_", "think_", "comm_")):
+            # Наша оценка токенов промахнулась — один повтор вдвое короче, чтобы инструкция всё же подействовала.
+            item = (getattr(self, "_sent_appends", None) or {}).pop(client_event_id, None)
+            if item:
+                kind, prefix, text, delegation_id = item
+                short = fit_tokens(text, 220)
+                if short and len(short) < len(text):
+                    logger.warning(f"[LIVE-CLIENT] {kind}.append отклонён по длине — повтор короче ({len(short)} симв.)")
+                    await self._send({"type": f"session.{kind}.append", "event_id": _short_id(prefix + "r"),
+                                      "delegation_id": delegation_id, "content": short})
+            return
         if client_event_id.startswith(("fnres_", "cont_")):
             await self.append_instructions(
                 "Результат последнего действия не удалось передать. Не жди его: коротко скажи "

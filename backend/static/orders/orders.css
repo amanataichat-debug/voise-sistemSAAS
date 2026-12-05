@@ -165,3 +165,16 @@ body:not(.vf-has-tabbar) .od-fab { bottom: calc(18px + env(safe-area-inset-botto
   .od-line .od-price { grid-column: 1; width: 100%; }
   .od-bar .od-seg.period { order: 3; width: 100%; overflow-x: auto; }
 }
+
+/* Пожелания клиента и запись звонка в карточке заказа (05.12.2026) */
+.od-sec h4 .od-bot { display: inline-flex; align-items: center; gap: 4px; margin-left: 6px; padding: 1px 7px; border-radius: 999px;
+  background: var(--vf-accent-soft, #eef3ff); color: var(--vf-accent, #2a5ce8); font-size: 10.5px; letter-spacing: 0; text-transform: none; font-weight: 600; }
+.od-sec h4 .od-bot .ic { width: 12px; height: 12px; }
+.od-wish { background: #fffaf0; border-color: #f3e1b5; }
+.od-call { border: 1px solid var(--vf-border, #e6e9ef); border-radius: 12px; padding: 10px 12px; display: grid; gap: 8px; }
+.od-call-h { display: flex; align-items: center; gap: 6px; font-size: 13px; color: var(--vf-text-2, #3a4150); }
+.od-call-h .ic { width: 15px; height: 15px; color: var(--vf-accent, #2a5ce8); }
+.od-call audio { width: 100%; height: 36px; }
+.od-card-note { margin-top: 6px; font-size: 12.5px; color: #8a5a00; overflow: hidden;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+.od-card-note .ic { width: 13px; height: 13px; margin-right: 4px; vertical-align: -2px; }

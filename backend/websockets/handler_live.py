@@ -41,6 +41,7 @@ import asyncio
 
 from backend.db.session import release_connection
 import base64
+import os
 import json
 import re
 import time
@@ -230,6 +231,18 @@ _STOP_TALK_RE = re.compile(
     re.IGNORECASE)
 # Ошибки Live, которые не надо показывать клиенту (ответы на наши служебные события)
 _QUIET_ERROR_PREFIXES = ("instr_", "think_", "comm_", "mute_")
+
+# Мёртвая тишина после обещания (звонок d639b60a, 05.12.2026): агент сказал «сейчас посчитаю сумму с доставкой и
+# скажу» и замолчал на 22 с — к бэкенду не пошёл, клиент сам переспросил «сколько сумма?». Если агент говорил
+# последним, без вопроса, а на линии DEAD_AIR_SEC тишины и бэкенд ничего не делает — одна подсказка модели: сделать
+# обещанное сейчас (функция) или вести разговор дальше. Не больше DEAD_AIR_MAX за звонок. Только телефон.
+DEAD_AIR_NUDGE = os.getenv("LIVE_DEAD_AIR_NUDGE", "true").lower() in ("1", "true", "yes")
+DEAD_AIR_SEC = float(os.getenv("LIVE_DEAD_AIR_SEC", "6"))
+DEAD_AIR_MAX = 2
+DEAD_AIR_HINT = ("The line has been silent for several seconds after your last words, and the caller is waiting. If you "
+                 "promised something that needs a function (for example the order total), delegate to the backend right "
+                 "now; otherwise continue the conversation yourself with the next useful step. Do not apologize at "
+                 "length and do not announce what you are going to do. Reply in the language of the conversation.")
 # Потолок всплеска для пейсинга входящего аудио (секунды). OpenAI допускает всплески
 # до 5 с на 1.2x реального темпа — держимся ниже порога.
 AUDIO_BURST_CAP = 4.0
@@ -617,6 +630,9 @@ class LiveVoiceSession:
         self._log_role: Optional[str] = None
         self.function_calls = 0
         self.delegations = 0
+        self._backend_at = 0.0          # последнее движение бэкенда: делегирование, функция, ответ бэкенда
+        self._dead_air_nudges = 0
+        self._dead_air_anchor = 0.0
         # Делегирования, в которых бэкенд вызвал хоть одну функцию; остальные — поход за ответом из промпта
         self._tool_delegations: set = set()
         self.errors = 0
@@ -1052,8 +1068,38 @@ class LiveVoiceSession:
                                           f"звонка: {self.barge.disabled_reason}", level="warning")
                 if self._should_auto_hangup(time.time()):
                     await self._auto_hangup()
+                elif self._dead_air_due(time.time()):
+                    await self._nudge_dead_air(time.time())
         except asyncio.CancelledError:
             pass
+
+    def _dead_air_due(self, now: float) -> bool:
+        """Агент говорил последним и без вопроса, после этого DEAD_AIR_SEC тишины: клиент молчит, бэкенд не работает."""
+        if (not DEAD_AIR_NUDGE or not self._is_phone() or self._hangup_sent or self._farewell_at is not None
+                or self.assistant_speaking or self._dead_air_nudges >= DEAD_AIR_MAX):
+            return False
+        if self._first_audio_at is None or self._last_user_voice_at <= 0 or not self._assistant_turns:
+            return False
+        if self._last_audio_at <= self._last_user_voice_at:
+            return False  # последним говорил клиент — модель отвечает сама
+        last = max(self._last_user_voice_at, self._last_audio_at, self._backend_at)
+        if now - last < DEAD_AIR_SEC or last <= self._dead_air_anchor:
+            return False
+        return not self._assistant_turns[-1].rstrip().endswith("?")
+
+    async def _nudge_dead_air(self, now: float) -> None:
+        self._dead_air_nudges += 1
+        self._dead_air_anchor = max(self._last_user_voice_at, self._last_audio_at, self._backend_at)
+        silent = now - self._dead_air_anchor
+        _log(f"dead air {silent:.1f}s after assistant «{self._assistant_turns[-1][-60:]}» — nudge #{self._dead_air_nudges}",
+             "WARNING")
+        if self.call_log:
+            self.call_log.add("session", f"Тишина {silent:.0f} с после слов агента «{self._assistant_turns[-1][-80:]}» — "
+                                         f"подсказка модели сделать обещанное или продолжить разговор", level="warning")
+        try:
+            await self.client.append_instructions(DEAD_AIR_HINT)
+        except Exception as exc:
+            _log(f"dead air nudge failed: {exc}", "WARNING")
 
     def _log_transcript(self, role: str, delta: str) -> None:
         """Копим фрагменты по ролям, пишем реплику в лог при смене говорящего."""
@@ -1072,7 +1118,8 @@ class LiveVoiceSession:
         """Постоянная инструкция голосовой модели на выбранном языке (до конца сессии или до новой просьбы)."""
         self.lang_switch_lag = None
         self._since_lock = 0
-        why = "клиент попросил" if self.lang_lock.reason == "request" else "клиент говорит по-кыргызски"
+        why = {"request": "клиент попросил", "speech_ru": "клиент перешёл на русский"}.get(
+            self.lang_lock.reason, "клиент говорит по-кыргызски")
         _log(f"language lock: {lang} ({self.lang_lock.reason})")
         if self.call_log:
             self.call_log.add("session", f"{LOCK_LOG[lang]} ({why})")
@@ -1090,7 +1137,7 @@ class LiveVoiceSession:
         if role == "user" and text:
             self._last_user_text = text
             self._user_turns = (self._user_turns + [text])[-8:]
-            lang = self.lang_lock.feed_turn(text)
+            lang = self.lang_lock.feed_turn(text, time.time())
             if lang:
                 self._track(self._lock_language(lang))
         if text:
@@ -1308,6 +1355,7 @@ class LiveVoiceSession:
             return
 
         if etype == "session.delegation.created":
+            self._backend_at = time.time()
             self.delegations += 1
             d = event.get("delegation") or {}
             _log(f"delegation #{self.delegations} created: id={d.get('id')} target={d.get('target')}")
@@ -1316,6 +1364,7 @@ class LiveVoiceSession:
             return
 
         if etype == "response.event":
+            self._backend_at = time.time()
             inner = event.get("event") or {}
             if inner.get("type") == "response.output_text.delta":
                 self.backend_text += inner.get("delta") or ""
@@ -1429,10 +1478,16 @@ class LiveVoiceSession:
                 if self.call_log:
                     self.call_log.add("session", "Клиент просит другой язык (не менеджера) — подсказку «передай "
                                       "менеджеру» не даём")
-            if self.lang_lock.locked is None and is_kyrgyz_speech(self._log_buf.get("user") or self._last_user_text):
-                self.lang_lock.reason = "speech"
-                self.lang_lock.locked = "ky"
-                await self._lock_language("ky")
+            if self.lang_lock.locked is None:
+                # Звонок d639b60a (05.12.2026): «Актёрской сможешь общаться?» (= «Кыргызской…») — Decisions понял, что
+                # клиент просит ДРУГОЙ язык, а язык закрепился только через полторы минуты. Какой «другой» — по тому,
+                # на чём сейчас говорит агент: говорил по-русски — кыргызский, по-кыргызски — русский.
+                said = self._log_buf.get("user") or self._last_user_text
+                last_reply = self._assistant_turns[-1] if self._assistant_turns else ""
+                target = "ky" if (is_kyrgyz_speech(said) or not is_kyrgyz_speech(last_reply)) else "ru"
+                self.lang_lock.reason = "speech" if is_kyrgyz_speech(said) else "request"
+                self.lang_lock.locked = target
+                await self._lock_language(target)
         elif intent in INTENT_HINTS and intent not in self._intents_done:
             self._intents_done.add(intent)
             _log(f"decisions: intent {intent}")
@@ -1506,6 +1561,7 @@ class LiveVoiceSession:
                                    self._last_audio_at)
 
     async def _on_function_call(self, event: Dict[str, Any]) -> None:
+        self._backend_at = time.time()
         name = event.get("name") or ""
         call_id = event.get("call_id")
         if event.get("delegation_id"):

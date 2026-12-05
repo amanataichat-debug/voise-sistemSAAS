@@ -172,6 +172,32 @@ MAX_QUERY_TERMS = 10
 MAX_SQL_ALTS = 40
 
 
+# Кириллица → латиница (05.12.2026, звонок d639b60a): в меню «Coca-Cola 1 л», «Fanta», «Pepsi», «Sprite», а клиент и
+# модель говорят «кола», «фанта», «пепси» — поиск не находил, агент отвечал «колы нет». К основе кириллического слова
+# добавляем основу его латинского написания (и вариант с «c» вместо «k»: кола → kol / col).
+_TO_LATIN = str.maketrans({
+    "а": "a", "б": "b", "в": "v", "г": "g", "д": "d", "е": "e", "ё": "e", "ж": "zh", "з": "z", "и": "i", "й": "i",
+    "к": "k", "л": "l", "м": "m", "н": "n", "ң": "n", "о": "o", "ө": "o", "п": "p", "р": "r", "с": "s", "т": "t",
+    "у": "u", "ү": "u", "ф": "f", "х": "h", "ц": "c", "ч": "ch", "ш": "sh", "щ": "sh", "ъ": "", "ы": "y", "ь": "",
+    "э": "e", "ю": "yu", "я": "ya",
+})
+_CYR_RE = re.compile(r"[а-яёңөү]")
+
+
+def latin_stems(word: str) -> frozenset:
+    """Основы латинского написания кириллического слова: «кола» → {kol, col}, «фанта» → {fant}."""
+    w = (word or "").lower()
+    if not _CYR_RE.search(w):
+        return frozenset()
+    lat = w.translate(_TO_LATIN)
+    out = set()
+    for v in (lat, lat.replace("k", "c")):
+        st = stem(v)
+        if len(st) >= 3 and not _CYR_RE.search(st):
+            out.add(st)
+    return frozenset(out)
+
+
 def query_terms(query: str, limit: int = MAX_QUERY_TERMS) -> List[frozenset]:
     """
     Значимые слова запроса, каждое — набор допустимых основ (само слово + синонимы).
@@ -186,7 +212,7 @@ def query_terms(query: str, limit: int = MAX_QUERY_TERMS) -> List[frozenset]:
         if not st or st in seen:
             continue
         seen.add(st)
-        terms.append(_SYN_INDEX.get(st, frozenset()) | {st})
+        terms.append(_SYN_INDEX.get(st, frozenset()) | {st} | latin_stems(w))
         if len(terms) >= limit:
             break
     return terms
@@ -576,9 +602,10 @@ def search_products(
         AgentKnowledgeEntry.kind == "product",
         AgentKnowledgeEntry.is_active.is_(True),
     )
-    if max_price is not None:
+    # 0 — «без границы» (модель заполняет пустые поля нулями, см. answer_products._num)
+    if max_price is not None and max_price > 0:
         q = q.filter(AgentKnowledgeEntry.price <= max_price)
-    if min_price is not None:
+    if min_price is not None and min_price > 0:
         q = q.filter(AgentKnowledgeEntry.price >= min_price)
     col = " ".join(str(collection or "").split())
     if col:
@@ -944,10 +971,14 @@ async def answer_products(db, agent_config_id, query: str = "",
 
     def _num(value):
         # Модель присылает цену и строкой («30000»), и числом — SQL нужно число.
+        # 0 и меньше = «без границы»: звонок d639b60a (05.12.2026) — бэкенд делегирования GPT-Live заполняет
+        # каждое поле функции и шлёт max_price: 0, min_price: 0; фильтр «цена ≤ 0» отсекал всё меню, поиск
+        # трижды ответил «позиций нет», агент придумал цены и тянул звонок. Бюджета «0 сом» не бывает.
         try:
-            return float(value) if value is not None and value != "" else None
+            num = float(value) if value is not None and value != "" else None
         except (TypeError, ValueError):
             return None
+        return num if num is not None and num > 0 else None
 
     lo, hi = _num(min_price), _num(max_price)
 

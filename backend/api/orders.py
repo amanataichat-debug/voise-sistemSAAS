@@ -176,9 +176,12 @@ def orders_settings_save(body: SettingsIn, current_user: User = Depends(get_curr
 @router.get("/{order_id}")
 def orders_get(order_id: str, current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     try:
-        return {"order": _out(db, current_user, osvc.get_order(db, current_user.id, order_id))}
+        o = osvc.get_order(db, current_user.id, order_id)
     except osvc.OrderError as e:
         _err(e, 404)
+    out = _out(db, current_user, o)
+    out["call"] = osvc.order_call(db, o)   # запись звонка, на котором приняли заказ
+    return {"order": out}
 
 
 @router.patch("/{order_id}")
