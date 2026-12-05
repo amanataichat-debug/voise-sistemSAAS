@@ -456,6 +456,7 @@
       if (!r.ok) { S.toast(S.apiError(r), 'error'); return null; }
       var no = r.data.order;
       if (o.call && !no.call) no.call = o.call;
+      if (o.client_profile && !no.client_profile) no.client_profile = o.client_profile;
       st.orders = st.orders.map(function (x) { return x.id === no.id ? no : x; });
       st.counts = r.data.counts || st.counts;
       S.toast(no.label + ': ' + no.status_title.toLowerCase() + (r.data.client_notified ? ' · клиенту отправлено сообщение' : ''), 'success');
@@ -489,12 +490,23 @@
     api('/' + o.id).then(function (r) {
       if (!r.ok || !drawer || !r.data || !r.data.order) return;
       var full = r.data.order;
-      if (!full.call) return;
-      st.orders = st.orders.map(function (x) { return x.id === full.id ? Object.assign(x, { call: full.call }) : x; });
+      if (!full.call && !full.client_profile) return;
+      st.orders = st.orders.map(function (x) { return x.id === full.id ? Object.assign(x, { call: full.call, client_profile: full.client_profile }) : x; });
       drawOrder(find(full.id) || full);
     });
   }
 
+  // Постоянный клиент (05.12.2026): сколько раз заказывал, что берёт чаще, обычный адрес и пожелания
+  function profileBlock(p) {
+    if (!p) return '';
+    var bits = [];
+    if (p.top && p.top.length) bits.push('чаще берёт: ' + p.top.join(', '));
+    if (p.pickup) bits.push('обычно самовывоз'); else if (p.address) bits.push('обычно доставка: ' + p.address);
+    if (p.payment) bits.push('оплата обычно ' + p.payment.charAt(0).toLowerCase() + p.payment.slice(1));
+    if (p.note) bits.push('обычно просит: ' + p.note);
+    return '<div class="od-profile">' + icon('star') + '<div><b>Постоянный клиент · ' + esc(p.count) + '-й заказ</b>' +
+      (bits.length ? '<span>' + esc(bits.join(' · ')) + '</span>' : '') + '</div></div>';
+  }
   function callBlock(o) {
     var c = o.call;
     if (!c) return '';
@@ -539,7 +551,7 @@
       '<div class="od-sec"><h4>Пожелания клиента' + (o.source === 'bot' && o.note ? ' <span class="od-bot">' + icon('bot') + 'записал агент</span>' : '') + '</h4>' +
       '<textarea class="textarea od-wish" id="od-note" rows="2" placeholder="Без соуса, не острое, приборы на 3, домофон…">' + esc(o.note || '') + '</textarea></div>' +
       callBlock(o) +
-      '<div class="od-sec"><h4>Клиент</h4><div class="od-kv">' +
+      '<div class="od-sec"><h4>Клиент</h4>' + profileBlock(o.client_profile) + '<div class="od-kv">' +
       icon('user') + '<div>' + esc(o.client_name || 'Клиент') + '</div><div class="acts">' +
       (o.contact_id && S.staffCan('inbox') ? '<a class="btn btn-sm" href="/static/inbox.html?contact=' + esc(o.contact_id) + '">' + icon('message-circle') + '<span>Чат</span></a>' : '') + '</div>' +
       (o.client_phone ? icon('phone') + '<div><a href="tel:' + esc(o.client_phone) + '">' + esc(S.fmtPhone(o.client_phone)) + '</a></div><div class="acts">' +
@@ -581,6 +593,8 @@
     return api('/' + o.id, { method: 'PATCH', body: body }).then(function (r) {
       if (!r.ok) { S.toast(S.apiError(r), 'error'); return; }
       var no = r.data.order;
+      if (o.call && !no.call) no.call = o.call;
+      if (o.client_profile && !no.client_profile) no.client_profile = o.client_profile;
       st.orders = st.orders.map(function (x) { return x.id === no.id ? no : x; });
       if (quiet) S.toast('Сохранено', 'success');
       drawOrder(no);

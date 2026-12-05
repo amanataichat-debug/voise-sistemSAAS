@@ -338,6 +338,48 @@ check("тест в браузере: через 2 с — оформлен", r.ge
 r = run({"items": ITEMS, "delivery_type": "pickup"}, {"assistant_config": agent2, "websocket": None})
 check("заказы выключены — администратор перезвонит", not r["ok"] and "выключены" in r["error"], r)
 
+# ── «Как в прошлый раз» (05.12.2026): постоянный клиент звонит и просит то же самое
+for items, note in (([{"title": "Филадельфия лайт", "qty": 1}, {"title": "Coca-Cola 1 л", "qty": 2}], "без соуса"),
+                    ([{"title": "Филадельфия лайт", "qty": 2}], "без соуса")):
+    osvc.create_order(db, owner, items=items, client_name="Нурлан", client_phone="+996555777888", delivery_type="delivery",
+                      address="Токтогула 120, кв 14", payment_method="cash", note=note, source="owner")
+db.commit()
+rcall = SipCall(direction="inbound", status="answered", user_id=owner.id, caller="996555777888", did="996704607607")
+db.add(rcall)
+db.commit()
+rtr = CallTranscript()
+rtr.add("user", "Здравствуйте, мне как в прошлый раз и ещё колу")
+RCTX = {"assistant_config": agent, "websocket": Sock(rcall.id, rtr)}
+r = run({"items": [{"product": "кола"}], "delivery_type": "delivery", "repeat_last": True}, RCTX)
+s = r.get("summary") or {}
+check("повтор: прошлый заказ + кола, адрес и пожелание из прошлого",
+      s.get("items") == ["Филадельфия лайт × 2: 940 сом", "Coca-Cola 1 л: 120 сом"] and s.get("address") == "Токтогула 120, кв 14"
+      and s.get("note") == "без соуса" and "№ " in (s.get("repeated_from") or ""), s)
+rtr.add("assistant", "Как в прошлый раз: две Филадельфии и кола, тысяча двести шестьдесят сомов. Верно?")
+rtr.add("user", "Да")
+r = run({"items": [{"product": "кола"}], "delivery_type": "delivery", "repeat_last": True, "client_agreed": True}, RCTX)
+db.expire_all()
+ro = db.query(Order).filter(Order.user_id == owner.id, Order.number == r.get("order_number")).first()
+check("повтор оформлен: оплата наличными и пожелание как в прошлый раз", r.get("ok") and ro is not None
+      and ro.payment_method == "cash" and ro.note == "без соуса" and ro.address == "Токтогула 120, кв 14",
+      (r, ro and (ro.payment_method, ro.note, ro.address)))
+pc = osvc.profile_card(db, ro)
+check("карточка заказа: постоянный клиент, 3-й заказ, чаще берёт филадельфию, обычно без соуса",
+      pc and pc["count"] == 3 and "Филадельфия лайт" in pc["top"] and pc["note"] == "без соуса"
+      and pc["address"] == "Токтогула 120, кв 14" and pc["payment"].lower() == "наличными", pc)
+from backend.models.agent_contact import AgentContact  # noqa: E402
+rc = db.query(AgentContact).filter(AgentContact.id == ro.contact_id).first()
+line = osvc.contact_orders_line(db, rc)
+check("звонку и переписке: недавние заказы + «заказывал 3 раза, чаще берёт…» + repeat_last",
+      "Недавние заказы клиента" in line and "заказывал у вас 3 раза" in line and "repeat_last" in line
+      and "обычно просит: без соуса" in line, line)
+ncall = SipCall(direction="inbound", status="answered", user_id=owner.id, caller="996777000111", did="996704607607")
+db.add(ncall)
+db.commit()
+r = run({"items": [], "delivery_type": "delivery", "repeat_last": True},
+        {"assistant_config": agent, "websocket": Sock(ncall.id, CallTranscript())})
+check("повтор без прошлых заказов — спросить, что заказать", not r["ok"] and "Прошлых заказов" in r.get("error", ""), r)
+
 from backend.services.agent_orchestrator import PostCallOrchestrator  # noqa: E402
 
 

@@ -181,6 +181,7 @@ def orders_get(order_id: str, current_user: User = Depends(get_current_user), db
         _err(e, 404)
     out = _out(db, current_user, o)
     out["call"] = osvc.order_call(db, o)   # запись звонка, на котором приняли заказ
+    out["client_profile"] = osvc.profile_card(db, o)   # что клиент обычно заказывает
     return {"order": out}
 
 

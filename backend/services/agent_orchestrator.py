@@ -1783,6 +1783,7 @@ class PostCallOrchestrator:
                 else:
                     from backend.services import whatsapp_service as _thread_svc
                 can_call, call_reason = None, ""
+                _owner = None
                 try:
                     from backend.models.user import User as _User
                     from backend.services.agent_tools import agent_can_call_contact
@@ -1808,6 +1809,13 @@ class PostCallOrchestrator:
                 situation_text += waitlist_service.offer_hint(db, agent_call.user_id, agent_contact.id)
                 from backend.services import call_policy as _call_policy
                 situation_text += _call_policy.situation_hint(agent_contact)
+                # Постоянный клиент магазина / доставки еды (05.12.2026): недавние заказы и что обычно берёт
+                if _owner is not None:
+                    from backend.services import order_service as _osvc
+                    if _osvc.orders_enabled(_owner):
+                        _ol = _osvc.contact_orders_line(db, agent_contact)
+                        if _ol:
+                            situation_text += "\n\nЗАКАЗЫ КЛИЕНТА: " + _ol.replace("place_order", "create_order")
             except Exception as e:
                 logger.warning(f"[POSTCALL] chat situation failed: {e}")
                 try:

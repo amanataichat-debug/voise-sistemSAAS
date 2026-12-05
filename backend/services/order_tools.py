@@ -61,6 +61,9 @@ TOOLS = [
                                                           "без лука, соус отдельно, приборы на сколько человек, домофон, "
                                                           "подъезд — всё, что важно кухне и курьеру"},
                 "agent_contact_id": {"type": "string", "description": "Клиент (карточка CRM). В переписке — текущий клиент"},
+                "repeat_last": {"type": "boolean", "description": "Клиент хочет «как в прошлый раз»: позиции, адрес, оплата и "
+                                                                  "пожелания возьмутся из его последнего заказа; items — только "
+                                                                  "добавки (можно пусто)"},
             },
             "required": ["items"],
         },
@@ -113,7 +116,8 @@ PROMPT_BLOCK = (
     "чего нет в наличии, — предложи похожее. «Где мой заказ?» — list_orders. Клиент меняет адрес, время или отменяет — "
     "update_order. Подтверждает, собирает и отправляет заказ магазин; клиенту об этом придёт сообщение. "
     "Всё, что клиент попросил к заказу (без соуса, не острое, без лука, приборы, домофон), запиши в note — "
-    "владелец и кухня видят это в заказе."
+    "владелец и кухня видят это в заказе. «Как в прошлый раз» / «то же самое» — create_order с repeat_last=true "
+    "(перед этим назови, что было в прошлом заказе, — list_orders)."
 )
 
 
@@ -191,6 +195,17 @@ async def execute(tool_name: str, args: Dict[str, Any], context: Dict[str, Any],
                 if not it.get("entry_id") and len(t) == 36 and t.count("-") == 4:
                     it["entry_id"], it["title"] = t, None
             channel = (context.get("call_direction") or "").replace("_inbound", "").replace("_outbound", "") or None
+            if args.get("repeat_last"):
+                from backend.models.agent_contact import AgentContact
+                cid = _contact_for(context, args)
+                import uuid as _uuid
+                try:
+                    contact = (db.query(AgentContact).filter(AgentContact.id == _uuid.UUID(str(cid)),
+                                                             AgentContact.user_id == user.id).first() if cid else None)
+                except (ValueError, TypeError):
+                    contact = None
+                items, args, _last = osvc.apply_repeat(db, user.id, args, items, contact=contact,
+                                                       phone=args.get("client_phone"))
             o = osvc.create_order(db, user, items=items, contact_id=_contact_for(context, args),
                                   client_name=args.get("client_name"), client_phone=args.get("client_phone"),
                                   delivery_type=args.get("delivery_type") or "delivery", address=args.get("address"),

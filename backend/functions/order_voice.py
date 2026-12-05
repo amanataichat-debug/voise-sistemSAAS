@@ -248,7 +248,8 @@ class PlaceOrderFunction(FunctionBase):
                 "оплатит. Согласился — вызови ещё раз с теми же позициями и client_agreed=true: только тогда заказ "
                 "оформлен, до этого не говори, что оформила. Поправил заказ — вызови заново без client_agreed. "
                 "Все пожелания клиента к заказу (без соуса, не острое, без лука, приборы, домофон) — в note. "
-                "Номер телефона система возьмёт из звонка — не спрашивай его.")
+                "Номер телефона система возьмёт из звонка — не спрашивай его. Клиент просит «как в прошлый раз» / "
+                "«то же самое» — repeat_last=true (items — только то, что он добавляет).")
 
     @classmethod
     def get_parameters(cls) -> Dict[str, Any]:
@@ -274,6 +275,9 @@ class PlaceOrderFunction(FunctionBase):
                                                       "без лука, соус отдельно, приборы на сколько человек, домофон, "
                                                       "подъезд — всё, что важно кухне и курьеру"},
             "client_agreed": {"type": "boolean", "description": "true — клиент согласился с названным итогом"},
+            "repeat_last": {"type": "boolean", "description": "true — клиент хочет то же, что в прошлый раз: позиции, "
+                                                              "адрес, оплата и пожелания возьмутся из его прошлого "
+                                                              "заказа; items — только добавки (можно пусто)"},
         }, "required": ["items", "delivery_type"]}
 
     @staticmethod
@@ -281,7 +285,7 @@ class PlaceOrderFunction(FunctionBase):
         from backend.db.session import SessionLocal
         from backend.services import order_service as osvc
         context = context or {}
-        args = arguments or {}
+        args = dict(arguments or {})
         db = SessionLocal()
         try:
             user = _owner(db, context.get("assistant_config"))
@@ -298,6 +302,11 @@ class PlaceOrderFunction(FunctionBase):
                 if not phone:
                     return {"ok": False, "error": "Номер звонка не определился — спроси номер телефона клиента и "
                                                   "вызови place_order ещё раз с client_phone"}
+            last = None
+            if args.get("repeat_last"):
+                # «как в прошлый раз» (05.12.2026): позиции, адрес, оплата и пожелания прошлого заказа этого номера
+                raw, args, last = osvc.apply_repeat(db, user.id, args, raw, phone=phone)
+                dtype = _delivery_type(args)
             _resolve_names(db, user, osvc, raw)
             clean = osvc.clean_items(db, user, raw, strict=True)
             if dtype == "delivery" and not str(args.get("address") or "").strip():
@@ -320,6 +329,10 @@ class PlaceOrderFunction(FunctionBase):
                                                                    "payment_method", "note")},
                                  "phone": phone, "dtype": dtype, "channel": _call_channel(db, context)}
                 summary = _summary(osvc, clean, dtype, fee, total, args, cfg)
+                if last is not None:
+                    summary["repeated_from"] = f"как заказ № {last.number} ({osvc.fmt_local(osvc._aware(last.created_at))})"
+                    if args.get("note"):
+                        summary["note"] = str(args["note"])[:200]
                 if dtype == "pickup" and cfg.get("pickup_address"):
                     summary["pickup_address"] = cfg["pickup_address"]
                 return {"ok": False, "needs_client_answer": True, "summary": summary,

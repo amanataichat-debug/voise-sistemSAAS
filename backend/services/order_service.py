@@ -29,7 +29,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from sqlalchemy import text
+from sqlalchemy import func, or_, text
 from sqlalchemy.orm import Session
 
 from backend.models.order import OPEN_STATUSES, ORDER_STATUSES, Order, OrderSettings
@@ -608,37 +608,175 @@ def order_to_dict(o: Order, titles: Optional[Dict[str, str]] = None) -> Dict[str
 RECENT_ORDERS_DAYS = 7
 
 
+def _digits9(phone) -> str:
+    d = re.sub(r"\D", "", str(phone or ""))
+    return d[-9:] if len(d) >= 9 else ""
+
+
+def contact_orders(db: Session, user_id, contact=None, phone: Optional[str] = None, days: int = 180,
+                   limit: int = 60) -> List[Order]:
+    """Заказы клиента (не отменённые), новые первыми: по карточке или по номеру (последние 9 цифр) — заказ мог прийти
+    со звонка без карточки или с другой карточки того же номера."""
+    digits = {d for d in (_digits9(phone), _digits9(getattr(contact, "phone", None))) if d}
+    cid = str(contact.id) if contact is not None else None
+    if not digits and not cid:
+        return []
+    since = now_utc() - timedelta(days=days)
+    q = db.query(Order).filter(Order.user_id == user_id, Order.created_at >= since, Order.status != "cancelled")
+    conds = []
+    if cid:
+        conds.append(Order.contact_id == contact.id)
+    for d in digits:
+        conds.append(func.right(func.regexp_replace(func.coalesce(Order.client_phone, ""), r"\D", "", "g"), 9) == d)
+    return q.filter(or_(*conds)).order_by(Order.created_at.desc()).limit(limit).all()
+
+
+def _common(values, min_count: int = 1):
+    from collections import Counter
+    vals = [v for v in values if v]
+    if not vals:
+        return None
+    v, n = Counter(vals).most_common(1)[0]
+    return v if n >= min_count else None
+
+
+def client_order_profile(db: Session, user_id, contact=None, phone: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Что клиент обычно заказывает (05.12.2026, владелец: «агент как продавец, который знает постоянного клиента»):
+    сколько раз заказывал, что берёт чаще, обычный адрес, способ получения и оплаты, постоянные пожелания.
+    Считается из заказов за полгода, ничего не хранит."""
+    try:
+        rows = contact_orders(db, user_id, contact, phone)
+    except Exception as e:
+        logger.warning(f"[ORDERS] профиль клиента не собран: {e}")
+        db.rollback()
+        return None
+    if not rows:
+        return None
+    from collections import Counter
+    top = Counter()
+    for o in rows:
+        for t in {str(i.get("title") or "").strip() for i in (o.items or [])}:
+            if t:
+                top[t] += 1
+    deliv = [o for o in rows if o.delivery_type != "pickup"]
+    notes = [_client_note(o) or (o.note if o.source != "bot" else "") for o in rows]
+    return {
+        "count": len(rows), "last": rows[0],
+        "top": [t for t, n in top.most_common(3) if n >= 2 or len(rows) == 1][:3],
+        "delivery_type": "pickup" if len(deliv) * 2 < len(rows) else "delivery",
+        "address": _common([" ".join(str(o.address or "").split()) for o in deliv]),
+        "payment": _common([o.payment_method for o in rows], 2 if len(rows) > 2 else 1),
+        "note": _common([" ".join(str(n or "").split()) for n in notes], 2),
+    }
+
+
+def profile_text(profile: Optional[Dict[str, Any]]) -> str:
+    if not profile:
+        return ""
+    n = profile["count"]
+    word = "раза" if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else "раз"
+    bits = [f"заказывал у вас {n} {word}" if n > 1 else "заказывал у вас один раз"]
+    if profile["top"] and profile["count"] > 1:
+        bits.append("чаще берёт: " + ", ".join(profile["top"]))
+    if profile["delivery_type"] == "pickup":
+        bits.append("обычно самовывоз")
+    elif profile["address"]:
+        bits.append(f"обычно доставка: {profile['address'][:120]}")
+    if profile["payment"]:
+        pay = PAYMENT_TITLES.get(profile["payment"], profile["payment"])
+        bits.append("оплата обычно " + pay[:1].lower() + pay[1:])
+    if profile["note"]:
+        bits.append(f"обычно просит: {profile['note'][:80]}")
+    return "Клиент " + "; ".join(bits) + "."
+
+
+def repeat_items(o: Order) -> List[Dict[str, Any]]:
+    """Позиции прошлого заказа для «как в прошлый раз»: id и название позиции, вариант, количество. Цены берутся
+    из меню заново (могли измениться)."""
+    out = []
+    for i in o.items or []:
+        title = str(i.get("title") or "").strip()
+        if not title:
+            continue
+        out.append({"title": title, "entry_id": i.get("entry_id"), "qty": int(i.get("qty") or 1),
+                    "size": i.get("size"), "color": i.get("color")})
+    return out
+
+
+def profile_card(db: Session, o: Order) -> Optional[Dict[str, Any]]:
+    """Для карточки заказа: «заказывает N-й раз», что берёт чаще, обычный адрес, постоянные пожелания."""
+    contact = None
+    if o.contact_id:
+        try:
+            from backend.models.agent_contact import AgentContact
+            contact = db.query(AgentContact).filter(AgentContact.id == o.contact_id).first()
+        except Exception:
+            db.rollback()
+    p = client_order_profile(db, o.user_id, contact, o.client_phone)
+    if not p or p["count"] < 2:
+        return None
+    pay = PAYMENT_TITLES.get(p["payment"] or "", "")
+    return {"count": p["count"], "top": p["top"], "address": p["address"] if p["delivery_type"] != "pickup" else None,
+            "pickup": p["delivery_type"] == "pickup", "payment": pay, "note": p["note"]}
+
+
+def apply_repeat(db: Session, user_id, args: Dict[str, Any], raw: List[Dict[str, Any]], contact=None,
+                 phone: Optional[str] = None) -> Tuple[List[Dict[str, Any]], Dict[str, Any], Order]:
+    """«Как в прошлый раз»: позиции последнего заказа клиента (+ то, что он добавил сейчас), а адрес, способ
+    получения, оплату и пожелания — как в прошлый раз, если сейчас не назвал другие. Нет прошлых заказов —
+    OrderError с подсказкой агенту."""
+    rows = contact_orders(db, user_id, contact, phone, days=365, limit=1)
+    if not rows:
+        raise OrderError("Прошлых заказов этого клиента не нашёл — спроси, что он хочет заказать")
+    last = rows[0]
+    args = dict(args or {})
+    if not args.get("delivery_type"):
+        args["delivery_type"] = last.delivery_type
+    if args.get("delivery_type") != "pickup" and not str(args.get("address") or "").strip() and last.address:
+        args["address"] = last.address
+    if not args.get("payment_method") and last.payment_method:
+        args["payment_method"] = last.payment_method
+    if not str(args.get("note") or "").strip():
+        prev = _client_note(last) or (last.note if last.source != "bot" else "")
+        if prev:
+            args["note"] = prev
+    return repeat_items(last) + list(raw or []), args, last
+
+
 def contact_orders_line(db: Session, contact) -> str:
     """Недавние заказы клиента одной строкой — для звонка (05.12.2026, звонок d639b60a: клиент заказал и перезвонил,
     а агент снова «что вам приготовить?», будто заказа нет). Карточка или тот же номер (последние 9 цифр), 7 дней,
-    кроме отменённых, до 3 штук. Только данные — как вести разговор, решает инструкция."""
+    кроме отменённых, до 3 штук + что клиент обычно берёт (полгода). Только данные — как вести разговор, решает
+    инструкция."""
     if contact is None:
         return ""
     try:
-        digits = re.sub(r"\D", "", getattr(contact, "phone", "") or "")[-9:]
+        profile = client_order_profile(db, contact.user_id, contact)
         since = now_utc() - timedelta(days=RECENT_ORDERS_DAYS)
-        rows = (db.query(Order).filter(Order.user_id == contact.user_id, Order.created_at >= since,
-                                       Order.status != "cancelled")
-                .order_by(Order.created_at.desc()).limit(50).all())
-        rows = [o for o in rows if (o.contact_id and str(o.contact_id) == str(contact.id))
-                or (len(digits) == 9 and re.sub(r"\D", "", o.client_phone or "")[-9:] == digits)][:3]
+        rows = [o for o in contact_orders(db, contact.user_id, contact, days=RECENT_ORDERS_DAYS, limit=3)
+                if _aware(o.created_at) is None or _aware(o.created_at) >= since]
     except Exception as e:
         logger.warning(f"[ORDERS] заказы клиента для звонка не собраны: {e}")
         db.rollback()
         return ""
-    if not rows:
+    if not rows and not profile:
         return ""
-    parts = []
-    for o in rows:
-        bits = [f"№ {o.number} {fmt_local(_aware(o.created_at))}", items_text(o.items or [], limit=4), money(o.total)]
-        bits.append("самовывоз" if o.delivery_type == "pickup" else ("доставка " + (o.delivery_when or "")).strip())
-        if o.note:
-            bits.append(f"пожелания: {o.note[:80]}")
-        bits.append(f"статус «{STATUS_TITLES.get(o.status, o.status)}»")
-        parts.append(", ".join(b for b in bits if b))
-    return ("Недавние заказы клиента: " + "; ".join(parts) + ". Если заказ сегодняшний и ещё не выдан — клиент, скорее "
-            "всего, звонит по нему (добавить, изменить, узнать время): начни с этого заказа, а не с «что будете "
-            "заказывать».")
+    out = []
+    if rows:
+        parts = []
+        for o in rows:
+            bits = [f"№ {o.number} {fmt_local(_aware(o.created_at))}", items_text(o.items or [], limit=4), money(o.total)]
+            bits.append("самовывоз" if o.delivery_type == "pickup" else ("доставка " + (o.delivery_when or "")).strip())
+            if o.note:
+                bits.append(f"пожелания: {o.note[:80]}")
+            bits.append(f"статус «{STATUS_TITLES.get(o.status, o.status)}»")
+            parts.append(", ".join(b for b in bits if b))
+        out.append("Недавние заказы клиента: " + "; ".join(parts) + ". Если заказ сегодняшний и ещё не выдан — клиент, "
+                   "скорее всего, звонит по нему (добавить, изменить, узнать время): начни с этого заказа, а не с «что "
+                   "будете заказывать».")
+    if profile:
+        out.append(profile_text(profile) + " Просит «как в прошлый раз» / «то же самое» — place_order с repeat_last=true.")
+    return " ".join(out)
 
 
 CALL_BEFORE_ORDER = timedelta(minutes=45)

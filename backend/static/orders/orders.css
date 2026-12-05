@@ -223,3 +223,7 @@ body.od-mode .od-fab { display: none !important; }
   .od-mode-bar .od-seg.mode { width: 100%; overflow-x: auto; }
   .od-mode-bar .od-sound span { display: none; }
 }
+.od-profile { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; margin-bottom: 10px; border-radius: 12px;
+  background: #f0f7ff; border: 1px solid #d6e6ff; font-size: 13px; color: var(--vf-text-2, #3a4150); }
+.od-profile .ic { width: 16px; height: 16px; color: #2a5ce8; flex: none; margin-top: 1px; }
+.od-profile b { display: block; color: var(--vf-text, #111827); margin-bottom: 2px; }

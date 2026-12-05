@@ -427,6 +427,27 @@ plan_rows = booking_alerts.plan_orders(db, [r.json()["order"]["id"]], ("owner", 
 check("plan_orders: от владельца — только сотрудникам с «Заказами»", [m for _, m, *_ in plan_rows] == [courier_id], plan_rows)
 check("в списке заказа есть время «принят на кухню»", "confirmed_at" in r.json()["order"])
 
+# ── переписка: «как в прошлый раз» — create_order с repeat_last
+import asyncio  # noqa: E402
+from backend.services import order_tools as otools  # noqa: E402
+c2 = AgentContact(user_id=owner.id, agent_config_id=agent.id, name="Гульнара", phone="+996700555666", status="new")
+db.add(c2)
+hat_row = reload(hat)
+hat_row.stock_qty, hat_row.in_stock = 10, True
+db.commit()
+osvc.create_order(db, owner, items=[{"entry_id": str(hat.id), "qty": 1}], contact_id=str(c2.id), delivery_type="delivery",
+                  address="Исанова 40", payment_method="transfer", note="позвонить за 10 минут", source="owner")
+db.commit()
+res = json.loads(asyncio.run(otools.execute("create_order", {"items": [], "repeat_last": True},
+                                            {"user": owner, "surface": "postcall", "current_contact_id": str(c2.id),
+                                             "call_direction": "whatsapp_inbound"}, db)))
+db.expire_all()
+last = db.query(Order).filter(Order.contact_id == c2.id).order_by(Order.number.desc()).first()
+check("переписка: повтор заказа — та же позиция, адрес, оплата и пожелание", res.get("ok") and last.source == "bot"
+      and [i["title"] for i in last.items] == ["Шапка-кубанка"] and last.address == "Исанова 40"
+      and last.payment_method == "transfer" and last.note == "позвонить за 10 минут", (res, last.address, last.note))
+check("в правилах заказов бота — «как в прошлый раз»", "repeat_last" in otools.PROMPT_BLOCK)
+
 db.close()
 print(f"ПРОВАЛОВ: {failures}")
 sys.exit(1 if failures else 0)
