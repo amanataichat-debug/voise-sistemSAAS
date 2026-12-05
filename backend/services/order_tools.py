@@ -240,6 +240,9 @@ async def execute(tool_name: str, args: Dict[str, Any], context: Dict[str, Any],
             pay = _order_payment.pay_block(db, user.id, o, _lang(db, o.contact_id))
             if pay:
                 out["pay"] = pay
+                if pay.get("waits_payment"):
+                    out["say"] = (f"Заказ {d['label']} на {osvc.money(o.total)} ждёт оплату — на кухню и в доставку "
+                                  "уйдёт после проверки чека")
             return json.dumps(out, ensure_ascii=False)
         if tool_name == "list_orders":
             cid = _contact_for(context, args) if (postcall or args.get("agent_contact_id")) else None

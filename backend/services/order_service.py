@@ -1225,7 +1225,7 @@ async def notify_client_status(owner_id, order_id, status: str) -> bool:
 OWNER_ITEMS_MAX = 15
 
 
-def owner_order_text(o: Order) -> str:
+def owner_order_text(o: Order, pay_first: bool = False) -> str:
     """Заказ бота владельцу в Telegram: позиции столбиком с суммой, итог, доставка, оплата (04.12.2026 — раньше
     позиции шли одной строкой «а; б; в и ещё 2», без цен и без способа оплаты)."""
     items = list(o.items or [])
@@ -1252,11 +1252,16 @@ def owner_order_text(o: Order) -> str:
     lines = [f"**{head} № {o.number}**",
              f"{o.client_name or 'Клиент'}" + (f" · {o.client_phone}" if o.client_phone else ""),
              "", *rows, total, how]
+    online_unpaid = (o.payment_method or "") in ("qr", "transfer") and not o.paid
     if pay:
-        lines.append(f"Оплата: {pay}" + (" (оплачен)" if o.paid else ""))
+        lines.append(f"Оплата: {pay}" + (" (оплачен)" if o.paid else (" — ждём чек, агент проверит сам" if online_unpaid else "")))
     if o.note:
         lines.append(f"Комментарий: {o.note[:300]}")
-    lines += ["", "Подтвердите заказ в кабинете → «Заказы»."]
+    if online_unpaid and pay_first:
+        # 05.12.2026, Суши Юми: «сначала оплата, потом заказ уходит» — кухня увидит заказ после проверки чека
+        lines += ["", "Кухня увидит заказ после оплаты — придёт сообщение «оплачен по чеку»."]
+    else:
+        lines += ["", "Подтвердите заказ в кабинете → «Заказы»."]
     return "\n".join(lines)
 
 
@@ -1270,7 +1275,7 @@ async def notify_owner_new_order(owner_id, order_id) -> bool:
         agent = _first_agent(db, owner_id)
         if o is None or agent is None:
             return False
-        return await _send(agent, db, owner_order_text(o))
+        return await _send(agent, db, owner_order_text(o, bool(get_settings(db, owner_id).get("pay_first"))))
     except Exception as e:
         logger.warning(f"[ORDERS] owner notify failed: {e}")
         return False

@@ -264,10 +264,16 @@ def plan_orders(db: Session, ids, actor=None) -> List[Tuple[Any, Optional[str], 
     actor_kind, actor_id = (actor or (None, None))
     out = []
     staff_cache: Dict[str, List[Any]] = {}
+    from backend.services.order_payment import needs_payment
+    pay_first: Dict[str, bool] = {}
     for o in sorted(rows, key=lambda x: x.number or 0):
         if o.status == "cancelled":
             continue
         key = str(o.user_id)
+        if key not in pay_first:
+            pay_first[key] = bool(osvc.get_settings(db, o.user_id).get("pay_first"))
+        if pay_first[key] and needs_payment(o):
+            continue    # «кухня готовит после оплаты»: уведомим, когда агент проверит чек (order_payment._push_paid)
         if key not in staff_cache:
             members = db.query(TeamMember).filter(TeamMember.owner_id == o.user_id, TeamMember.is_active.is_(True)).all()
             staff_cache[key] = [m for m in members if "orders" in clean_permissions(m.permissions)]

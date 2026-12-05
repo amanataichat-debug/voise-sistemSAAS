@@ -177,6 +177,12 @@ check("create_order с QR: pay с file_id QR и подписью", res.get("ok")
       and "чек" in pay.get("caption", "") and pay.get("amount") == 1340, res)
 n1 = res["order"]["number"]
 o1 = osvc.find_by_number(db, owner.id, n1)
+check("«сначала оплата»: агенту — заказ ждёт оплату, не «передан»", "ждёт оплату" in res.get("say", "")
+      and pay.get("waits_payment") and "передадим заказ на кухню" in pay.get("caption", ""), (res.get("say"), pay.get("caption")))
+from backend.services import booking_alerts  # noqa: E402
+check("кухне push «новый заказ» до оплаты не уходит", not [x for x in booking_alerts.plan_orders(db, [o1.id]) if str(o1.number) in x[2]])
+txt = osvc.owner_order_text(o1, True)
+check("владельцу: «ждём чек», кухня увидит после оплаты", "ждём чек" in txt and "после оплаты" in txt, txt)
 res_cash = tool("create_order", {"items": [{"product": "Coca-Cola 1 л"}], "delivery_type": "pickup", "payment_method": "cash"})
 check("наличными — без QR", res_cash.get("ok") and "pay" not in res_cash, res_cash)
 db.query(Order).filter(Order.number == res_cash["order"]["number"]).update({"status": "done"})

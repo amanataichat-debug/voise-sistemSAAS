@@ -219,18 +219,37 @@ def needs_payment(o) -> bool:
             and getattr(o, "status", "") not in ("done", "cancelled"))
 
 
-def caption(o, lang: str = "ru") -> str:
+def caption(o, lang: str = "ru", pay_first: bool = False, food: bool = False) -> str:
+    """Подпись к QR. pay_first — «сначала оплата, потом заказ уходит» (Суши Юми): говорим, что будет после чека."""
     total = osvc.money(o.total)
     if lang == "ky":
+        if pay_first:
+            where = "ашканага" if food else "иштетүүгө"
+            return (f"№ {o.number} заказдын төлөмү: {total}, QR-код аркылуу 🙏 Төлөгөндөн кийин чекти жөнөтүңүз — "
+                    f"заказды дароо {where} беребиз.")
         return f"№ {o.number} заказдын төлөмү: {total}, QR-код аркылуу 🙏 Төлөгөндөн кийин чекти жөнөтүп коюңуз."
+    if pay_first:
+        where = "на кухню" if food else "в работу"
+        return (f"Оплата заказа № {o.number}: {total} по QR-коду 🙏 Пришлите, пожалуйста, чек после оплаты — "
+                f"и сразу передадим заказ {where}.")
     return f"Оплата заказа № {o.number}: {total} по QR-коду 🙏 После оплаты пришлите, пожалуйста, чек."
+
+
+def _caption_for(db: Session, user_id, o, lang: str) -> str:
+    from backend.models.user import User
+    user = db.query(User).filter(User.id == user_id).first()
+    return caption(o, lang, pay_first=bool(osvc.get_settings(db, user_id).get("pay_first")), food=osvc.is_food(user))
 
 
 def pay_block(db: Session, user_id, o, lang: str = "ru") -> Optional[Dict[str, Any]]:
     """Что агент делает с оплатой сразу после create_order (и в list_orders у неоплаченного заказа)."""
     if not needs_payment(o):
         return None
-    out: Dict[str, Any] = {"amount": o.total, "caption": caption(o, lang)}
+    pay_first = bool(osvc.get_settings(db, user_id).get("pay_first"))
+    out: Dict[str, Any] = {"amount": o.total, "caption": _caption_for(db, user_id, o, lang)}
+    if pay_first:
+        out["waits_payment"] = ("Заказ уйдёт на кухню и в доставку только после оплаты — не пиши клиенту, что заказ "
+                                "принят или передан, пока check_order_receipt не ответит ok")
     qr = qr_file(db, user_id)
     if qr:
         out["qr_file_id"] = qr["file_id"]
@@ -571,7 +590,8 @@ async def _ensure(db: Session, agent_call_id, call_direction: str, since: dateti
     send = {"whatsapp": at.fn_whatsapp_send_file, "telegram": at.fn_telegram_send_file,
             "instagram": at.fn_instagram_send_file, "webchat": webchat_service.fn_webchat_send_file}[channel]
     kw = {} if channel == "webchat" else {"skip_rate_limit": True}
-    res = await send({"agent_contact_id": str(contact.id), "file_id": qr["file_id"], "caption": caption(o, lang)},
+    res = await send({"agent_contact_id": str(contact.id), "file_id": qr["file_id"],
+                      "caption": _caption_for(db, contact.user_id, o, lang)},
                      str(contact.user_id), agent, db, **kw)
     logger.info(f"[ORDER-PAY] QR после заказа № {o.number} → {contact.id} ({channel}): "
                 f"{res.get('ok')} {res.get('error') or ''}")
