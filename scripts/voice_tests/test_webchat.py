@@ -207,7 +207,9 @@ check("хронология оркестратора видит чат на са
       (seen.get("timeline") or "")[:300])
 poll = cl.get(f"/api/public/chat/{SLUG}/messages", headers=T).json()
 bot = [m for m in poll["items"] if m["who"] == "bot"]
-check("посетитель видит ответ бота, «печатает» погасло", len(bot) == 1 and "1 200" in bot[0]["text"] and poll["typing"] is False,
+# салону ответ уходит короткими фразами — до трёх сообщений (chat_split.SHORT_PARTS)
+check("посетитель видит ответ бота, «печатает» погасло", 1 <= len(bot) <= 3
+      and "1 200" in " ".join(m["text"] for m in bot) and poll["typing"] is False,
       poll)
 after = poll["cursor"]
 check("опрос после курсора — пусто", cl.get(f"/api/public/chat/{SLUG}/messages", params={"after": after}, headers=T).json()["items"] == [])
