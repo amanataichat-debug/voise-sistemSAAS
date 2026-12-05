@@ -402,10 +402,81 @@ import importlib.util
 _spec = importlib.util.spec_from_file_location("gemini_voices_script", os.path.join(ROOT, "scripts", "gemini_voices.py"))
 gvs = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gvs)
-check("роли кастинга: этап 1 и 2 (11 ролей), у каждой есть характер из справочника",
-      {"female-velvet", "male-calm", "female-sales", "female-young", "female-warm", "female-mature", "male-deep",
+_orig_lookup = gvs._lookup
+check("роли кастинга: этап 1 и 2 (12 ролей), у каждой есть характер из справочника",
+      {"female-velvet", "female-tender", "male-calm", "female-sales", "female-young", "female-warm", "female-mature", "male-deep",
        "male-announcer", "male-young", "male-sales", "male-senior"} <= set(gvs.ROLES)
       and all(vs.get(r["style"]) for r in gvs.ROLES.values()))
+# 04.12.2026, владелец: «мужские голоса как стариковские, много думают» — молодой парень без возраста и медленной подачи
+_yg = gvs.pick_candidates([{"name": "ru-ru-guy-1", "gender": "m", "language_code": "ru-RU", "pitch": "medium",
+                            "description": "young, quick and witty"},
+                           {"name": "ru-ru-old-2", "gender": "m", "language_code": "ru-RU",
+                            "description": "gravelly, seasoned, slow"},
+                           {"name": "ru-ru-low-1", "gender": "m", "language_code": "ru-RU", "pitch": "low"},
+                           {"name": "ru-ru-plain-1", "gender": "m", "language_code": "ru-RU"}],
+                          gvs.ROLES["male-young"], "humor", ["ru"], [], 5)
+check("кастинг «молодой парень»: быстрый и остроумный — первым, «стариковский» и низкий — мимо",
+      [v["name"] for v in _yg] == ["ru-ru-guy-1", "ru-ru-plain-1"], [(v["name"], v["why"]) for v in _yg])
+# 04.12.2026, Render: «22-year-old Concierge…» — «old» из возраста считалось «пожилой», из 981 голоса мимо ушло 943
+_real = [
+    {"name": "de-de-podcaster-3", "gender": "m", "language_code": "de-DE", "pitch": "medium",
+     "persona": "Video Voiceover & Host / Training Voiceover (Trivia Host)", "context": "Content & Media",
+     "description": "29-year-old Trivia Host from Germany. Speaks German. Voice is energetic, colorful, and fast"},
+    {"name": "ko-kr-commercial-4", "gender": "m", "language_code": "ko-KR", "pitch": "medium",
+     "persona": "Advertising Pitch & Commerce / Commercial Voiceover (Influencer)", "context": "Growth & Marketing",
+     "description": "29-year-old Influencer from Busan, South Korea. Voice is clear, medium-pitch, and friendly"},
+    {"name": "ar-001-advisor-10", "gender": "m", "language_code": "ar-001", "pitch": "medium",
+     "persona": "High-Trust Advisor / Authoritative Advisor (Lawyer)", "context": "Enterprise Agent",
+     "description": "50-year-old Lawyer from the Arab World. Tone is professional yet approachable"},
+    {"name": "en-us-grandpa-1", "gender": "m", "language_code": "en-US", "pitch": "low",
+     "description": "An old man, gravelly and slow"},
+]
+_rs = {}
+_rp = {v["name"]: v for v in gvs.pick_candidates(_real, gvs.ROLES["male-young"], "humor", [], [], 10, stats=_rs,
+                                                trust_gender=True)}
+check("кастинг: «N-year-old» в описании Google — не «пожилой»; молодой и быстрый проходит с очками",
+      "de-de-podcaster-3" in _rp and not any(w.startswith("−old") for w in _rp["de-de-podcaster-3"]["why"])
+      and _rp["de-de-podcaster-3"]["score"] >= 5, _rp.get("de-de-podcaster-3"))
+check("кастинг: продажи из персоны Google («Commerce», «Commercial», «Influencer») — плюс молодому продавцу",
+      "ko-kr-commercial-4" in _rp and "commercial" in _rp["ko-kr-commercial-4"]["why"], _rp.get("ko-kr-commercial-4"))
+check("кастинг: «старый, хрипит, медленно» и «юрист 50 лет, авторитетный» — мимо молодого парня",
+      "en-us-grandpa-1" not in _rp and "ar-001-advisor-10" not in _rp and _rs["negative"] == 2, (list(_rp), _rs))
+# 04.12.2026, владелец: «девушки 18–25, максимум до 25; в основном быстрые, медленных 2–3; пару голосов как в аниме»
+check("возраст: «Late 20s» = 28, «early 20s» = 22, «20s» = 25",
+      gvs.voice_age("Late 20s Smart-home voice assistant") == 28 and gvs.voice_age("in her early 20s") == 22
+      and gvs.voice_age("a woman in her 20s") == 25 and gvs.voice_age("23-year-old Influencer") == 23)
+_girls = [
+    {"name": "tr-tr-commercial-2", "gender": "f", "language_code": "tr-TR", "pitch": "medium",
+     "persona": "Advertising Pitch & Commerce / Commercial Voiceover (Influencer)", "context": "Growth & Marketing",
+     "description": "22-year-old Influencer from Istanbul. Voice is bright, fast, and eager."},
+    {"name": "ru-ru-assistant-4", "gender": "f", "language_code": "ru-RU", "pitch": "medium",
+     "description": "Late 20s assistant from Moscow. Voice is warm and fast."},
+    {"name": "en-us-host-9", "gender": "f", "language_code": "en-US", "pitch": "medium",
+     "description": "33-year-old Host. Voice is energetic and fast."},
+    {"name": "en-us-calm-2", "gender": "f", "language_code": "en-US", "pitch": "medium",
+     "description": "24-year-old Student. Voice is slow and unhurried."},
+    {"name": "pl-pl-assistant-1", "gender": "f", "language_code": "pl-PL"},
+]
+_gs = {}
+_gp = [v["name"] for v in gvs.pick_candidates(_girls, gvs.ROLES["female-sales-young"], "energetic",
+                                              ["tr", "ru", "en", "pl"], [], 10, stats=_gs, trust_gender=True)]
+check("кастинг «девушка 18–25»: 22 года и быстрая — да; 28 и 33 года — мимо совсем; медленная — мимо; без возраста — остаётся",
+      _gp == ["tr-tr-commercial-2", "pl-pl-assistant-1"] and _gs.get("too_old") == 2, (_gp, _gs))
+_old_ok = gvs.pick_candidates([{"name": "en-us-velvet-3", "gender": "f", "language_code": "en-US",
+                                "description": "31-year-old Narrator. Voice is velvety and smooth."}],
+                              gvs.ROLES["female-velvet"], "charming", ["en"], [], 5, trust_gender=True)
+_cap = {**gvs.ROLES["female-velvet"], "age": (18, 25), "age_strict": True}
+_old_cut = gvs.pick_candidates([{"name": "en-us-velvet-3", "gender": "f", "language_code": "en-US",
+                                 "description": "31-year-old Narrator. Voice is velvety and smooth."}],
+                               _cap, "charming", ["en"], [], 5, trust_gender=True)
+check("--age-max 25: бархатная 31 года проходит в обычном кастинге и отсекается с пределом", len(_old_ok) == 1 and not _old_cut)
+_an = [v["name"] for v in gvs.pick_candidates(
+    [{"name": "ja-jp-idol-1", "gender": "f", "language_code": "ja-JP", "pitch": "high",
+      "description": "19-year-old Idol from Tokyo. Voice is cute, bubbly and playful."},
+     {"name": "ja-jp-narrator-2", "gender": "f", "language_code": "ja-JP", "pitch": "low",
+      "description": "45-year-old Narrator. Voice is deep and calm."}],
+    gvs.ROLES["female-anime"], "positive", ["ja"], [], 5, trust_gender=True)]
+check("кастинг «аниме»: звонкая 19-летняя — да, 45-летняя с низким голосом — нет", _an == ["ja-jp-idol-1"], _an)
 check("классические кандидаты ролей существуют и нужного пола",
       all(gv.is_classic(n) and gv.gender(n) == r["gender"] for r in gvs.ROLES.values() for n in r.get("classics", ())))
 check("возраст из описания Google", gvs.voice_age("Female, around 32 years old, warm") == 32
@@ -566,6 +637,138 @@ check("--add --style: голос библиотеки с характером, �
       _rows["tr-tr-husky-1"].style == "charming" and _rows["tr-tr-husky-1"].title == "бархатный"
       and _rows["Sulafat"].style == "warm" and _rows["Sulafat"].title is None and "Kore" not in _rows, list(_rows))
 gv.invalidate()
+
+# --voice-check: высота голоса без ушей (владелец 04.12.2026: на кастинге девушек звучали парни)
+import numpy as _np
+import re
+def _tone(hz, sec=1.5, rate=24000):
+    t = _np.arange(int(rate * sec)) / rate
+    sig = sum(_np.sin(2 * _np.pi * hz * k * t) / k for k in (1, 2, 3, 4))
+    return (sig / _np.abs(sig).max() * 8000).astype(_np.int16).tobytes()
+check("высота голоса: 110 Гц — мужской, 220 Гц — женский, тишина — не ясно",
+      abs(gvs.pitch_hz(_tone(110)) - 110) < 4 and gvs.pitch_gender(gvs.pitch_hz(_tone(110))) == "мужской"
+      and abs(gvs.pitch_hz(_tone(220)) - 220) < 6 and gvs.pitch_gender(gvs.pitch_hz(_tone(220))) == "женский"
+      and gvs.pitch_hz(b"\x00\x00" * 24000) is None and gvs.pitch_gender(None) == "не ясно")
+check("setup: голос в voiceConfig.voice или в prebuiltVoiceConfig.voiceName",
+      gvs._setup("m", "en-gb-x-1", "ru", field="voice")["generationConfig"]["speechConfig"]["voiceConfig"] == {"voice": "en-gb-x-1"}
+      and gvs._setup("m", "Kore", "ru")["generationConfig"]["speechConfig"]["voiceConfig"]
+      == {"prebuiltVoiceConfig": {"voiceName": "Kore"}})
+
+class _PitchGoogle(_FakeGoogle):
+    """Женский голос библиотеки по voiceName звучит мужским (как услышал владелец), по voice — женским."""
+    async def send(self, data):
+        m = json.loads(data)
+        self.sent.append(m)
+        if "setup" in m:
+            vc = m["setup"]["generationConfig"]["speechConfig"]["voiceConfig"]
+            self.voice, self.field = (vc["voice"], "voice") if "voice" in vc else (vc["prebuiltVoiceConfig"]["voiceName"], "name")
+            self.out.append({"setupComplete": {}})
+        else:
+            hz = {"Kore": 220, "Puck": 115}.get(self.voice, 110 if self.field == "name" else 230)
+            pcm = base64.b64encode(_tone(hz)).decode()
+            self.out += [{"serverContent": {"modelTurn": {"parts": [{"inlineData": {"data": pcm}}]}}},
+                         {"serverContent": {"turnComplete": True}}]
+_ws.connect = lambda url, **kw: _PitchGoogle(url, **kw)
+_raw_lib = gvs._raw_library
+gvs._raw_library = lambda key, g: ([{"id": "en-gb-commercial-9", "gender": "female", "displayName": "Commercial 9"}]
+                                   if g == "female" else
+                                   [{"id": "en-gb-commercial-9", "gender": "male"}, {"id": "Puck", "gender": "male"}])
+_out = io.StringIO()
+try:
+    with contextlib.redirect_stdout(_out):
+        asyncio.run(asyncio.wait_for(gvs.voice_check(types.SimpleNamespace(
+            voice_check=["en-gb-commercial-9"], key="k", model="gemini-4-live", parallel=3)), 30))
+finally:
+    _ws.connect, gvs._raw_library = _real_connect, _raw_lib
+_vc = _out.getvalue()
+_line = next((l for l in _vc.splitlines() if l.strip().startswith("en-gb-commercial-9 ") and "по списку Google" in l), "")
+check("--voice-check: одинаковые имена у женских и мужских видны, у голоса — оба способа с высотой и полом",
+      "одинаковых имён у женских и мужских: 1" in _vc and re.search(r"prebuiltVoiceConfig\.voiceName: 1[01]\d Гц → мужской", _line)
+      and re.search(r"voiceConfig\.voice: 2[23]\d Гц → женский", _line) and "Kore" in _vc and "Puck" in _vc, _line or _vc[-600:])
+
+check("кастинг: пол диктора первой строкой подсказки (девушки звучали парнями из-за «Ты энергичный продавец»)",
+      gvs._casting_system("ky", "energetic", "f")[0].startswith(gvs.GENDER_LINES["f"])
+      and gvs._casting_system("ru", "humor", "m")[0].startswith(gvs.GENDER_LINES["m"])
+      and not gvs._casting_system("ky", "energetic")[0].startswith("Ты девушка")
+      and all(s_["systemInstruction"]["parts"][0]["text"].startswith(gvs.GENDER_LINES["f"]) for s_ in _setups))
+
+class _StyleGoogle(_PitchGoogle):
+    """Женский голос с подсказкой характера без пола звучит мужским, со строкой пола — женским."""
+    async def send(self, data):
+        m = json.loads(data)
+        if "setup" in m:
+            self.female_line = m["setup"]["systemInstruction"]["parts"][0]["text"].startswith("Ты девушка")
+        elif "realtimeInput" in m and self.voice not in ("Kore", "Puck"):
+            self.sent.append(m)
+            pcm = base64.b64encode(_tone(230 if self.female_line else 110)).decode()
+            self.out += [{"serverContent": {"modelTurn": {"parts": [{"inlineData": {"data": pcm}}]}}},
+                         {"serverContent": {"turnComplete": True}}]
+            return
+        await super().send(data)
+_ws.connect = lambda url, **kw: _StyleGoogle(url, **kw)
+gvs._raw_library = lambda key, g: ([{"id": "en-gb-commercial-9", "gender": "female"}, {"id": "kore", "gender": "female"}]
+                                   if g == "female" else [{"id": "puck", "gender": "male"}])
+_out = io.StringIO()
+try:
+    with contextlib.redirect_stdout(_out):
+        asyncio.run(asyncio.wait_for(gvs.voice_check(types.SimpleNamespace(
+            voice_check=["en-gb-commercial-9"], key="k", model="gemini-4-live", parallel=3, style="energetic")), 30))
+finally:
+    _ws.connect, gvs._raw_library = _real_connect, _raw_lib
+_vc = _out.getvalue()
+_line = next((l for l in _vc.splitlines() if l.strip().startswith("en-gb-commercial-9 ") and "по списку Google" in l), "")
+check("--voice-check --style: подсказка кастинга без пола → мужской, с полом → женский; Kore по списку (регистр)",
+      re.search(r"кастинг как был: 1[01]\d Гц → мужской", _line) and re.search(r"пол диктора: 2[23]\d Гц → женский", _line)
+      and "одинаковых имён у женских и мужских: 0" in _vc
+      and re.search(r"Kore\s+по списку Google женский", _vc) and "Не тем полом звучат: en-gb-commercial-9 — подсказка кастинга уводит голос" in _vc
+      and "Kore," not in _vc.split("Не тем полом звучат:")[-1], _line or _vc[-600:])
+
+# --add / --refresh: данные голоса по id из полного списка (поиск Google по id голос не находит — 05.12.2026)
+_full = {"female": [{"name": "es-419-commercial-6", "gender": "f", "language_code": "es-419", "accent": "Mexico",
+                     "description": "23-year-old Influencer"}],
+         "male": [{"name": "en-nz-commercial-2", "gender": "m", "language_code": "en-NZ", "description": "guy"}],
+         "neutral": []}
+_calls = []
+def _fake_list(key, **kw):
+    _calls.append(kw)
+    if kw.get("search"):
+        return [{"name": "es-419-commercial-60", "gender": "f"}]      # поиск по подписи — не тот голос
+    return list(_full.get(kw.get("gender"), []))
+_real_list2 = gv.list_library
+gv.list_library = _fake_list
+gvs._lookup = _orig_lookup
+gvs._LIBRARY_INDEX.clear()
+try:
+    _lk = gvs._lookup("k", "ES-419-commercial-6")
+    _lk2 = gvs._lookup("k", "en-nz-commercial-2")
+    _out = io.StringIO()
+    with contextlib.redirect_stdout(_out):
+        _lk3 = gvs._lookup("k", "nobody-1")
+    check("--add: голос библиотеки по id из полного списка (пол, язык), список читается один раз; нет у Google — пометка",
+          _lk.get("gender") == "f" and _lk.get("language_code") == "es-419" and _lk2.get("gender") == "m"
+          and sum(1 for c in _calls if not c.get("search")) == 3 and _lk3 == {"name": "nobody-1"}
+          and "пол и язык не записаны" in _out.getvalue(), (_lk, _calls))
+    _eng3 = create_engine("sqlite://")
+    GeminiLibraryVoice.__table__.create(_eng3)
+    _S3 = sessionmaker(bind=_eng3)
+    _db3 = _S3()
+    _db3.add_all([GeminiLibraryVoice(voice_name="es-419-commercial-6", title="бархатная", style="charming"),
+                  GeminiLibraryVoice(voice_name="en-nz-commercial-2", title="парень", gender="m", language_code="en-NZ",
+                                     description="старое"),
+                  GeminiLibraryVoice(voice_name="Sulafat", style="warm")])
+    _db3.commit()
+    gvs._session = lambda: _S3()
+    with contextlib.redirect_stdout(io.StringIO()):
+        gvs.refresh(types.SimpleNamespace(key="k"))
+    _r3 = {r.voice_name: r for r in _S3().query(GeminiLibraryVoice)}
+    check("--refresh: пустые пол/язык/описание дописаны, подпись и характер как были; заполненные и классические не тронуты",
+          _r3["es-419-commercial-6"].gender == "f" and _r3["es-419-commercial-6"].language_code == "es-419"
+          and _r3["es-419-commercial-6"].title == "бархатная" and _r3["es-419-commercial-6"].style == "charming"
+          and _r3["en-nz-commercial-2"].description == "старое" and _r3["Sulafat"].gender is None,
+          {k: (r.gender, r.language_code, r.title, r.style) for k, r in _r3.items()})
+finally:
+    gv.list_library = _real_list2
+    gv.invalidate()
 
 print(f"\nПРОВАЛОВ: {failures}")
 sys.exit(1 if failures else 0)

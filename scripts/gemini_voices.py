@@ -14,6 +14,8 @@
     python scripts/gemini_voices.py --sample Aoede --lang ky --codes ky,ky-KG,kk,none  # влияет ли язык голоса
     python scripts/gemini_voices.py --sample Aoede Kore --lang ky --prompts ru,ky,accent  # язык подсказки и акцент
     python scripts/gemini_voices.py --latency Aoede ru-ru-podcaster-1 --lang ky --rounds 6   # задержка ответа голоса
+    python scripts/gemini_voices.py --voice-check en-gb-commercial-9 cs-cz-tutor-4   # звучит мужским или женским
+    python scripts/gemini_voices.py --voice-check en-gb-commercial-9 --style energetic   # на подсказке кастинга
     python scripts/gemini_voices.py --roles                        # роли кастинга и характеры голосов
     python scripts/gemini_voices.py --casting female-velvet --lang ru --lang tr --lang az --max 12   # раунд кастинга
     python scripts/gemini_voices.py --casting male-calm --lang ru --lang tr --lang az --max 8 --dry  # только кандидаты
@@ -24,6 +26,7 @@
     python scripts/gemini_voices.py --add NAME --title "Айзада — Бишкек" --gender f
     python scripts/gemini_voices.py --auto ky --max 12             # открыть все кыргызские голоса (до 12)
     python scripts/gemini_voices.py --list                         # открытые голоса
+    python scripts/gemini_voices.py --refresh                      # дописать пол и язык голосам, где их нет
     python scripts/gemini_voices.py --disable NAME                 # скрыть из кабинета (карточки с ним → Aoede)
 
 Кыргызских голосов в библиотеке может не быть (03.12.2026: `--lang ky` → 0). Это не мешает: язык и акцент речи
@@ -40,6 +43,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sys
 import time
 import wave
@@ -159,12 +163,30 @@ def stats(args) -> None:
         print("\nУ голосов нет языка в ответе Google — фильтр --lang их не найдёт, ищите через --search / --region.")
 
 
+_LIBRARY_INDEX: dict = {}
+
+
+def _library_index(key: str) -> dict:
+    """Все готовые голоса библиотеки по id (один раз за запуск: по полу, страницы по 1000)."""
+    if not _LIBRARY_INDEX:
+        for g in ("female", "male", "neutral"):
+            for v in gv.list_library(key, gender=g, page_size=1000, max_pages=10):
+                _LIBRARY_INDEX.setdefault(v["name"].lower(), v)
+    return _LIBRARY_INDEX
+
+
 def _lookup(key: str, name: str) -> dict:
-    """Данные голоса из библиотеки по имени (поиск по имени; точное совпадение — первым)."""
+    """Данные голоса из библиотеки по имени. Поиск Google (`search`) ищет по подписи и описанию, а не по id
+    (05.12.2026: 21 голос кастинга записался без пола и языка) — поэтому сначала полный список по id, потом поиск
+    (свои голоса, которых нет среди готовых)."""
     try:
+        v = _library_index(key).get(name.lower())
+        if v:
+            return v
         for v in gv.list_library(key, search=name, voice_type="", max_pages=3):
             if v["name"].lower() == name.lower():
                 return v
+        print(f"  ({name}: у Google такого голоса нет — пол и язык не записаны)")
     except Exception as exc:
         print(f"  (данные голоса {name} не получены: {exc})")
     return {"name": name}
@@ -206,6 +228,34 @@ def add(args, names) -> None:
         db.close()
     gv.invalidate()
     print("Готово: в кабинете голоса появятся в течение минуты (Voksy Live Go → голос).")
+
+
+def refresh(args) -> None:
+    """Дописать пол, язык, акцент и описание открытым голосам библиотеки, у которых их нет (подпись и характер —
+    как были). Голоса, открытые до 05.12.2026, могли записаться без пола: на звонке тогда нет строки «говори женским
+    голосом», а при откате на 3.8 — классического голоса того же рода."""
+    from backend.models.gemini_voice import GeminiLibraryVoice
+    key = _key(args)
+    db = _session()
+    fixed = 0
+    try:
+        for row in db.query(GeminiLibraryVoice).order_by(GeminiLibraryVoice.id):
+            if gv.is_classic(row.voice_name) or (row.gender and row.language_code and row.description):
+                continue
+            v = _lookup(key, row.voice_name)
+            if not v.get("gender") and not v.get("language_code"):
+                continue
+            row.gender = row.gender or v.get("gender") or None
+            row.language_code = row.language_code or v.get("language_code")
+            row.accent = row.accent or v.get("accent")
+            row.description = row.description or v.get("description")
+            fixed += 1
+            print(f"  дописан: {_line({**v, 'title': row.title, 'gender': row.gender})}")
+        db.commit()
+    finally:
+        db.close()
+    gv.invalidate()
+    print(f"Готово: дописано голосов — {fixed}.")
 
 
 def auto(args) -> None:
@@ -253,8 +303,11 @@ def disable(names) -> None:
     gv.invalidate()
 
 
-def _setup(model: str, voice: str, lang: str, prompt: str = "ru", system: str = "") -> dict:
-    speech = {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}}
+def _setup(model: str, voice: str, lang: str, prompt: str = "ru", system: str = "", field: str = "name") -> dict:
+    # field="voice" — голос в speechConfig.voiceConfig.voice (документация Live: «prebuilt name, voice_… ID или
+    # voicekey_…»), иначе prebuiltVoiceConfig.voiceName — как на звонке. --voice-check сравнивает оба.
+    speech = ({"voiceConfig": {"voice": voice}} if field == "voice"
+              else {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": voice}}})
     if lang and lang.lower() not in ("none", "off"):
         speech["languageCode"] = lang
     text = system or SAMPLE_PROMPTS.get(prompt, SAMPLE_PROMPTS["ru"])[0]
@@ -495,7 +548,8 @@ ROLES = {
     "female-sales": {
         "title": "Женский энергичный, «отдел продаж»", "gender": "f", "style": "energetic", "label": "энергичный",
         "words": {"energetic": 3, "upbeat": 2, "confident": 2, "enthusiastic": 2, "lively": 2, "sales": 2,
-                  "persuasive": 2, "dynamic": 2, "bright": 1, "friendly": 1, "warm": 1},
+                  "persuasive": 2, "dynamic": 2, "bright": 1, "friendly": 1, "warm": 1, "eager": 1,
+                  "engaging": 2, "commerce": 2, "commercial": 2, "influencer": 2, "marketing": 1},
         "avoid": _AVOID_COMMON + ("high-pitched", "elderly", "old", "sleepy", "whisper"),
         "pitch": ("medium",), "age": (22, 40),
         "classics": ["Laomedeia", "Kore", "Zephyr", "Autonoe"], "exclude": ["tr-tr-tutor-1"],
@@ -507,6 +561,45 @@ ROLES = {
         "avoid": _AVOID_COMMON + ("elderly", "old", "older", "mature", "grandmother", "deep"),
         "pitch": ("medium", "high"), "age": (18, 27),
         "classics": ["Leda", "Zephyr", "Laomedeia", "Autonoe"],
+    },
+    "female-sales-young": {
+        # владелец 04.12.2026: «девушка 18–25, приятная, для продаж: быстро отвечает, быстро и логично объясняет,
+        # позитивная, живая; в основном быстрые, бархатные — можно, медленных 2–3» (медленные — female-velvet --age-max 25)
+        "title": "Девушка 18–25: быстрая, живая, позитивная — продажи и консультации", "gender": "f",
+        "style": "energetic", "label": "молодая, быстрая",
+        "words": {"young": 3, "youthful": 3, "energetic": 2, "upbeat": 2, "lively": 2, "cheerful": 2, "fast": 2,
+                  "quick": 2, "brisk": 2, "snappy": 2, "eager": 2, "bright": 2, "engaging": 2, "confident": 2,
+                  "persuasive": 2, "velvet": 2, "velvety": 2, "smooth": 2, "commerce": 2, "commercial": 2,
+                  "influencer": 2, "crisp": 1, "articulate": 1, "clear": 1, "friendly": 1, "warm": 1, "bubbly": 1,
+                  "playful": 1, "breezy": 1, "conversational": 1, "marketing": 1, "positive": 1},
+        "avoid": _AVOID_COMMON + ("elderly", "old", "older", "mature", "grandmother", "motherly", "senior", "wise",
+                                  "seasoned", "slow", "unhurried", "deliberate", "sleepy", "meditation", "audiobook",
+                                  "documentary", "authoritative", "stern", "harsh", "raspy", "gravelly",
+                                  "newsreader", "high-pitched"),
+        "pitch": ("medium",), "age": (18, 25), "age_strict": True,
+        "classics": ["Leda", "Laomedeia", "Autonoe", "Zephyr", "Aoede"],
+        "exclude": ["ru-ru-podcaster-1", "tr-tr-tutor-1"],
+    },
+    "female-anime": {
+        # владелец 04.12.2026: «можно добавить пару голосов как в аниме — японский диктор, говорит по-кыргызски»
+        "title": "Девушка в стиле аниме: японский диктор говорит по-кыргызски (2–3 голоса для разнообразия)",
+        "gender": "f", "style": "positive", "label": "аниме, звонкий",
+        "words": {"anime": 3, "kawaii": 3, "cute": 3, "idol": 2, "bubbly": 2, "playful": 2, "cheerful": 2,
+                  "bright": 2, "sweet": 2, "youthful": 2, "young": 2, "energetic": 1, "lively": 1, "friend": 1},
+        "avoid": ("shrill", "piercing", "nasal", "robotic", "monotone", "elderly", "old", "older", "mature",
+                  "grandmother", "motherly", "deep", "stern", "authoritative", "raspy", "gravelly"),
+        "pitch": ("medium", "high"), "age": (16, 25), "age_strict": True,
+        "classics": ["Leda", "Zephyr"],
+    },
+    "female-tender": {
+        "title": "Женский нежный, мягкий, молодой", "gender": "f", "style": "warm", "label": "нежный, мягкий",
+        "words": {"tender": 3, "gentle": 3, "soft": 3, "sweet": 2, "delicate": 2, "airy": 2, "young": 2,
+                  "youthful": 2, "warm": 1, "kind": 1, "soothing": 1, "breathy": 1, "smooth": 1, "friendly": 1},
+        "avoid": _AVOID_COMMON + ("harsh", "stern", "strict", "raspy", "gravelly", "elderly", "old", "older",
+                                  "grandmother", "authoritative", "newsreader", "news"),
+        "pitch": ("medium", "high"), "age": (19, 32),
+        "classics": ["Achernar", "Vindemiatrix", "Leda", "Aoede", "Despina"],
+        "exclude": ["ru-ru-podcaster-1", "tr-tr-tutor-1"],
     },
     "female-warm": {
         "title": "Женщина тёплая, «домашний» голос", "gender": "f", "style": "warm", "label": "тёплый, домашний",
@@ -551,16 +644,26 @@ ROLES = {
         "pitch": ("low", "medium"), "age": (28, 60), "classics": ["Charon", "Rasalgethi", "Iapetus"],
     },
     "male-young": {
-        "title": "Молодой парень, энергичный", "gender": "m", "style": "energetic", "label": "молодой, энергичный",
-        "words": {"young": 3, "youthful": 3, "energetic": 2, "upbeat": 2, "lively": 2, "cheerful": 2, "dynamic": 1,
-                  "enthusiastic": 1, "friendly": 1, "casual": 1},
-        "avoid": _AVOID_COMMON + ("elderly", "old", "older", "mature", "grandfather"),
-        "pitch": ("medium",), "age": (18, 30), "classics": ["Puck", "Fenrir", "Sadachbia", "Zubenelgenubi"],
+        "title": "Молодой парень: быстрый, живой, с юмором — продажи и консультации", "gender": "m",
+        "style": "energetic", "label": "молодой, быстрый",
+        "words": {"young": 3, "youthful": 3, "energetic": 2, "upbeat": 2, "lively": 2, "cheerful": 2, "fast": 2,
+                  "quick": 2, "brisk": 2, "snappy": 2, "witty": 2, "playful": 2, "charismatic": 2, "dynamic": 1,
+                  "enthusiastic": 1, "friendly": 1, "casual": 1, "conversational": 1, "confident": 1, "bright": 1,
+                  "sales": 1, "sarcastic": 1, "excitable": 1, "eager": 2, "engaging": 2, "breezy": 1,
+                  "crisp": 1, "colorful": 1, "commerce": 2, "commercial": 2, "influencer": 2, "marketing": 1,
+                  "peer": 1, "friend": 1},
+        # владелец 04.12.2026: «мужские голоса как стариковские, много думают» — отсекаем возраст и медленную подачу
+        "avoid": _AVOID_COMMON + ("elderly", "old", "older", "mature", "grandfather", "grandfatherly", "senior",
+                                  "wise", "seasoned", "gravelly", "raspy", "slow", "deliberate", "sleepy",
+                                  "audiobook", "documentary", "meditation", "unhurried", "authoritative"),
+        "pitch": ("medium",), "pitch_avoid": ("low",), "age": (18, 30),
+        "classics": ["Puck", "Fenrir", "Sadachbia", "Zubenelgenubi", "Achird"],
     },
     "male-sales": {
         "title": "Мужчина-продавец, уверенный", "gender": "m", "style": "energetic", "label": "уверенный продавец",
         "words": {"confident": 3, "persuasive": 3, "energetic": 2, "friendly": 2, "sales": 2, "assertive": 2,
-                  "charismatic": 2, "firm": 1, "upbeat": 1, "warm": 1},
+                  "charismatic": 2, "firm": 1, "upbeat": 1, "warm": 1, "engaging": 2, "commerce": 2,
+                  "commercial": 2, "marketing": 1},
         "avoid": _AVOID_COMMON + ("timid", "shy", "whisper", "elderly"),
         "pitch": ("low", "medium"), "age": (26, 45), "classics": ["Alnilam", "Orus", "Sadaltager"],
     },
@@ -607,13 +710,16 @@ def voice_age(text: str):
     m = re.search(r"\b(\d{2})\s*(?:-\s*|\s)?(?:years?|yrs?|year-old|y/o|лет|года|год)\b", t)
     if m and 12 <= int(m.group(1)) <= 95:
         return int(m.group(1))
-    m = re.search(r"\b([1-8])0s\b", t)
-    if m:
-        return int(m.group(1)) * 10 + 5
+    m = re.search(r"\b(?:(early|mid|late)[\s-]+)?([1-8])0s\b", t)
+    if m:   # «Late 20s» = 28, «early 20s» = 22, «20s» = 25
+        return int(m.group(2)) * 10 + {"early": 2, "mid": 5, "late": 8}.get(m.group(1) or "", 5)
     for w, age in _AGE_WORDS.items():
         if w in t:
             return age
     return None
+
+
+_AGE_PHRASE = re.compile(r"\byears?[\s-]+old\b|\byear-olds?\b")
 
 
 def _has_word(text: str, word: str) -> bool:
@@ -628,18 +734,21 @@ def score_voice(v: dict, role: dict, style: str = "") -> tuple:
     # всё, что Google пишет о голосе: описание, имя в каталоге, акцент, персона и контекст (свободный текст), высота
     text = " ".join(str(v.get(k) or "") for k in ("description", "title", "accent", "persona", "context", "pitch")
                     ).lower() + " " + persona
+    # 04.12.2026: Google пишет «22-year-old Concierge» — слово «old» из возраста считалось «пожилой» (−3 каждому),
+    # и из 981 голоса в кастинг не прошёл 943. Возраст берём числом (voice_age), а для слов — без «year-old».
+    words = _AGE_PHRASE.sub(" ", text)
     score, why = 0, []
     for w, weight in role.get("words", {}).items():
-        if _has_word(text, w):
+        if _has_word(words, w):
             score += weight
             why.append(w)
     st = voice_styles.get(style)
     for w in (st or {}).get("words", ()):
-        if w not in role.get("words", {}) and _has_word(text, w):
+        if w not in role.get("words", {}) and _has_word(words, w):
             score += 1
             why.append(w)
     for w in role.get("avoid", ()):
-        if _has_word(text, w):
+        if _has_word(words, w):
             score -= 3
             why.append("−" + w)
     pitch = (v.get("pitch") or "").lower()
@@ -650,16 +759,22 @@ def score_voice(v: dict, role: dict, style: str = "") -> tuple:
         elif "high" in pitch and "high" not in role["pitch"]:
             score -= 2
             why.append(f"−высота {pitch}")
+    if pitch and any(p in pitch for p in role.get("pitch_avoid", ())):
+        score -= 2                       # у молодого парня низкий голос звучит старше
+        why.append(f"−высота {pitch}")
     age = voice_age(text)
     lo, hi = role.get("age") or (0, 200)
     if age is not None:
         if lo <= age <= hi:
             score += 1
             why.append(f"{age} лет")
+        elif role.get("age_strict") and age > hi:
+            score -= 100                 # владелец 04.12.2026: девушки «максимум до 25» — старше не берём совсем
+            why.append(f"−{age} лет (старше {hi})")
         elif age < lo - 6 or age > hi + 6:
             score -= 2
             why.append(f"−{age} лет")
-    liked = next((w for w in role.get("like", ()) if w == persona or _has_word(text, w)), None)
+    liked = next((w for w in role.get("like", ()) if w == persona or _has_word(words, w)), None)
     if liked:
         score += 3
         why.append(f"как {liked}")
@@ -719,6 +834,8 @@ def pick_candidates(voices: list, role: dict, style: str, langs: list, regions: 
             why.append("−пол не указан")
         if score < 0:
             st["negative"] += 1
+            if any("(старше" in w for w in why):
+                st["too_old"] = st.get("too_old", 0) + 1
             continue
         st["kept"] += 1
         groups.setdefault(group, []).append({**v, "score": score, "why": why or ["описания нет"], "group": group})
@@ -734,10 +851,23 @@ def pick_candidates(voices: list, role: dict, style: str, langs: list, regions: 
     return out
 
 
-def _casting_system(lang: str, style: str) -> tuple:
-    """Подсказка диктору кастинга: (system instruction, приставка к фразе). Кыргызская фраза — с правилом
-    произношения по-кыргызски (раунд 3: так кыргызский чище), манера — описание характера."""
+# Пол диктора первой строкой подсказки (04.12.2026: на кастинге девушек владелец услышал парней — манера характера
+# написана в мужском роде «Ты энергичный продавец…», и Gemini 4 по ней уводил женский голос в мужской; на звонке
+# то же делает voice_hints.gemini_prompt_head — «говори женским голосом, в женском роде»).
+GENDER_LINES = {
+    "f": "Ты девушка: говори своим женским голосом, в женском роде («рада», «готова», «записала»). "
+         "YOU ARE A YOUNG WOMAN: KEEP YOUR OWN FEMALE VOICE.",
+    "m": "Ты парень: говори своим мужским голосом, в мужском роде («рад», «готов», «записал»). "
+         "YOU ARE A YOUNG MAN: KEEP YOUR OWN MALE VOICE.",
+}
+
+
+def _casting_system(lang: str, style: str, gender: str = "") -> tuple:
+    """Подсказка диктору кастинга: (system instruction, приставка к фразе). Пол голоса — первой строкой, кыргызская
+    фраза — с правилом произношения по-кыргызски (раунд 3: так кыргызский чище), манера — описание характера."""
     base_sys, prefix = SAMPLE_PROMPTS["accent" if lang == "ky" else "ru"]
+    if gender in GENDER_LINES:
+        base_sys = GENDER_LINES[gender] + "\n" + base_sys
     hint = voice_styles.dictor_hint(style)
     if hint:
         base_sys += "\nМанера (характер голоса), передай её интонацией, не меняя слов: " + hint
@@ -757,11 +887,12 @@ async def _open_quiet(ws, setup: dict) -> str:
     return "" if "setupComplete" in first else json.dumps(first, ensure_ascii=False)[:300]
 
 
-async def _cast_take(key: str, model: str, voice: str, lang: str, style: str, text: str, rounds: int) -> dict:
+async def _cast_take(key: str, model: str, voice: str, lang: str, style: str, text: str, rounds: int,
+                     gender: str = "") -> dict:
     """Одна сессия: голос с языком голоса `lang` говорит фразу продавца в характере `style`, затем `rounds`
     коротких реплик (как ответы на звонке) — секунды до первого звука. Одна повторная попытка при сбое."""
     import websockets
-    system, prefix = _casting_system(lang, style)
+    system, prefix = _casting_system(lang, style, gender)
     phrases = LATENCY_TEXT.get(lang, LATENCY_TEXT["ru"])
     res = {"pcm": b"", "said": "", "first_at": None, "lat": [], "error": ""}
     for attempt in range(2):
@@ -882,11 +1013,14 @@ def _print_funnel(st: dict, args, show_samples: bool = False) -> None:
         langs += " · регионы " + ", ".join(args.region)
     print(f"Отбор: всего {st['total']} → не того пола {st['wrong_gender']}, другой язык {st['wrong_lang']} "
           f"(нужны: {langs}), классические / отвергнутые / эталоны {st['skipped']} → подходят по языку "
-          f"{st['lang_ok']} (с описанием {st['with_text']}) → мимо по словам описания {st['negative']} → "
+          f"{st['lang_ok']} (с описанием {st['with_text']}) → мимо по словам описания {st['negative']}"
+          f"{' (из них старше предела возраста ' + str(st['too_old']) + ')' if st.get('too_old') else ''} → "
           f"в кандидаты {st['kept']}")
-    if st["lang_ok"] == 0 and st["langs_seen"]:
-        top = sorted(st["langs_seen"].items(), key=lambda x: -x[1])[:15]
-        print("  Языки дикторов в библиотеке: " + ", ".join(f"{k} {n}" for k, n in top)
+    # 04.12.2026: из 997 мужских голосов на ru/tr/az — 2, и оба в возрасте. В --dry всегда показываем, на каких
+    # языках у библиотеки есть дикторы этого пола, — отсюда выбирать --lang
+    if st["langs_seen"] and (st["lang_ok"] == 0 or show_samples):
+        top = sorted(st["langs_seen"].items(), key=lambda x: -x[1])[:30]
+        print("  Языки дикторов в библиотеке (этого пола): " + ", ".join(f"{k} {n}" for k, n in top)
               + " — укажите нужные через --lang")
     if show_samples and st["samples"]:
         print("  Что Google пишет о голосах (первые подходящие по языку):")
@@ -902,6 +1036,9 @@ async def casting(args) -> None:
     коротких реплик (пауза перед ответом) → одна страница со всеми записями (R2, 7 дней)."""
     role_key = args.casting
     role = ROLES[role_key]
+    if getattr(args, "age_max", None):   # «не старше N»: голоса с возрастом в описании старше — мимо совсем
+        lo = (role.get("age") or (0, 200))[0]
+        role = {**role, "age": (min(lo, args.age_max), args.age_max), "age_strict": True}
     style = args.style if args.style and args.style != "none" else role["style"]
     key = _key(args)
     rounds = 3 if args.rounds is None else max(0, args.rounds)
@@ -912,7 +1049,8 @@ async def casting(args) -> None:
     skip = {n.lower() for n in role.get("exclude", ())} | {n.lower() for n in role.get("reference", ())}
     gender = {"f": "female", "m": "male"}.get(role["gender"])
     print(f"Роль: {role['title']} · характер: {voice_styles.title(style)} · языки диктора: "
-          f"{', '.join(args.lang or ['любые'])}{' · регионы: ' + ', '.join(args.region) if args.region else ''}")
+          f"{', '.join(args.lang or ['любые'])}{' · регионы: ' + ', '.join(args.region) if args.region else ''}"
+          f"{' · не старше ' + str(role['age'][1]) + ' лет' if role.get('age_strict') else ''}")
     library, by_gender = [], True
     try:
         library = gv.list_library(key, gender=gender, voice_type=args.type, page_size=1000, max_pages=10)
@@ -978,7 +1116,8 @@ async def casting(args) -> None:
         async with sem:
             r["takes"] = {}
             for lang in ("ky", "ru"):
-                t = await _cast_take(key, args.model, r["name"], lang, style, texts[lang], rounds if lang == "ky" else 0)
+                t = await _cast_take(key, args.model, r["name"], lang, style, texts[lang], rounds if lang == "ky" else 0,
+                                     role.get("gender", ""))
                 if t["pcm"]:
                     name = f"{r['num']:02d}-{r['name']}-{lang}.wav"
                     data = _wav(t["pcm"])
@@ -1025,6 +1164,154 @@ async def casting(args) -> None:
           "(R2 недоступен — скачайте папку целиком)")
 
 
+# ====================================================================== проверка пола голоса (04.12.2026)
+# Владелец на кастинге девушек услышал мужские голоса. Проверка без ушей: высота голоса (основной тон, медиана по
+# звонким кускам) — у мужчин обычно 85–140 Гц, у женщин 150–300 Гц. Голос говорит фразу двумя способами передачи
+# (prebuiltVoiceConfig.voiceName — как на звонке, и voiceConfig.voice), рядом — классические Kore (жен.) и Puck (муж.).
+CHECK_TEXT = "Здравствуйте! Это проверка голоса. Раз, два, три, четыре, пять."
+CHECK_FIELDS = (("name", "prebuiltVoiceConfig.voiceName"), ("voice", "voiceConfig.voice"))
+
+
+def pitch_hz(pcm: bytes, rate: int = 24000):
+    """Основной тон речи, Гц (медиана по звонким кадрам 40 мс, автокорреляция 70–400 Гц) или None."""
+    import numpy as np
+    x = np.frombuffer(pcm[: len(pcm) // 2 * 2], dtype=np.int16).astype(np.float32)
+    frame, hop = int(rate * 0.04), int(rate * 0.02)
+    if x.size < frame * 10:
+        return None
+    lo, hi = int(rate / 400), int(rate / 70)
+    starts = range(0, x.size - frame, hop)
+    rms = np.array([np.sqrt(np.mean((x[i:i + frame] - x[i:i + frame].mean()) ** 2)) for i in starts])
+    gate = max(200.0, 0.3 * float(np.percentile(rms, 90)))
+    f0 = []
+    for i, e in zip(starts, rms):
+        if e < gate:
+            continue
+        fr = x[i:i + frame] - x[i:i + frame].mean()
+        ac = np.correlate(fr, fr, "full")[frame - 1:]
+        if ac[0] <= 0:
+            continue
+        k = int(np.argmax(ac[lo:hi])) + lo
+        if ac[k] / ac[0] >= 0.45:
+            f0.append(rate / k)
+    return float(np.median(f0)) if len(f0) >= 8 else None
+
+
+def pitch_gender(hz) -> str:
+    if hz is None:
+        return "не ясно"
+    # замер на голосах OpenAI с известным полом: мужские 94–124 Гц, женские 161–200 Гц
+    return "женский" if hz >= 150 else ("мужской" if hz <= 140 else "не ясно")
+
+
+def _raw_library(key: str, gender: str) -> list:
+    import httpx
+    out, token = [], None
+    for _ in range(10):
+        q = {"page_size": 1000, "type": "prebuilt", "gender": gender}
+        if token:
+            q["page_token"] = token
+        r = httpx.get(gv.VOICES_URL, params=q, headers={"x-goog-api-key": key}, timeout=30)
+        r.raise_for_status()
+        data = r.json() or {}
+        out += [v for v in (data.get("voices") or []) if isinstance(v, dict)]
+        token = data.get("nextPageToken") or data.get("next_page_token")
+        if not token:
+            break
+    return out
+
+
+async def _check_take(key: str, model: str, voice: str, field: str, lang: str = "ru", system: str = "",
+                      text: str = CHECK_TEXT, prefix: str = "") -> dict:
+    import websockets
+    res = {"hz": None, "error": "", "said": ""}
+    try:
+        async with websockets.connect(f"{WS_URL}?key={key}", max_size=15 * 1024 * 1024, open_timeout=20) as ws:
+            err = await _open_quiet(ws, _setup(model, voice, lang, field=field, system=system))
+            if err:
+                res["error"] = err[:160]
+                return res
+            pcm, res["said"], _first = await _say(ws, text, prefix or SAMPLE_PROMPTS["ru"][1])
+            res["hz"] = pitch_hz(pcm) if pcm else None
+            if not pcm:
+                res["error"] = "звука нет"
+    except Exception as exc:
+        res["error"] = f"{type(exc).__name__}: {exc}"[:160]
+    return res
+
+
+async def voice_check(args) -> None:
+    key = _key(args)
+    names = list(dict.fromkeys(list(args.voice_check) + ["Kore", "Puck"]))
+    lib = {}
+    for g in ("female", "male"):
+        try:
+            lib[g] = _raw_library(key, g)
+        except Exception as exc:
+            print(f"Библиотека ({g}) не прочиталась: {exc}")
+            lib[g] = []
+    ids = {g: {str(gv._field(v, "id") or gv._field(v, "name") or "").replace("voices/", "").lower() for v in vs}
+           for g, vs in lib.items()}
+    both = sorted(ids["female"] & ids["male"])
+    print(f"Библиотека: женских {len(lib['female'])}, мужских {len(lib['male'])}; "
+          f"одинаковых имён у женских и мужских: {len(both)}" + (f" (например: {', '.join(both[:8])})" if both else ""))
+    if lib["female"]:
+        print("Поля голоса у Google (первый женский): " + json.dumps(lib["female"][0], ensure_ascii=False)[:700])
+    for n in names:
+        for g in ("female", "male"):
+            for v in lib[g]:
+                if str(gv._field(v, "id") or gv._field(v, "name") or "").replace("voices/", "").lower() == n.lower():
+                    print(f"  {n} в списке {g}: " + json.dumps(v, ensure_ascii=False)[:400])
+
+    expect = {}
+    for g in ("female", "male"):
+        for n in names:
+            if n.lower() in ids[g]:
+                expect.setdefault(n, set()).add(g)
+    expect.setdefault("Kore", {"female"})
+    expect.setdefault("Puck", {"male"})
+
+    style = getattr(args, "style", None)
+    if style and style != "none":
+        # как на кастинге: кыргызская фраза продавца в характере style — без строки пола и со строкой пола
+        modes = (("old", "кастинг как был"), ("new", "кастинг + пол диктора"))
+        print(f"\nПроверяю высоту голоса ({args.model}) на подсказке кастинга, характер «{voice_styles.title(style)}» …")
+    else:
+        modes = CHECK_FIELDS
+        print(f"\nПроверяю высоту голоса ({args.model}): каждый голос говорит фразу двумя способами …")
+    sem = asyncio.Semaphore(max(1, args.parallel))
+
+    async def one(n, mode):
+        async with sem:
+            if mode in ("old", "new"):
+                g = {"female": "f", "male": "m"}.get(next(iter(expect.get(n, ())), ""), "")
+                system, prefix = _casting_system("ky", style, g if mode == "new" else "")
+                return n, mode, await _check_take(key, args.model, n, "name", "ky", system,
+                                                  voice_styles.sample(style, "ky"), prefix)
+            return n, mode, await _check_take(key, args.model, n, mode)
+
+    results = await asyncio.gather(*(one(n, m) for n in names for m, _ in modes))
+    by = {(n, f): r for n, f, r in results}
+    wrong = []
+    for n in names:
+        want = "/".join({"female": "женский", "male": "мужской"}[g] for g in sorted(expect.get(n, ()))) or "?"
+        cells = []
+        for f, title in modes:
+            r = by[(n, f)]
+            cells.append(f"{title}: " + (f"ошибка — {r['error']}" if r["error"] else
+                                         f"{r['hz']:.0f} Гц → {pitch_gender(r['hz'])}" if r["hz"] else "высота не ясна"))
+        print(f"  {n:24} по списку Google {want:9} | " + " | ".join(cells))
+        got = {pitch_gender(by[(n, f)]["hz"]) for f, _ in modes if by[(n, f)]["hz"]}
+        if len(expect.get(n, ())) == 1 and got & ({"женский", "мужской"} - {want}):
+            wrong.append(n)
+    if wrong:
+        print("\nНе тем полом звучат: " + ", ".join(wrong) + " — " + ("подсказка кастинга уводит голос в другой пол."
+                                                                   if style and style != "none" else
+                                                                   "Google озвучивает имя не тем голосом."))
+    else:
+        print("\nИтог: все голоса звучат своим полом.")
+
+
 def print_roles() -> None:
     print("Роли (--casting РОЛЬ):")
     for k, r in ROLES.items():
@@ -1052,6 +1339,8 @@ def main() -> None:
     ap.add_argument("--codes", help="языки голоса через запятую для сравнения, напр. ky,ky-KG,kk,none (по умолчанию --lang)")
     ap.add_argument("--text")
     ap.add_argument("--latency", nargs="+", metavar="NAME", help="замерить задержку ответа этих голосов")
+    ap.add_argument("--voice-check", nargs="+", metavar="NAME",
+                    help="мужской или женский голос реально звучит (по высоте голоса), два способа передать голос")
     ap.add_argument("--rounds", type=int, default=None,
                     help="коротких реплик на голос: --latency (по умолчанию 6), --casting (по умолчанию 3)")
     ap.add_argument("--casting", choices=sorted(ROLES), metavar="РОЛЬ",
@@ -1064,6 +1353,8 @@ def main() -> None:
     ap.add_argument("--no-classics", action="store_true", help="кастинг: без классических голосов")
     ap.add_argument("--no-reference", action="store_true", help="кастинг: без эталонов (уже одобренных голосов)")
     ap.add_argument("--dry", action="store_true", help="кастинг: только список кандидатов, без записей")
+    ap.add_argument("--age-max", type=int, default=None,
+                    help="кастинг: не старше N лет (по возрасту в описании Google; без возраста — остаётся)")
     ap.add_argument("--parallel", type=int, default=3, help="кастинг: сколько голосов записывать одновременно")
     ap.add_argument("--model", default=os.getenv("GEMINI_LIVE_MODEL", "gemini-4-live"))
     ap.add_argument("--out", default="/tmp/gemini-voices")
@@ -1072,6 +1363,8 @@ def main() -> None:
     ap.add_argument("--auto", metavar="LANG")
     ap.add_argument("--max", type=int, default=12)
     ap.add_argument("--list", action="store_true")
+    ap.add_argument("--refresh", action="store_true",
+                    help="дописать пол, язык и описание открытым голосам библиотеки, у которых их нет")
     ap.add_argument("--disable", nargs="+", metavar="NAME")
     args = ap.parse_args()
     if args.gender in ("f", "m"):
@@ -1087,6 +1380,8 @@ def main() -> None:
         find(args)
     elif args.sample:
         asyncio.run(sample(args))
+    elif args.voice_check:
+        asyncio.run(voice_check(args))
     elif args.latency:
         if args.rounds is None:
             args.rounds = 6
@@ -1095,6 +1390,8 @@ def main() -> None:
         add(args, args.add)
     elif args.auto:
         auto(args)
+    elif args.refresh:
+        refresh(args)
     elif args.list:
         list_open()
     elif args.disable:
