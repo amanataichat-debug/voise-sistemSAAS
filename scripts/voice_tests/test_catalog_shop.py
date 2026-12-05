@@ -147,9 +147,12 @@ check("инструменты: склад только в чате владел�
 # Вставка листа таблицы с шапкой (04.12.2026: на сервере не было ключа Google — меню кафе не загружалось)
 from backend.services import sheets_leads as sl  # noqa: E402
 MENU = open(os.path.join(ROOT, "docs", "sushi_yumi_menu.tsv"), encoding="utf-8").read()
+_menu_lines = [l_.split("\t") for l_ in MENU.strip("\n").split("\n")[1:]]
+MENU_N = len(_menu_lines)                                   # блюд в меню кафе (с «Дополнениями» — 57)
+MENU_SECTIONS = len({l_[1] for l_ in _menu_lines})          # разделов меню
 prods = sl.rows_to_products(sl.parse_pasted_table(MENU))
 first = prods[0] if prods else {}
-check("вставка листа: меню кафе — 52 позиции", len(prods) == 52, len(prods))
+check(f"вставка листа: меню кафе — {MENU_N} позиций (с «Дополнениями»: соусы, васаби, имбирь)", len(prods) == MENU_N == 57, len(prods))
 check("вставка листа: Раздел → коллекция, Описание → текст, Цена → число",
       first.get("collection") == "Сеты" and first.get("price") == 1340 and "24 шт" in (first.get("body") or ""), first)
 check("вставка листа: Состав и Порция → характеристики",
@@ -192,13 +195,13 @@ MENU_ROWS = [line.split("\t") for line in MENU.strip("\n").split("\n")]
 xl_rows = [MENU_ROWS[0]] + [[c_ if i_ != 2 else float(c_) for i_, c_ in enumerate(r_)] for r_ in MENU_ROWS[1:]]
 rows_x = sl.rows_from_file("menu.xlsx", _xlsx(xl_rows))
 px = sl.rows_to_products(rows_x)
-check("файл Excel: 52 позиции, цена 1340.0 → 1340", len(px) == 52 and px[0]["price"] == 1340 and rows_x[1][2] == "1340",
+check(f"файл Excel: {MENU_N} позиций, цена 1340.0 → 1340", len(px) == MENU_N and px[0]["price"] == 1340 and rows_x[1][2] == "1340",
       (len(px), rows_x[1][:3]))
 rows_z = sl.rows_from_file("menu.xlsx", _xlsx([["Название", "Цена"], ["Ролл", 500]], extra_first="Заявки"))
 check("файл Excel: лист «Заявки» пропускается", rows_z == [["Название", "Цена"], ["Ролл", "500"]], rows_z)
 csv_1251 = "Название;Раздел;Цена\r\nСуп Том Ям;Супы;460\r\n\r\n".encode("cp1251")
 check("файл CSV: «;» и Windows-1251", sl.rows_from_file("menu.csv", csv_1251) == [["Название", "Раздел", "Цена"], ["Суп Том Ям", "Супы", "460"]])
-check("файл TSV из репозитория", len(sl.rows_to_products(sl.rows_from_file("m.tsv", MENU.encode("utf-8")))) == 52)
+check("файл TSV из репозитория", len(sl.rows_to_products(sl.rows_from_file("m.tsv", MENU.encode("utf-8")))) == MENU_N)
 for name_, data_, why in (("m.xls", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1rest", "старый .xls"), ("m.csv", b"", "пустой файл"),
                           ("m.csv", b"x" * (sl.IMPORT_FILE_MAX_BYTES + 1), "больше 5 МБ"), ("m.xlsx", b"PK\x03\x04garbage", "битый .xlsx")):
     try:
@@ -410,22 +413,22 @@ else:
     url = f"/api/agent/knowledge/products/import-table?agent_id={sushi.id}"
     rr = cl.post(url, json={"text": MENU})
     j = rr.json()
-    check("API вставки: 52 новых", rr.status_code == 200 and j.get("created") == 52 and j.get("total") == 52, rr.text[:200])
+    check(f"API вставки: {MENU_N} новых", rr.status_code == 200 and j.get("created") == MENU_N and j.get("total") == MENU_N, rr.text[:200])
     q = db.query(E).filter(E.agent_config_id == sushi.id, E.kind == "product")
     yumi = q.filter(E.title == "Сет ЮМИ").first()
     check("API вставки: позиция с коллекцией, ценой, составом", yumi is not None and yumi.collection == "Сеты"
           and yumi.price == 1340 and yumi.attributes.get("Состав", "").startswith("Филадельфия") and yumi.is_active, yumi and yumi.attributes)
     db.refresh(sushi)
     check("API вставки: разделы — в справочнике коллекций", (sushi.catalog_collections or [])[:2] == ["Сеты", "Классические роллы"]
-          and len(sushi.catalog_collections) == 10, sushi.catalog_collections)
+          and len(sushi.catalog_collections) == MENU_SECTIONS, sushi.catalog_collections)
     rr = cl.post(url, json={"text": MENU})
-    check("API вставки: повтор обновляет, а не дублирует", rr.json().get("created") == 0 and rr.json().get("updated") == 52
-          and q.count() == 52, rr.text[:200])
+    check("API вставки: повтор обновляет, а не дублирует", rr.json().get("created") == 0 and rr.json().get("updated") == MENU_N
+          and q.count() == MENU_N, rr.text[:200])
     drinks = "\n".join([MENU.splitlines()[0]] + [l for l in MENU.splitlines() if "\tНапитки\t" in l]).replace("\t120\t", "\t130\t")
     rr = cl.post(url, json={"text": drinks})
     cola = q.filter(E.title.like("%Coca-Cola%")).first(); db.refresh(cola)
     check("API вставки: часть меню — цена обновилась, остальное не выключено", rr.json().get("updated") == 5
-          and rr.json().get("hidden") == 0 and cola.price == 130 and q.filter(E.is_active.is_(True)).count() == 52, rr.text[:200])
+          and rr.json().get("hidden") == 0 and cola.price == 130 and q.filter(E.is_active.is_(True)).count() == MENU_N, rr.text[:200])
     rr = cl.post(url, json={"text": "Ролл 500\nСуп 300"})
     check("API вставки: без шапки → 400 с подсказкой", rr.status_code == 400 and "Ctrl+A" in rr.text, rr.text[:200])
 
@@ -434,7 +437,7 @@ else:
     rr = cl.post(f"/api/agent/knowledge/products/import-file?agent_id={cafe.id}",
                  files={"file": ("menu.xlsx", _xlsx(xl_rows), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")})
     qc = db.query(E).filter(E.agent_config_id == cafe.id, E.kind == "product")
-    check("API файла: Excel → 52 блюда", rr.status_code == 200 and rr.json().get("created") == 52 and qc.count() == 52, rr.text[:200])
+    check(f"API файла: Excel → {MENU_N} блюд", rr.status_code == 200 and rr.json().get("created") == MENU_N and qc.count() == MENU_N, rr.text[:200])
     rr = cl.post(f"/api/agent/knowledge/products/import-file?agent_id={cafe.id}", files={"file": ("m.xls", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", "application/vnd.ms-excel")})
     check("API файла: .xls → 400 «сохраните как .xlsx»", rr.status_code == 400 and ".xlsx" in rr.text, rr.text[:200])
     _orig_fetch = sl.fetch_public_sheet

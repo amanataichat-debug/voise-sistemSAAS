@@ -167,6 +167,8 @@ check(f"прайс звонка: все {len(menu)} блюд (раньше 40 �
 check("прайс: порция в строке («Сет ЮМИ — 1 340 сом (24 шт)»)", "Сет ЮМИ — 1 340 сом (24 шт)" in price)
 check("прайс: «Запечённый угорь — 470 сом»", "Запечённый угорь — 470 сом" in price)
 check("прайс укладывается в свой бюджет", len(price) <= avc.PRICE_BUDGET, len(price))
+check("прайс: соусы из «Дополнений» с ценой (агент знает, сколько стоит доп. соус)",
+      "Спайси соус — 40 сом" in price and "Унаги соус — 40 сом" in price, price[-300:])
 
 # поиск по меню с нулями от бэкенда делегирования (как в журнале звонка)
 from backend.services import agent_knowledge_service as kb  # noqa: E402
@@ -194,6 +196,10 @@ check("строкой «0» — тоже без границы", ask("Запеч
 
 # недавние заказы клиента — в контекст звонка
 from backend.services import order_service as osvc  # noqa: E402
+sauce_hits = {q: [e.title for e in osvc.products(db, owner.id, q, limit=2)] for q in ("спайси соус", "унаги соус", "спайси")}
+check("заказ: «спайси соус» / «унаги соус» / «спайси» — позиции «Дополнений», не роллы",
+      sauce_hits["спайси соус"][:1] == ["Спайси соус"] and sauce_hits["унаги соус"][:1] == ["Унаги соус"]
+      and sauce_hits["спайси"][:1] == ["Спайси соус"], sauce_hits)
 now = datetime.now(timezone.utc)
 o = Order(user_id=owner.id, number=1002, contact_id=contact.id, client_name="Азиз", client_phone="+996554128222",
           status="new", items=[{"title": "Запечённый угорь", "qty": 1, "price": 470},
