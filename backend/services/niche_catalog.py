@@ -60,6 +60,7 @@ NICHES: List[Dict[str, str]] = [
     # Еда
     {"key": "cafe", "group": "food", "icon": "🍽️", "title": "Кафе и ресторан", "ky": "Кафе жана ресторан"},
     {"key": "food_delivery", "group": "food", "icon": "🛵", "title": "Доставка еды", "ky": "Тамак жеткирүү"},
+    {"key": "sushi", "group": "food", "icon": "🍣", "title": "Суши и роллы", "ky": "Суши жана роллдор"},
     {"key": "bakery", "group": "food", "icon": "🎂", "title": "Кондитерская, торты на заказ", "ky": "Кондитердик, буюртма торттор"},
     # Обучение
     {"key": "courses", "group": "education", "icon": "🎓", "title": "Курсы и тренинги", "ky": "Курстар жана тренингдер"},

@@ -275,6 +275,115 @@ def parse_pasted_table(text: str) -> List[List[str]]:
     return rows
 
 
+IMPORT_FILE_MAX_BYTES = 5 * 1024 * 1024
+_GID_RE = re.compile(r"[#?&]gid=(\d+)")
+
+
+def _cell_text(value: Any) -> str:
+    """Ячейка Excel → текст: 1340.0 → «1340», дата → ДД.ММ.ГГГГ, пусто → «»."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "да" if value else "нет"
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    if isinstance(value, datetime):
+        return value.strftime("%d.%m.%Y")
+    return str(value).strip()
+
+
+def _csv_rows(text: str) -> List[List[str]]:
+    """CSV/TSV любого вида: разделитель — табуляция, «;» или «,» (по первой строке)."""
+    import csv
+    import io
+    text = (text or "").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    head = text.split("\n", 1)[0]
+    delim = max(("\t", ";", ","), key=head.count)
+    if not head.count(delim):
+        delim = ","
+    rows = []
+    for row in csv.reader(io.StringIO(text), delimiter=delim):
+        if any(str(c).strip() for c in row):
+            rows.append([str(c).strip() for c in row])
+    return rows
+
+
+def rows_from_file(filename: str, data: bytes) -> List[List[str]]:
+    """Файл меню / прайса (05.12.2026): Excel .xlsx — первый лист (кроме «Заявки»), CSV / TSV / TXT —
+    в UTF-8 или Windows-1251. Дальше строки идут в тот же rows_to_products, что у Google Таблицы."""
+    name = (filename or "").lower()
+    if not data:
+        raise SheetError("Файл пустой.")
+    if len(data) > IMPORT_FILE_MAX_BYTES:
+        raise SheetError("Файл больше 5 МБ. Уберите из него лишние листы и картинки или разбейте на части.")
+    if name.endswith(".xls") or data[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+        raise SheetError("Старый формат Excel (.xls). Сохраните файл как .xlsx («Файл → Сохранить как → Книга Excel») "
+                         "или как CSV и загрузите ещё раз.")
+    if name.endswith((".xlsx", ".xlsm")) or data[:2] == b"PK":
+        import io
+        try:
+            from openpyxl import load_workbook
+            wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        except Exception:
+            raise SheetError("Не получилось открыть файл Excel. Сохраните его ещё раз как .xlsx или CSV.")
+        try:
+            sheet = next((ws for ws in wb.worksheets if ws.title != LEADS_SHEET_TITLE), None)
+            if sheet is None:
+                raise SheetError("В файле нет листа с меню или прайсом.")
+            rows = []
+            for row in sheet.iter_rows(values_only=True):
+                cells = [_cell_text(v) for v in row]
+                if any(cells):
+                    rows.append(cells)
+                if len(rows) > CATALOG_MAX_ROWS + 1:
+                    break
+            return rows
+        finally:
+            wb.close()
+    for enc in ("utf-8-sig", "cp1251"):
+        try:
+            return _csv_rows(data.decode(enc))
+        except UnicodeDecodeError:
+            continue
+    raise SheetError("Не получилось прочитать файл. Сохраните его как CSV (UTF-8) или .xlsx.")
+
+
+def fetch_public_sheet(url: str) -> List[List[str]]:
+    """Google Таблица по ссылке БЕЗ ключа на сервере (05.12.2026): лист, открытый «Все, у кого есть ссылка»,
+    Google отдаёт файлом CSV (export?format=csv). Адрес собираем сами из id таблицы — запрос уходит
+    только на docs.google.com. Закрытая таблица → понятная подсказка, как открыть доступ."""
+    import httpx
+    sheet_id = parse_sheet_id(url)
+    if not sheet_id:
+        raise SheetError("Это не ссылка на Google Таблицу. Скопируйте адрес из браузера: docs.google.com/spreadsheets/d/…")
+    gid = _GID_RE.search(url or "")
+    export = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv"
+    if gid:
+        export += f"&gid={gid.group(1)}"
+    closed = SheetError("Таблица закрыта. В Google Таблице нажмите «Настройки доступа» → «Все, у кого есть ссылка» → "
+                        "«Читатель» и вставьте ссылку ещё раз. Или скачайте её файлом (Файл → Скачать → Excel) и загрузите файл.")
+    try:
+        with httpx.Client(timeout=20.0, follow_redirects=True, max_redirects=5) as client:
+            r = client.get(export, headers={"User-Agent": "Mozilla/5.0 (Voksy catalog import)"})
+    except httpx.HTTPError:
+        raise SheetError("Google не ответил. Попробуйте ещё раз через минуту.")
+    host = (r.url.host or "").lower()
+    if not (host.endswith(".google.com") or host.endswith(".googleusercontent.com")):
+        raise closed
+    if r.status_code in (401, 403):
+        raise closed
+    if r.status_code == 404:
+        raise SheetError("Таблица не найдена. Проверьте ссылку.")
+    if r.status_code != 200:
+        raise SheetError("Google не отдал таблицу. Попробуйте ещё раз через минуту.")
+    ctype = (r.headers.get("content-type") or "").lower()
+    if "html" in ctype or (r.text or "").lstrip()[:15].lower().startswith(("<!doctype", "<html")):
+        raise closed   # вместо файла — страница входа в Google
+    if len(r.content) > IMPORT_FILE_MAX_BYTES:
+        raise SheetError("Таблица больше 5 МБ. Разбейте её на части.")
+    return _csv_rows(r.content.decode("utf-8-sig", errors="replace"))
+
+
 def import_catalog(db, agent, user_id, products: List[Dict[str, Any]], hide_missing: bool = True) -> Dict[str, int]:
     """Создать или обновить позиции каталога из таблицы. Ручные позиции не трогаются.
     hide_missing=False (вставка листа в кабинете, 04.12.2026): позиции, которых нет во вставке, остаются —

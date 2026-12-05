@@ -86,6 +86,10 @@
     tours: 'Туры с датами, ценой и тем, что входит. Бот подбирает тур под запрос клиента.',
     offers: 'Ваши услуги и предложения с ценой и описанием. Бот отвечает по ним клиентам.'
   }[CATCFG.kind] || 'Товары с ценой, размерами, остатком, фото и видео. Бот показывает их клиентам карточкой: фото, цена, скидка, размеры в наличии.';
+  // Загрузка из таблицы (05.12.2026): одна кнопка — файл, ссылка на Google Таблицу или вставка
+  var IMPORT_LABEL = CATCFG.kind === 'menu' ? 'Загрузить меню' : 'Загрузить из таблицы';
+  var COL_HEAD = CATCFG.kind === 'menu' ? 'Раздел' : 'Коллекция';
+  var SEARCH_HINT = CATCFG.kind === 'menu' ? 'Найти блюдо: название, состав' : CATCFG.kind ? 'Найти: название, описание' : 'Найти: название, размер, цвет, артикул';
   var CAT_FILTERS = [['all', 'Все позиции'], ['in', 'В наличии'], ['out', 'Нет в наличии'], ['low', 'Мало осталось (до 3 шт.)'],
     ['sale', 'Со скидкой'], ['nophoto', 'Без фото'], ['noprice', 'Без цены'], ['off', 'Выключенные']];
   var CAT_SORTS = [['new', 'Сначала новые'], ['name', 'По названию'], ['price_up', 'Дешевле'], ['price_down', 'Дороже'], ['stock', 'Меньше остаток']];
@@ -180,9 +184,7 @@
     box.innerHTML =
       '<div class="st-cathead"><div><b>' + esc(CAT_TITLE) + '</b><span class="muted small">' + esc(CAT_HINT) + '</span></div>' +
       '<div class="st-catadd"><button class="btn btn-sm" id="cat-photos" type="button" title="Каждое фото станет позицией: потом допишете цены прямо в таблице">' + icon('image') + '<span>Позиции из фото</span></button>' +
-      '<button class="btn btn-sm" id="cat-paste" type="button" title="Название; цена; размеры; количество — по строке на товар. Или лист Google Таблицы / Excel с первой строкой">' + icon('list') + '<span>Вставить списком</span></button>' +
-      (catOpts.sheetHref === false ? '' :   // сотруднику Google Таблица не открыта (подключает владелец)
-        '<a class="btn btn-sm" href="' + esc(catOpts.sheetHref || '#s-sheet') + '" title="Импорт из Google Таблицы">' + icon('layers') + '<span>Из таблицы</span></a>') +
+      '<button class="btn btn-sm" id="cat-import" type="button" title="Файл Excel или CSV, ссылка на Google Таблицу или вставка: все позиции одним нажатием">' + icon('layers') + '<span>' + esc(IMPORT_LABEL) + '</span></button>' +
       '<button class="btn btn-primary btn-sm" id="kb-add" type="button">' + icon('plus') + '<span>Добавить' + (curCol ? ' в «' + esc(curCol) + '»' : ' позицию') + '</span></button></div></div>' +
       '<div class="st-colbar">' + chip('', 'Все', all.length) + cols.map(function (c) { return chip(c[0], c[0], c[1]); }).join('') +
       (cols.length && noCol ? chip(NO_COL, 'Без коллекции', noCol) : '') +
@@ -190,7 +192,7 @@
       '<button class="btn btn-ghost btn-sm" type="button" id="cat-colmenu" title="Создать, переименовать, убрать коллекции и поменять порядок">' + icon('settings') + '<span>Коллекции</span></button>' +
       '</div>' +
       '<div id="cat-health"></div>' +
-      '<div class="st-cattools"><div class="st-search">' + icon('search') + '<input class="input" id="cat-q" placeholder="Найти: название, размер, цвет, артикул" value="' + esc(cat.q) + '"></div>' +
+      '<div class="st-cattools"><div class="st-search">' + icon('search') + '<input class="input" id="cat-q" placeholder="' + esc(SEARCH_HINT) + '" value="' + esc(cat.q) + '"></div>' +
       '<select class="select-native" id="cat-filter">' + CAT_FILTERS.map(function (f) { return '<option value="' + f[0] + '"' + (cat.filter === f[0] ? ' selected' : '') + '>' + f[1] + '</option>'; }).join('') + '</select>' +
       '<select class="select-native" id="cat-sort">' + CAT_SORTS.map(function (f) { return '<option value="' + f[0] + '"' + (cat.sort === f[0] ? ' selected' : '') + '>' + f[1] + '</option>'; }).join('') + '</select>' +
       '<div class="st-seg"><button type="button" data-cview="grid" class="' + (cat.view === 'grid' ? 'on' : '') + '" title="Плитки">' + icon('layout-grid') + '</button>' +
@@ -200,7 +202,7 @@
 
     S.$('#kb-add').addEventListener('click', function () { productDialog(null, curCol ? { collection: curCol } : null); });
     S.$('#cat-photos').addEventListener('click', function () { productsFromPhotos(curCol); });
-    S.$('#cat-paste').addEventListener('click', function () { pasteDialog(curCol); });
+    S.$('#cat-import').addEventListener('click', function () { importDialog(curCol); });
     S.$$('[data-col]', box).forEach(function (b) { b.addEventListener('click', function () { cat.col = b.dataset.col; cat.shown = CAT_PAGE; drawCatalog(box); }); });
     S.$('#cat-newcol').addEventListener('click', function () { newCollectionDialog(box); });
     var cm = S.$('#cat-colmenu'); if (cm) cm.addEventListener('click', function () { collectionsManager(); });
@@ -263,7 +265,10 @@
       sa.parentNode.style.visibility = list.length ? '' : 'hidden';
     }
     if (!all.length) {
-      wrap.innerHTML = '<div class="st-catempty">' + icon('package') + '<b>Каталог пуст</b><span>Самый быстрый способ — «Позиции из фото»: выберите сразу все фото товаров, каждое станет позицией, а цены и размеры допишете в таблице. Или «Вставить списком» из Excel и WhatsApp.</span></div>';
+      wrap.innerHTML = '<div class="st-catempty">' + icon('package') + '<b>' + esc(CAT_TITLE) + ' пока пусто</b><span>Самый быстрый способ — загрузить всё из таблицы одним нажатием: файл Excel или CSV, ссылка на Google Таблицу или вставка. ' +
+        'Первая строка — названия колонок (Название, ' + esc(COL_HEAD) + ', Цена, Описание…). Фото потом добавите в каждой позиции.</span>' +
+        '<button class="btn btn-primary" id="cat-import2" type="button" style="margin-top:12px">' + icon('layers') + '<span>' + esc(IMPORT_LABEL) + '</span></button></div>';
+      var ib = S.$('#cat-import2', wrap); if (ib) ib.addEventListener('click', function () { importDialog(''); });
       return;
     }
     if (!list.length) {
@@ -522,6 +527,84 @@
       return { title: (p[ti] || '').trim(), price: pi >= 0 ? (p[pi] || '').trim() : '' };
     }).filter(function (r) { return r.title; });
     return { head: head.map(function (c) { return c.trim(); }).filter(Boolean), rows: rows };
+  }
+  // Шаблон таблицы под нишу: первая строка — колонки, которые понимает загрузка (те же, что у Google-импорта)
+  function templateColumns() {
+    var cols = ['Название', COL_HEAD, 'Цена', 'Описание'];
+    ATTR_QUICK.forEach(function (k) { if (cols.indexOf(k) < 0 && !/^(цвет)$/i.test(k)) cols.push(k); });
+    if (!CATCFG.kind) cols.push('Размеры');
+    if (SHOW_STOCK) cols.push('Количество');
+    if (SHOW_DURATION) cols.push('Длительность, мин');
+    return cols;
+  }
+  function downloadTemplate() {
+    var cols = templateColumns();
+    var ex = CATCFG.kind === 'menu'
+      ? { 'Название': 'Филадельфия', 'Раздел': 'Роллы', 'Цена': '450', 'Описание': '8 шт, на 1 человека', 'Состав': 'Лосось, сливочный сыр, огурец', 'Порция': '8 шт' }
+      : { 'Название': 'Пример позиции', 'Коллекция': 'Основное', 'Цена': '1000', 'Описание': 'Коротко, что это и для кого' };
+    var line = function (arr) { return arr.map(function (v) { v = String(v == null ? '' : v); return /[;"\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(';'); };
+    var csv = '\ufeff' + line(cols) + '\n' + line(cols.map(function (c) { return ex[c] || ''; })) + '\n';
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    a.download = (CATCFG.kind === 'menu' ? 'menu' : 'catalog') + '-template.csv';
+    document.body.appendChild(a); a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
+  function importDone(r, d) {
+    if (!r.ok) { S.toast(S.errText(r.data.detail || r.data), 'error'); return false; }
+    if (d) d.close();
+    S.toast('Загружено: ' + (r.data.total || 0) + ' (новых ' + (r.data.created || 0) + ', обновлено ' + (r.data.updated || 0) +
+      '). Фото можно добавить в каждой позиции', 'success');
+    loadKb();
+    return true;
+  }
+  function importDialog(col) {
+    var d = S.dialog({
+      title: IMPORT_LABEL, size: 'lg',
+      body: '<div class="hint" style="margin-bottom:12px">Все позиции загрузятся одним нажатием. Первая строка таблицы — названия колонок: ' +
+        '<b>' + esc(templateColumns().join(', ')) + '</b>. Обязательна только «Название», остальные колонки станут характеристиками. ' +
+        'Повторная загрузка обновит те же позиции, а не задвоит их. Фото добавите потом в каждой позиции.</div>' +
+        '<div class="st-imp">' +
+        '<div class="st-imp-tile"><b>' + icon('file-text') + 'Файл Excel или CSV</b><span>Из Excel или Google Таблицы: «Файл → Скачать → Excel (.xlsx)»</span>' +
+        '<button class="btn btn-primary btn-sm" type="button" id="imp-file">Выбрать файл</button></div>' +
+        '<div class="st-imp-tile"><b>' + icon('link') + 'Ссылка на Google Таблицу</b><span>В таблице: «Настройки доступа» → «Все, у кого есть ссылка» → «Читатель»</span>' +
+        '<div class="st-imp-row"><input class="input" id="imp-url" placeholder="https://docs.google.com/spreadsheets/d/…">' +
+        '<button class="btn btn-primary btn-sm" type="button" id="imp-url-go">Загрузить</button></div></div>' +
+        '<div class="st-imp-tile"><b>' + icon('list') + 'Вставить из таблицы</b><span>Выделите лист целиком (Ctrl+A), скопируйте и вставьте. Или списком: «Название; цена»</span>' +
+        '<button class="btn btn-sm" type="button" id="imp-paste">Вставить</button></div>' +
+        '</div>' +
+        '<div class="st-imp-foot"><button class="btn btn-ghost btn-sm" type="button" id="imp-tpl">' + icon('arrow-down-to-line') + '<span>Скачать шаблон таблицы</span></button></div>',
+      foot: '<button class="btn" type="button" data-c>Закрыть</button>'
+    });
+    S.$('[data-c]', d.el).addEventListener('click', d.close);
+    S.$('#imp-tpl', d.el).addEventListener('click', downloadTemplate);
+    S.$('#imp-paste', d.el).addEventListener('click', function () { d.close(); pasteDialog(col); });
+    var fb = S.$('#imp-file', d.el);
+    fb.addEventListener('click', function () {
+      var inp = document.createElement('input');
+      inp.type = 'file'; inp.accept = '.xlsx,.xlsm,.csv,.tsv,.txt';
+      inp.addEventListener('change', function () {
+        var f = (inp.files || [])[0]; if (!f) return;
+        fb.disabled = true; fb.textContent = 'Загружаю…';
+        S.upload('/knowledge/products/import-file', f).then(function (r) {
+          fb.disabled = false; fb.textContent = 'Выбрать файл';
+          importDone(r, d);
+        });
+      });
+      inp.click();
+    });
+    var ub = S.$('#imp-url-go', d.el), ui = S.$('#imp-url', d.el);
+    var goUrl = function () {
+      var u = ui.value.trim();
+      if (!/docs\.google\.com\/spreadsheets\/d\//.test(u)) { S.toast('Вставьте ссылку на Google Таблицу: docs.google.com/spreadsheets/d/…', 'error'); return; }
+      ub.disabled = true; ub.textContent = 'Загружаю…';
+      S.api('/knowledge/products/import-url', { method: 'POST', body: { url: u } }).then(function (r) {
+        ub.disabled = false; ub.textContent = 'Загрузить';
+        importDone(r, d);
+      });
+    };
+    ub.addEventListener('click', goUrl);
+    ui.addEventListener('keydown', function (e) { if (e.key === 'Enter') goUrl(); });
   }
   function pasteDialog(col) {
     var d = S.dialog({

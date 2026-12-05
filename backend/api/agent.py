@@ -2454,16 +2454,86 @@ async def import_catalog_from_paste(
     if not agent:
         raise HTTPException(status_code=404, detail="not_found")
     try:
-        products = sheets_leads.rows_to_products(sheets_leads.parse_pasted_table(body.text))
+        rows = sheets_leads.parse_pasted_table(body.text)
     except sheets_leads.SheetError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    result = sheets_leads.import_catalog(db, agent, current_user.id, products, hide_missing=False)
+    return _import_catalog_rows(db, agent, current_user, rows)
+
+
+def _import_catalog_rows(db: Session, agent: AgentConfig, user: User, rows) -> dict:
+    """Строки таблицы (вставка, файл, ссылка) → позиции каталога. Повтор обновляет те же позиции,
+    позиции, которых нет в таблице, остаются (меню можно загружать частями)."""
+    from backend.services import sheets_leads
+    try:
+        products = sheets_leads.rows_to_products(rows)
+    except sheets_leads.SheetError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    result = sheets_leads.import_catalog(db, agent, user.id, products, hide_missing=False)
     for p in products:
         _remember_collection(agent, p.get("collection"))
     _voice_sync_kb_functions(db, agent)
     db.commit()
     kb_vectors.schedule_sync(agent.id)
     return {"success": True, **result, "total": len(products)}
+
+
+@router.post("/knowledge/products/import-file")
+async def import_catalog_from_file(
+    file: UploadFile = File(...),
+    agent_id: Optional[str] = Query(None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Меню / прайс файлом (05.12.2026): Excel .xlsx или CSV с первой строкой «Название, Раздел, Цена…»."""
+    from backend.services import sheets_leads
+    agent = _resolve_agent(db, current_user, agent_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail="not_found")
+    data = await file.read(sheets_leads.IMPORT_FILE_MAX_BYTES + 1)
+    try:
+        rows = await asyncio.to_thread(sheets_leads.rows_from_file, file.filename or "", data)
+    except sheets_leads.SheetError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return _import_catalog_rows(db, agent, current_user, rows)
+
+
+class CatalogUrlRequest(BaseModel):
+    url: str = Field(..., min_length=10, max_length=2000)
+
+
+@router.post("/knowledge/products/import-url")
+async def import_catalog_from_url(
+    body: CatalogUrlRequest,
+    agent_id: Optional[str] = Query(None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Google Таблица по ссылке (05.12.2026): лист «Все, у кого есть ссылка» читается без ключа на сервере.
+    Закрытая таблица — через служебный аккаунт, если он настроен и ему дан доступ; иначе подсказка.
+    """
+    from backend.services import sheets_leads
+    agent = _resolve_agent(db, current_user, agent_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail="not_found")
+    try:
+        rows = await asyncio.to_thread(sheets_leads.fetch_public_sheet, body.url)
+    except sheets_leads.SheetError as e:
+        sheet_id = sheets_leads.parse_sheet_id(body.url)
+        if not (sheet_id and sheets_leads.service_account_email()):
+            raise HTTPException(status_code=400, detail=str(e))
+        try:   # закрытая таблица, но ключ Google на сервере есть — читаем как подключённую
+            products = await asyncio.to_thread(sheets_leads.read_catalog, sheet_id)
+        except sheets_leads.SheetError:
+            raise HTTPException(status_code=400, detail=str(e))
+        result = sheets_leads.import_catalog(db, agent, current_user.id, products, hide_missing=False)
+        for p in products:
+            _remember_collection(agent, p.get("collection"))
+        _voice_sync_kb_functions(db, agent)
+        db.commit()
+        kb_vectors.schedule_sync(agent.id)
+        return {"success": True, **result, "total": len(products)}
+    return _import_catalog_rows(db, agent, current_user, rows)
 
 
 @router.post("/knowledge/reindex")

@@ -651,3 +651,17 @@
 .cs-debtrow > b { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .cs-debtrow .btn { flex: none; }
 @media (max-width: 760px) { .cs-debtrow { flex-wrap: wrap; } .cs-debtrow .btn { width: 100%; justify-content: center; } }
+
+/* Загрузка каталога / меню из таблицы (05.12.2026): файл, ссылка на Google Таблицу, вставка */
+.st-imp { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.st-imp-tile { display: flex; flex-direction: column; gap: 8px; padding: 14px; border: 1px solid var(--vf-border);
+  border-radius: var(--vf-r-md); background: var(--vf-surface); min-width: 0; }
+.st-imp-tile b { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+.st-imp-tile b svg { width: 18px; height: 18px; color: var(--vf-accent); flex: none; }
+.st-imp-tile span { color: var(--vf-text-3); font-size: 12.5px; line-height: 1.45; flex: 1; }
+.st-imp-tile .btn { align-self: flex-start; }
+.st-imp-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.st-imp-row .input { flex: 1 1 100%; min-width: 0; }
+.st-catempty .btn .ic, .st-catempty .btn svg { width: 16px; height: 16px; color: currentColor; }
+.st-imp-foot { margin-top: 12px; }
+@media (max-width: 860px) { .st-imp { grid-template-columns: 1fr; } .st-imp-row .input { font-size: 16px; } }

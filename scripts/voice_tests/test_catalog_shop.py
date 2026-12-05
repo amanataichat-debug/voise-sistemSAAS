@@ -170,6 +170,108 @@ check("сотрудник: лист вставляет раздел «Катал
       ts.staff_allowed(["catalog"], "POST", "/api/agent/knowledge/products/import-table")
       and not ts.staff_allowed(["inbox"], "POST", "/api/agent/knowledge/products/import-table"))
 
+# Загрузка меню файлом и по ссылке (05.12.2026)
+import io as _io  # noqa: E402
+from openpyxl import Workbook as _WB  # noqa: E402
+
+
+def _xlsx(rows, extra_first=None):
+    wb = _WB()
+    ws = wb.active
+    if extra_first:
+        ws.title = extra_first
+        ws = wb.create_sheet("Меню")
+    for r_ in rows:
+        ws.append(r_)
+    buf = _io.BytesIO()
+    wb.save(buf)
+    return buf.getvalue()
+
+
+MENU_ROWS = [line.split("\t") for line in MENU.strip("\n").split("\n")]
+xl_rows = [MENU_ROWS[0]] + [[c_ if i_ != 2 else float(c_) for i_, c_ in enumerate(r_)] for r_ in MENU_ROWS[1:]]
+rows_x = sl.rows_from_file("menu.xlsx", _xlsx(xl_rows))
+px = sl.rows_to_products(rows_x)
+check("файл Excel: 52 позиции, цена 1340.0 → 1340", len(px) == 52 and px[0]["price"] == 1340 and rows_x[1][2] == "1340",
+      (len(px), rows_x[1][:3]))
+rows_z = sl.rows_from_file("menu.xlsx", _xlsx([["Название", "Цена"], ["Ролл", 500]], extra_first="Заявки"))
+check("файл Excel: лист «Заявки» пропускается", rows_z == [["Название", "Цена"], ["Ролл", "500"]], rows_z)
+csv_1251 = "Название;Раздел;Цена\r\nСуп Том Ям;Супы;460\r\n\r\n".encode("cp1251")
+check("файл CSV: «;» и Windows-1251", sl.rows_from_file("menu.csv", csv_1251) == [["Название", "Раздел", "Цена"], ["Суп Том Ям", "Супы", "460"]])
+check("файл TSV из репозитория", len(sl.rows_to_products(sl.rows_from_file("m.tsv", MENU.encode("utf-8")))) == 52)
+for name_, data_, why in (("m.xls", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1rest", "старый .xls"), ("m.csv", b"", "пустой файл"),
+                          ("m.csv", b"x" * (sl.IMPORT_FILE_MAX_BYTES + 1), "больше 5 МБ"), ("m.xlsx", b"PK\x03\x04garbage", "битый .xlsx")):
+    try:
+        sl.rows_from_file(name_, data_)
+        check("файл: отказ — " + why, False)
+    except sl.SheetError as e:
+        check("файл: отказ — " + why, bool(str(e)), str(e))
+
+
+class _Resp:
+    def __init__(self, status, body, ctype="text/csv", host="docs.google.com"):
+        self.status_code, self.content, self.headers = status, body.encode("utf-8"), {"content-type": ctype}
+        self.text = body
+        self.url = types.SimpleNamespace(host=host)
+
+
+_fetched = []
+
+
+def _fake_client(resp):
+    class _C:
+        def __init__(self, **kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, url, headers=None):
+            _fetched.append(url)
+            return resp
+    return _C
+
+
+import httpx as _httpx  # noqa: E402
+_real_client = _httpx.Client
+LINK = "https://docs.google.com/spreadsheets/d/18uu4I3y7oxuO8raUkkivvewgpcfmOPus5pUyTSLEk14/edit#gid=777"
+try:
+    _httpx.Client = _fake_client(_Resp(200, "Название,Раздел,Цена\nРолл Канада,Роллы,480\n", host="doc-0s.googleusercontent.com"))
+    rows_u = sl.fetch_public_sheet(LINK)
+    check("ссылка: открытая таблица → строки, лист по gid", rows_u == [["Название", "Раздел", "Цена"], ["Ролл Канада", "Роллы", "480"]]
+          and _fetched[-1].endswith("/18uu4I3y7oxuO8raUkkivvewgpcfmOPus5pUyTSLEk14/export?format=csv&gid=777"), (rows_u, _fetched[-1:]))
+    for resp_, why, word in ((_Resp(200, "<!DOCTYPE html><html>Sign in</html>", "text/html"), "закрытая (страница входа)", "Все, у кого есть ссылка"),
+                             (_Resp(401, ""), "закрытая (401)", "Все, у кого есть ссылка"),
+                             (_Resp(404, ""), "не найдена", "не найдена"),
+                             (_Resp(200, "a,b", host="evil.example.com"), "чужой адрес после переадресации", "Все, у кого есть ссылка")):
+        _httpx.Client = _fake_client(resp_)
+        try:
+            sl.fetch_public_sheet(LINK)
+            check("ссылка: отказ — " + why, False)
+        except sl.SheetError as e:
+            check("ссылка: отказ — " + why, word in str(e), str(e))
+    n0 = len(_fetched)
+    try:
+        sl.fetch_public_sheet("https://example.com/menu.csv")
+        check("ссылка: не Google Таблица — отказ без запроса", False)
+    except sl.SheetError:
+        check("ссылка: не Google Таблица — отказ без запроса", len(_fetched) == n0)
+finally:
+    _httpx.Client = _real_client
+
+from backend.services import niche_presets as _np  # noqa: E402
+_sp = _np.preset("sushi")
+check("ниша «Суши и роллы»: меню без вариантов, разделы суши-бара, заказы без записи",
+      _sp["group"] == "food" and _sp["catalog"]["title"] == "Меню" and _sp["catalog"]["variants_label"] is None
+      and "Порция" in _sp["catalog"]["attr_keys"] and _sp["collections"][:2] == ["Сеты", "Классические роллы"]
+      and _np.modules_for("sushi")["orders"] and not _np.modules_for("sushi")["booking"], _sp["catalog"])
+check("сотрудник с «Каталогом»: файл и ссылка", ts.staff_allowed(["catalog"], "POST", "/api/agent/knowledge/products/import-file")
+      and ts.staff_allowed(["catalog"], "POST", "/api/agent/knowledge/products/import-url")
+      and not ts.staff_allowed(["inbox"], "POST", "/api/agent/knowledge/products/import-file"))
+
 # ============================================================ часть 2: PostgreSQL
 if not PG:
     print("SKIP часть 2: CATALOG_TEST_DATABASE_URL не задан")
@@ -326,6 +428,30 @@ else:
           and rr.json().get("hidden") == 0 and cola.price == 130 and q.filter(E.is_active.is_(True)).count() == 52, rr.text[:200])
     rr = cl.post(url, json={"text": "Ролл 500\nСуп 300"})
     check("API вставки: без шапки → 400 с подсказкой", rr.status_code == 400 and "Ctrl+A" in rr.text, rr.text[:200])
+
+    # Файл Excel и ссылка на Google Таблицу
+    cafe = AgentConfig(user_id=owner.id, name="Кафе", is_active=True); db.add(cafe); db.commit()
+    rr = cl.post(f"/api/agent/knowledge/products/import-file?agent_id={cafe.id}",
+                 files={"file": ("menu.xlsx", _xlsx(xl_rows), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")})
+    qc = db.query(E).filter(E.agent_config_id == cafe.id, E.kind == "product")
+    check("API файла: Excel → 52 блюда", rr.status_code == 200 and rr.json().get("created") == 52 and qc.count() == 52, rr.text[:200])
+    rr = cl.post(f"/api/agent/knowledge/products/import-file?agent_id={cafe.id}", files={"file": ("m.xls", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", "application/vnd.ms-excel")})
+    check("API файла: .xls → 400 «сохраните как .xlsx»", rr.status_code == 400 and ".xlsx" in rr.text, rr.text[:200])
+    _orig_fetch = sl.fetch_public_sheet
+    sl.fetch_public_sheet = lambda u: [["Название", "Раздел", "Цена"], ["Филадельфия лайт", "Классические роллы", "430"]]
+    rr = cl.post(f"/api/agent/knowledge/products/import-url?agent_id={cafe.id}", json={"url": LINK})
+    phil = qc.filter(E.title == "Филадельфия лайт").all()
+    check("API ссылки: строка открытой таблицы загружена в каталог", rr.status_code == 200
+          and rr.json().get("total") == 1 and len(phil) >= 1, rr.text[:200])
+
+    def _closed(u):
+        raise sl.SheetError("Таблица закрыта. «Все, у кого есть ссылка»")
+    sl.fetch_public_sheet = _closed
+    _orig_sa = sl.service_account_email
+    sl.service_account_email = lambda: None
+    rr = cl.post(f"/api/agent/knowledge/products/import-url?agent_id={cafe.id}", json={"url": LINK})
+    check("API ссылки: закрытая таблица без ключа Google → 400 с подсказкой", rr.status_code == 400 and "Все, у кого есть ссылка" in rr.text, rr.text[:200])
+    sl.fetch_public_sheet, sl.service_account_email = _orig_fetch, _orig_sa
     app.dependency_overrides.clear()
     db.close()
 
