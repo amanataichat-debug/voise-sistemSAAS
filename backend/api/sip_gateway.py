@@ -342,17 +342,19 @@ async def _safe_wrap_up(fn, call_id: str) -> None:
 
 def watchdog_reason(transcript: CallTranscript, started: float, now: float, outbound: bool = False):
     """Причина положить трубку по тишине / длительности: (код, текст для журнала) или None."""
+    user_spoke = bool(getattr(transcript, "user_spoke", False))
+    last_user_at = getattr(transcript, "last_user_at", None) or now
     if SIP_MAX_CALL_SECONDS and now - started > SIP_MAX_CALL_SECONDS:
         return "max_duration", f"Звонок длится дольше {SIP_MAX_CALL_SECONDS // 60} мин — бэкенд завершает его"
     if SIP_IDLE_HANGUP_SECONDS and now - transcript.last_activity_at > SIP_IDLE_HANGUP_SECONDS:
         return "idle_silence", f"На линии {SIP_IDLE_HANGUP_SECONDS} с никто не говорит — бэкенд завершает звонок"
-    if (outbound and SIP_OUTBOUND_FIRST_WORDS_SECONDS and not transcript.user_spoke
+    if (outbound and SIP_OUTBOUND_FIRST_WORDS_SECONDS and not user_spoke
             and now - started > SIP_OUTBOUND_FIRST_WORDS_SECONDS):
         return ("no_caller_speech",
                 f"Исходящий: собеседник {SIP_OUTBOUND_FIRST_WORDS_SECONDS} с не сказал ни слова (автоответчик, "
                 "пустая линия) — бэкенд завершает звонок")
-    if (SIP_CALLER_IDLE_SECONDS and transcript.user_spoke
-            and now - transcript.last_user_at > SIP_CALLER_IDLE_SECONDS):
+    if (SIP_CALLER_IDLE_SECONDS and user_spoke
+            and now - last_user_at > SIP_CALLER_IDLE_SECONDS):
         return ("caller_silent",
                 f"Клиент молчит {SIP_CALLER_IDLE_SECONDS} с, говорит только агент — бэкенд завершает звонок")
     return None
