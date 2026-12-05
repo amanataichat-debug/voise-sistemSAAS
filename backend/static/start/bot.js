@@ -1498,7 +1498,7 @@
         '<div>Новые клиенты записываются на лист «' + esc(s.leads_sheet || 'Заявки') + '»</div></div>' +
         '<div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn btn-sm" href="' + esc(s.url) + '" target="_blank" rel="noopener">Открыть</a>' +
         '<button class="btn btn-sm" id="sh-imp" type="button">Загрузить прайс в каталог</button><button class="btn btn-ghost btn-sm" id="sh-off" type="button">Отключить</button></div></div>' +
-        '<div class="st-note">Прайс берётся с первого листа: колонки находятся по названиям («Название», «Цена», «Описание»). Повторная загрузка обновляет только позиции из таблицы.</div>';
+        '<div class="st-note">Прайс берётся со всех листов: колонки находятся по названиям («Название», «Цена», «Описание», «Коллекция»…), лист или строка-заголовок становятся коллекцией. Повторная загрузка обновляет позиции из таблицы, а тех, что из неё убрали, выключает. Файл Excel или CSV можно загрузить прямо в каталоге — кнопка «Из Excel / Google Таблицы».</div>';
       on('sh-imp', function () {
         this.disabled = true;
         S.api('/sheet/import-catalog', { method: 'POST' }).then(function (x) {

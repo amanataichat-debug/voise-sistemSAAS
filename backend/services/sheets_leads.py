@@ -6,10 +6,11 @@ Google Таблица агента (Старт и Profi): запись заяв�
 
   Заявки: новый клиент → строка на листе «Заявки» (создаётся сам):
           дата, канал, имя, телефон, стадия, первое сообщение.
-  Каталог: первый лист таблицы читается как прайс. Колонки ищутся по названиям
-          в первой строке (Название / Цена / Описание / Наличие / Ключевые слова),
-          каждая строка становится позицией каталога базы знаний. Повторный импорт
-          обновляет позиции из таблицы и не трогает добавленные вручную.
+  Каталог: все листы таблицы (кроме «Заявки») читаются как прайс тем же разбором,
+          что Excel/CSV из каталога (services/catalog_import.py): колонки по названиям
+          (Название / Цена / Описание / Наличие / Коллекция / Размеры / Количество …),
+          лист = коллекция, строка-заголовок («Мужская обувь») = коллекция строк под ней.
+          Повторный импорт обновляет позиции из таблицы и не трогает добавленные вручную.
 
 Все вызовы Google API синхронные — снаружи их зовут через asyncio.to_thread.
 """
@@ -38,6 +39,8 @@ COLUMN_ALIASES = {
     "collection": ("коллекция", "категория", "раздел", "collection", "category", "коллекциясы"),
     "sizes": ("размеры", "размер", "sizes", "size", "өлчөм"),
     "stock_qty": ("количество", "кол-во", "штук", "остаток шт", "qty", "quantity", "саны"),
+    # услуги салонов и клиник: «Длительность, мин» (05.12.2026, импорт из Excel/CSV — catalog_import.py)
+    "duration_min": ("длительность", "продолжительность", "время, мин", "время (мин", "минут", "мин", "duration"),
     "title": ("название", "наименование", "товар", "услуга", "позиция", "name", "title", "аталышы"),
     "price": ("цена", "стоимость", "price", "баасы", "баа", "сом"),
     "body": ("описание", "характеристики", "description", "сүрөттөмө"),
@@ -187,115 +190,110 @@ def parse_in_stock(value: Any) -> bool:
         return True
 
 
+def extra_columns(header: List[Any], cols: Dict[str, int]) -> List[tuple]:
+    """Остальные подписанные колонки (артикул, марка, модель, год, OEM, бренд…) — характеристики позиции.
+    Раньше они молча выбрасывались, и агент не находил запчасть по артикулу или по машине (10.11.2026).
+    Колонка порядкового номера («№», «п/п») — не характеристика."""
+    used = set(cols.values())
+    out = []
+    for idx, cell in enumerate(header):
+        label = " ".join(str(cell or "").split())[:60]
+        if idx in used or not label or _NUMBER_COL_RE.match(label):
+            continue
+        out.append((idx, label))
+    return out[:CATALOG_MAX_EXTRA_COLUMNS]
+
+
+_NUMBER_COL_RE = re.compile(r"^(№|#|n|nn|no\.?|п/п|№\s*п/п|№\s*пп)$", re.IGNORECASE)
+
+
+def row_to_product(row: List[Any], cols: Dict[str, int], extra_cols: List[tuple]) -> Optional[Dict[str, Any]]:
+    """Строка таблицы → позиция каталога (None — строка без названия).
+    fields — какие колонки есть в таблице: повторный импорт меняет только их, остальное владельца не трогает."""
+    get = lambda field: row[cols[field]] if field in cols and cols[field] < len(row) else ""  # noqa: E731
+    title = " ".join(str(get("title")).split())[:500]
+    if not title:
+        return None
+    extras = {}
+    for idx, label in extra_cols:
+        value = " ".join(str(row[idx] if idx < len(row) else "").split())[:300]
+        if value:
+            extras[label] = value
+    # Одно название у разных позиций — норма для запчастей («Колодки передние» на Camry и на Corolla):
+    # повтором считаем только совпадение названия И характеристик.
+    key = "|".join([_norm(title)] + [_norm(v) for v in extras.values()])
+    photo = str(get("photo") or "").strip()
+    duration = _parse_qty(get("duration_min")) if "duration_min" in cols else None
+    return {
+        "title": title,
+        "price": parse_price(get("price")),
+        "body": str(get("body") or "").strip(),
+        "in_stock": parse_in_stock(get("in_stock")),
+        "keywords": str(get("keywords") or "").strip() or None,
+        "attributes": extras,
+        "photo_url": photo if photo.startswith(("http://", "https://")) else None,
+        "key": key,
+        "collection": " ".join(str(get("collection") or "").split())[:120] or None,
+        "sizes": [x.strip()[:20] for x in re.split(r"[,;/]+", str(get("sizes") or "")) if x.strip()][:40] or None,
+        "stock_qty": _parse_qty(get("stock_qty")) if "stock_qty" in cols else None,
+        "old_price": parse_price(get("old_price")) if "old_price" in cols else None,
+        "duration_min": duration if duration and 0 < duration <= 24 * 60 else None,
+        "fields": sorted(set(cols) | ({"attributes"} if extra_cols else set())),
+    }
+
+
 def rows_to_products(values: List[List[Any]]) -> List[Dict[str, Any]]:
+    """Один лист, подписи колонок в первой строке (как было). Excel, CSV и несколько листов —
+    catalog_import.parse_sheets: он сам находит строку подписей и коллекции."""
     if not values:
         raise SheetError("Таблица пустая.")
     cols = map_columns(values[0])
     if "title" not in cols:
         raise SheetError("В первой строке нет колонки «Название». Подпишите колонки: Название, Цена, Описание, Наличие.")
-    get = lambda row, field: row[cols[field]] if field in cols and cols[field] < len(row) else ""  # noqa: E731
-    # Остальные подписанные колонки (артикул, марка, модель, год, OEM, бренд…) — характеристики позиции.
-    # Раньше они молча выбрасывались, и агент не находил запчасть по артикулу или по машине (10.11.2026).
-    used = set(cols.values())
-    extra_cols = [(idx, " ".join(str(cell).split())[:60]) for idx, cell in enumerate(values[0])
-                  if idx not in used and str(cell or "").strip()][:CATALOG_MAX_EXTRA_COLUMNS]
+    extra_cols = extra_columns(values[0], cols)
     products, seen = [], set()
     for row in values[1:CATALOG_MAX_ROWS + 1]:
-        title = " ".join(str(get(row, "title")).split())[:500]
-        if not title:
+        p = row_to_product(row, cols, extra_cols)
+        if not p or p["key"] in seen:
             continue
-        extras = {}
-        for idx, label in extra_cols:
-            value = " ".join(str(row[idx] if idx < len(row) else "").split())[:300]
-            if value:
-                extras[label] = value
-        # Одно название у разных позиций — норма для запчастей («Колодки передние» на Camry и на Corolla):
-        # повтором считаем только совпадение названия И характеристик.
-        key = "|".join([_norm(title)] + [_norm(v) for v in extras.values()])
-        if key in seen:
-            continue
-        seen.add(key)
-        photo = str(get(row, "photo") or "").strip()
-        products.append({
-            "title": title,
-            "price": parse_price(get(row, "price")),
-            "body": str(get(row, "body") or "").strip(),
-            "in_stock": parse_in_stock(get(row, "in_stock")),
-            "keywords": str(get(row, "keywords") or "").strip() or None,
-            "attributes": extras,
-            "photo_url": photo if photo.startswith(("http://", "https://")) else None,
-            "key": key,
-            "collection": " ".join(str(get(row, "collection") or "").split())[:120] or None,
-            "sizes": [x.strip()[:20] for x in re.split(r"[,;/]+", str(get(row, "sizes") or "")) if x.strip()][:40] or None,
-            "stock_qty": _parse_qty(get(row, "stock_qty")) if "stock_qty" in cols else None,
-            "old_price": parse_price(get(row, "old_price")) if "old_price" in cols else None,
-        })
+        seen.add(p["key"])
+        products.append(p)
     if not products:
         raise SheetError("В таблице нет строк с названием товара или услуги.")
     return products
 
 
-def read_catalog(sheet_id: str) -> List[Dict[str, Any]]:
+def read_all_sheets(sheet_id: str) -> List[tuple]:
+    """Все листы таблицы через служебный аккаунт: [(название листа, строки)]."""
     from googleapiclient.errors import HttpError
     service = _service()
     try:
         meta = service.spreadsheets().get(spreadsheetId=sheet_id, fields="sheets.properties.title").execute()
-        titles = [s["properties"]["title"] for s in meta.get("sheets", [])]
-        first = next((t for t in titles if t != LEADS_SHEET_TITLE), None)
-        if not first:
+        titles = [s["properties"]["title"] for s in meta.get("sheets", [])
+                  if s["properties"]["title"] != LEADS_SHEET_TITLE][:30]
+        if not titles:
             raise SheetError("В таблице нет листа с прайсом.")
-        values = service.spreadsheets().values().get(
-            spreadsheetId=sheet_id, range=f"'{first}'!A1:Z{CATALOG_MAX_ROWS + 1}",
+        res = service.spreadsheets().values().batchGet(
+            spreadsheetId=sheet_id,
+            ranges=[f"'{t}'!A1:Z{CATALOG_MAX_ROWS + 50}" for t in titles],
             valueRenderOption="FORMATTED_VALUE",
-        ).execute().get("values", [])
+        ).execute()
     except HttpError as e:
         raise _http_error(e)
-    return rows_to_products(values)
+    ranges = res.get("valueRanges", [])
+    return [(t, (ranges[i].get("values", []) if i < len(ranges) else [])) for i, t in enumerate(titles)]
+
+
+def read_catalog(sheet_id: str) -> List[Dict[str, Any]]:
+    from backend.services import catalog_import
+    parsed = catalog_import.parse_sheets(read_all_sheets(sheet_id))
+    return parsed["products"]
 
 
 def import_catalog(db, agent, user_id, products: List[Dict[str, Any]]) -> Dict[str, int]:
-    """Создать или обновить позиции каталога из таблицы. Ручные позиции не трогаются."""
-    from backend.models.agent_knowledge import AgentKnowledgeEntry as E
-
-    existing = {}
-    for row in db.query(E).filter(E.agent_config_id == agent.id, E.kind == "product").all():
-        if isinstance(row.attributes, dict) and row.attributes.get("_source") == CATALOG_SOURCE:
-            # До 10.11.2026 позиции сопоставлялись по названию — у старых ключа «_key» нет
-            existing[row.attributes.get("_key") or _norm(row.title)] = row
-    created = updated = 0
-    for p in products:
-        key = p.get("key") or _norm(p["title"])
-        row = existing.pop(key, None) or existing.pop(_norm(p["title"]), None)
-        if row is None:
-            row = E(user_id=user_id, agent_config_id=agent.id, kind="product", currency="KGS",
-                    in_prompt=False, is_active=True)
-            db.add(row)
-            created += 1
-        else:
-            updated += 1
-        attrs = {"_source": CATALOG_SOURCE, "_key": key, **(p.get("attributes") or {})}
-        if p.get("photo_url"):
-            attrs["_photo_url"] = p["photo_url"]
-        row.attributes = attrs
-        row.title = p["title"]
-        row.body = p["body"]
-        row.price = p["price"]
-        row.in_stock = p["in_stock"]
-        row.keywords = p["keywords"]
-        row.collection = p.get("collection")
-        row.sizes = p.get("sizes")
-        row.stock_qty = p.get("stock_qty")
-        row.old_price = p.get("old_price")
-        if row.stock_qty is not None:
-            row.in_stock = row.stock_qty > 0
-        row.char_count = len(p["body"])
-        row.is_active = True
-        row.vector_status = "pending"
-    # Позиции, которых больше нет в таблице, выключаем (не удаляем — вдруг вернутся)
-    hidden = 0
-    for row in existing.values():
-        if row.is_active:
-            row.is_active = False
-            hidden += 1
+    """Подключённая таблица из настроек («Загрузить прайс в каталог»): создать или обновить позиции,
+    позиции прошлой загрузки, которых больше нет в таблице, выключить. Ручные позиции не трогаются."""
+    from backend.services import catalog_import
+    res = catalog_import.apply(db, agent, user_id, products, source=CATALOG_SOURCE, hide_missing=True)
     db.commit()
-    return {"created": created, "updated": updated, "hidden": hidden}
+    return {"created": res["created"], "updated": res["updated"], "hidden": res["hidden"]}

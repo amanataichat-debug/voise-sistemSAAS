@@ -142,7 +142,7 @@
   // Загрузка файла (multipart): upload('/contacts/import/preview', file) → { ok, status, data }
   S.upload = function (path, file, extra) {
     var fd = new FormData();
-    fd.append('file', file);
+    if (file) fd.append('file', file);   // без файла — только поля (импорт каталога по ссылке)
     if (extra && typeof extra === 'object') Object.keys(extra).forEach(function (k) { if (extra[k] != null) fd.append(k, extra[k]); });
     var headers = {};
     var t = S.token();

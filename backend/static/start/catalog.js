@@ -16,7 +16,7 @@
   var esc = S.esc, icon = S.icon;
   var kb = { entries: [], collections: [], storage: true, files: [] };
   var loadKb = function () { return Promise.resolve(); };
-  var catOpts = {};   // sheetHref — куда ведёт «Из таблицы» (у Старта раздел бота #s-sheet, у Profi — настройки агента)
+  var catOpts = {};   // sheetHref — где подключают Google Таблицу заявок (у Старта #s-sheet, у Profi — настройки агента, сотруднику false)
 
   var CURRENCIES = [['KGS', 'сом'], ['USD', 'долл.'], ['RUB', 'руб.'], ['KZT', 'тенге'], ['EUR', 'евро']];
   function curWord(c) {
@@ -181,8 +181,9 @@
       '<div class="st-cathead"><div><b>' + esc(CAT_TITLE) + '</b><span class="muted small">' + esc(CAT_HINT) + '</span></div>' +
       '<div class="st-catadd"><button class="btn btn-sm" id="cat-photos" type="button" title="Каждое фото станет позицией: потом допишете цены прямо в таблице">' + icon('image') + '<span>Позиции из фото</span></button>' +
       '<button class="btn btn-sm" id="cat-paste" type="button" title="Название; цена; размеры; количество — по строке на товар">' + icon('list') + '<span>Вставить списком</span></button>' +
-      (catOpts.sheetHref === false ? '' :   // сотруднику Google Таблица не открыта (подключает владелец)
-        '<a class="btn btn-sm" href="' + esc(catOpts.sheetHref || '#s-sheet') + '" title="Импорт из Google Таблицы">' + icon('layers') + '<span>Из таблицы</span></a>') +
+      // 05.12.2026: Excel, CSV или ссылка на Google Таблицу — прямо здесь, на всех тарифах и у сотрудника «Каталог»
+      // (раньше «Из таблицы» вело в настройки подключённой таблицы, а файла Excel не было вовсе)
+      '<button class="btn btn-sm" id="cat-import" type="button" title="Загрузить прайс из файла Excel, CSV или по ссылке на Google Таблицу — позиции сами разложатся по коллекциям">' + icon('upload') + '<span>Из Excel / Google Таблицы</span></button>' +
       '<button class="btn btn-primary btn-sm" id="kb-add" type="button">' + icon('plus') + '<span>Добавить' + (curCol ? ' в «' + esc(curCol) + '»' : ' позицию') + '</span></button></div></div>' +
       '<div class="st-colbar">' + chip('', 'Все', all.length) + cols.map(function (c) { return chip(c[0], c[0], c[1]); }).join('') +
       (cols.length && noCol ? chip(NO_COL, 'Без коллекции', noCol) : '') +
@@ -201,6 +202,7 @@
     S.$('#kb-add').addEventListener('click', function () { productDialog(null, curCol ? { collection: curCol } : null); });
     S.$('#cat-photos').addEventListener('click', function () { productsFromPhotos(curCol); });
     S.$('#cat-paste').addEventListener('click', function () { pasteDialog(curCol); });
+    S.$('#cat-import').addEventListener('click', function () { importDialog(curCol); });
     S.$$('[data-col]', box).forEach(function (b) { b.addEventListener('click', function () { cat.col = b.dataset.col; cat.shown = CAT_PAGE; drawCatalog(box); }); });
     S.$('#cat-newcol').addEventListener('click', function () { newCollectionDialog(box); });
     var cm = S.$('#cat-colmenu'); if (cm) cm.addEventListener('click', function () { collectionsManager(); });
@@ -263,7 +265,9 @@
       sa.parentNode.style.visibility = list.length ? '' : 'hidden';
     }
     if (!all.length) {
-      wrap.innerHTML = '<div class="st-catempty">' + icon('package') + '<b>Каталог пуст</b><span>Самый быстрый способ — «Позиции из фото»: выберите сразу все фото товаров, каждое станет позицией, а цены и размеры допишете в таблице. Или «Вставить списком» из Excel и WhatsApp.</span></div>';
+      wrap.innerHTML = '<div class="st-catempty">' + icon('package') + '<b>Каталог пуст</b><span>Есть прайс в Excel или Google Таблице? Нажмите «Из Excel / Google Таблицы» — позиции загрузятся сами и разложатся по коллекциям. Нет таблицы — «Позиции из фото»: каждое фото станет позицией, а цены допишете в таблице. Или «Вставить списком» из WhatsApp.</span>' +
+        '<button class="btn btn-primary btn-sm" type="button" id="cat-import-empty" style="margin-top:10px">' + icon('upload') + '<span>Загрузить из Excel / Google Таблицы</span></button></div>';
+      var ie = S.$('#cat-import-empty'); if (ie) ie.addEventListener('click', function () { importDialog(cat.col && cat.col !== NO_COL ? cat.col : ''); });
       return;
     }
     if (!list.length) {
@@ -528,6 +532,199 @@
       });
     });
     setTimeout(function () { ta.focus(); }, 60);
+  }
+
+  // ══════════════════════════════ ИМПОРТ ИЗ EXCEL / CSV / GOOGLE ТАБЛИЦЫ (05.12.2026) ══════════════════
+  // Шаг 1 — файл или ссылка; шаг 2 — что нашли (позиции, коллекции, колонки, примеры, сколько новых)
+  // и как разложить по коллекциям; «Загрузить» — тот же файл/ссылка уходят ещё раз (сервер ничего не хранит).
+  // Разбор — backend/services/catalog_import.py: строка подписей в первых 20 строках, коллекция из колонки,
+  // строки-заголовка («Мужская обувь») или названия листа.
+  function importTemplate() {
+    var rows;
+    if (SHOW_DURATION) {
+      rows = [['Категория', 'Услуга', 'Цена', 'Длительность, мин', 'Описание', 'Фото'],
+        ['Волосы', 'Женская стрижка', '1200', '60', 'Мытьё, стрижка, укладка', ''],
+        ['Волосы', 'Окрашивание в один тон', '3500', '120', 'Цена зависит от длины волос', ''],
+        ['Ногти', 'Маникюр с покрытием', '1400', '90', '', '']];
+    } else if (!CATCFG.kind) {
+      rows = [['Коллекция', 'Название', 'Цена', 'Цена до скидки', 'Размеры', 'Количество', 'Описание', 'Фото', 'Артикул', 'Цвет'],
+        ['Женская', 'Шуба норковая', '95000', '120000', '42, 44, 46', '5', 'Длина 110 см, капюшон', 'https://…/shuba.jpg', 'SH-001', 'коричневый'],
+        ['Мужская', 'Шапка-ушанка норка', '9500', '', '56, 58', '3', '', '', 'SH-102', 'чёрный'],
+        ['Детская', 'Пуховик детский', '4500', '5900', '110, 116, 122', '0', '', '', 'PD-7', 'синий']];
+    } else {
+      rows = [['Коллекция', 'Название', 'Цена', 'Описание', 'Фото'],
+        ['Основное', 'Пример позиции', '1500', 'Короткое описание для клиента', ''],
+        ['Основное', 'Ещё позиция', '2500', '', '']];
+    }
+    var csv = '﻿' + rows.map(function (r) { return r.map(function (c) { return /[;"\n]/.test(c) ? '"' + c.replace(/"/g, '""') + '"' : c; }).join(';'); }).join('\r\n');
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    a.download = 'пример-каталога.csv';
+    document.body.appendChild(a); a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+  }
+
+  function importDialog(col) {
+    var src = { file: null, url: '' };
+    var pv = null;
+    var d = S.dialog({ title: 'Загрузить ' + CAT_TITLE.toLowerCase() + ' из таблицы', size: 'lg', body: '<div id="ti-step"></div>', foot: '<span></span>' });
+    var stepBox = S.$('#ti-step', d.el), foot = S.$('.vf-dialog-foot', d.el);
+    // сотруднику настройки таблицы не открыты (sheetHref === false); у Старта по умолчанию — раздел бота
+    var sheetLink = catOpts.sheetHref === false ? '' : (catOpts.sheetHref || '#s-sheet');
+    var cols = SHOW_DURATION ? 'Категория, Услуга, Цена, Длительность, Описание, Фото'
+      : (!CATCFG.kind ? 'Коллекция, Название, Цена, Цена до скидки, Размеры, Количество, Описание, Фото, Артикул' : 'Коллекция, Название, Цена, Описание, Фото');
+
+    function stepChoose(err) {
+      pv = null;
+      stepBox.innerHTML =
+        (err ? '<div class="st-imp-err">' + icon('triangle-alert') + '<span>' + esc(err) + '</span></div>' : '') +
+        '<div class="st-imp-ways">' +
+        '<label class="st-imp-drop" id="ti-drop"><input type="file" id="ti-file" accept=".xlsx,.xlsm,.csv,.tsv,.txt,.xls,.ods,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,text/csv" hidden>' +
+        '<span class="st-imp-ic">' + icon('upload') + '</span><b>Файл Excel или CSV</b>' +
+        '<span class="muted small">Нажмите, чтобы выбрать файл, или перетащите его сюда. Все листы файла читаются сразу.</span>' +
+        '<span class="btn btn-sm">Выбрать файл</span></label>' +
+        '<div class="st-imp-link"><span class="st-imp-ic">' + icon('link') + '</span><b>Ссылка на Google Таблицу</b>' +
+        '<input class="input" id="ti-url" placeholder="https://docs.google.com/spreadsheets/d/…" value="' + esc(src.url) + '" autocomplete="off">' +
+        '<span class="muted small">В таблице: «Настройки доступа» → «Все, у кого есть ссылка» → «Читатель».</span>' +
+        '<button class="btn btn-primary btn-sm" type="button" id="ti-go">Проверить таблицу</button></div></div>' +
+        '<details class="st-imp-how"><summary>Как подготовить таблицу</summary><div>' +
+        '<p>Первая строка — подписи колонок: <b>' + esc(cols) + '</b>. Обязательна только колонка с названием, остальные — если есть. Другие подписанные колонки (цвет, материал, бренд…) станут характеристиками.</p>' +
+        '<p>Коллекции система находит сама: колонка «Коллекция» или «Категория», строка-заголовок над позициями («Мужская обувь») или отдельный лист на каждую коллекцию.</p>' +
+        '<p>Повторная загрузка обновит позиции, которые уже есть, а фото и остатки по размерам, добавленные здесь, останутся.</p>' +
+        '<button class="btn btn-ghost btn-sm" type="button" id="ti-tpl">' + icon('download') + '<span>Скачать пример таблицы</span></button></div></details>' +
+        (sheetLink ? '<div class="st-note">Чтобы бот ещё и записывал заявки в Google Таблицу — <a href="' + esc(sheetLink) + '">подключите её в настройках</a>.</div>' : '');
+      foot.innerHTML = '<button class="btn" type="button" data-c>Отмена</button>';
+      S.$('[data-c]', foot).addEventListener('click', d.close);
+      S.$('#ti-tpl', stepBox).addEventListener('click', importTemplate);
+      var lk = S.$('.st-note a', stepBox);
+      if (lk) lk.addEventListener('click', function (e) {   // окно закрыть, потом перейти (у Старта это #s-sheet той же страницы)
+        e.preventDefault(); var href = lk.getAttribute('href'); d.close(); setTimeout(function () { location.href = href; }, 220);
+      });
+      var fileIn = S.$('#ti-file', stepBox), drop = S.$('#ti-drop', stepBox), urlIn = S.$('#ti-url', stepBox);
+      fileIn.addEventListener('change', function () { if (fileIn.files && fileIn.files[0]) { src = { file: fileIn.files[0], url: '' }; preview(); } });
+      ['dragenter', 'dragover'].forEach(function (ev) { drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.add('over'); }); });
+      ['dragleave', 'drop'].forEach(function (ev) { drop.addEventListener(ev, function (e) { e.preventDefault(); drop.classList.remove('over'); }); });
+      drop.addEventListener('drop', function (e) {
+        var f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (f) { src = { file: f, url: '' }; preview(); }
+      });
+      var goUrl = function () {
+        var u = urlIn.value.trim();
+        if (!u) { S.toast('Вставьте ссылку на Google Таблицу', 'error'); urlIn.focus(); return; }
+        src = { file: null, url: u }; preview();
+      };
+      S.$('#ti-go', stepBox).addEventListener('click', goUrl);
+      urlIn.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); goUrl(); } });
+      // ссылка на подключённую таблицу из настроек — сразу в поле (владельцу; сотруднику /sheet закрыт)
+      if (!src.url && sheetLink) {
+        S.api('/sheet').then(function (r) { if (r.ok && r.data && r.data.connected && r.data.url && !urlIn.value) urlIn.value = r.data.url; });
+      }
+    }
+
+    function send(path, extra) {
+      return S.upload(path, src.file, Object.assign({ url: src.file ? '' : src.url }, extra || {}));
+    }
+
+    function stepLoading(text) {
+      stepBox.innerHTML = '<div class="st-imp-wait">' + icon('loader-circle') + '<b>' + esc(text) + '</b>' +
+        '<span class="muted small">' + esc(src.file ? src.file.name : 'Google Таблица') + '</span></div>';
+      foot.innerHTML = '<button class="btn" type="button" disabled>Подождите…</button>';
+    }
+
+    function preview() {
+      stepLoading('Читаем таблицу…');
+      send('/knowledge/import/preview').then(function (r) {
+        if (!r.ok) { stepChoose(S.apiError(r)); return; }
+        pv = r.data; stepPreview();
+      });
+    }
+
+    function stepPreview() {
+      var p = pv;
+      var colChips = (p.collections || []).slice(0, 30).map(function (c) { return '<span class="st-imp-chip">' + esc(c.name) + '<i>' + c.count + '</i></span>'; }).join('') +
+        (p.no_collection && (p.collections || []).length ? '<span class="st-imp-chip muted">Без коллекции<i>' + p.no_collection + '</i></span>' : '') +
+        ((p.collections || []).length > 30 ? '<span class="muted small">…и ещё ' + (p.collections.length - 30) + '</span>' : '');
+      var existing = (p.existing_collections || []).slice();
+      if (col && existing.indexOf(col) < 0) existing.unshift(col);
+      var hasCols = (p.collections || []).length > 0;
+      var mode = hasCols ? 'table' : (col ? 'one' : 'none');
+      var fieldOf = function (it) {
+        if (SHOW_DURATION && it.duration_min) return it.duration_min + ' мин';
+        var bits = [];
+        if ((it.sizes || []).length) bits.push(it.sizes.join(', '));
+        if (it.stock_qty != null) bits.push(it.stock_qty + ' шт.');
+        else if (it.in_stock === false) bits.push('нет в наличии');
+        return bits.join(' · ');
+      };
+      stepBox.innerHTML =
+        '<div class="st-imp-sum"><span class="st-imp-ic ok">' + icon('circle-check') + '</span><div><b>Нашли ' + p.total + ' ' + esc(plural(p.total)) + '</b>' +
+        '<span class="muted small">' + esc(p.source_title || '') + ' · новых ' + p.create + (p.update ? ', обновится ' + p.update : '') +
+        (p.with_price < p.total ? ' · с ценой ' + p.with_price : '') + (p.with_photo ? ' · с фото ' + p.with_photo : '') + '</span></div></div>' +
+        ((p.warnings || []).length ? '<div class="st-imp-warn">' + p.warnings.map(function (w) { return '<div>' + icon('info') + '<span>' + esc(w) + '</span></div>'; }).join('') + '</div>' : '') +
+        '<div class="st-imp-sec"><b>Колонки</b><div class="st-imp-chips">' + (p.columns || []).map(function (c) { return '<span class="st-imp-chip ok">' + icon('check') + esc(c) + '</span>'; }).join('') +
+        ((p.extra_columns || []).length ? '<span class="muted small">в характеристики: ' + esc(p.extra_columns.join(', ')) + '</span>' : '') + '</div></div>' +
+        '<div class="st-imp-sec"><b>Коллекции</b>' +
+        (hasCols ? '<div class="st-imp-chips">' + colChips + '</div>' : '<div class="muted small">В таблице коллекций не нашли.</div>') +
+        '<div class="st-imp-modes">' +
+        (hasCols ? '<label class="st-chk"><input type="radio" name="ti-mode" value="table"' + (mode === 'table' ? ' checked' : '') + '><span>Разложить, как в таблице</span></label>' : '') +
+        '<label class="st-chk"><input type="radio" name="ti-mode" value="one"' + (mode === 'one' ? ' checked' : '') + '><span>Всё в одну коллекцию</span></label>' +
+        '<select class="select-native" id="ti-col"' + (mode === 'one' ? '' : ' disabled') + '>' +
+        existing.map(function (c) { return '<option value="' + esc(c) + '"' + (c === col ? ' selected' : '') + '>' + esc(c) + '</option>'; }).join('') +
+        '<option value="__new">+ Новая коллекция…</option></select>' +
+        '<input class="input" id="ti-colnew" placeholder="Название новой коллекции" style="display:none">' +
+        '<label class="st-chk"><input type="radio" name="ti-mode" value="none"' + (mode === 'none' ? ' checked' : '') + '><span>' + (hasCols ? 'Не раскладывать по коллекциям' : 'Без коллекции') + '</span></label></div></div>' +
+        '<div class="st-imp-sec"><b>Как загрузится' + (p.total > (p.sample || []).length ? ' (первые ' + (p.sample || []).length + ')' : '') + '</b>' +
+        '<div class="st-imp-table"><div class="st-imp-row head"><span>Название</span><span>Цена</span><span>Коллекция</span><span>' + (SHOW_DURATION ? 'Длительность' : 'Размеры, остаток') + '</span></div>' +
+        (p.sample || []).map(function (it) {
+          var d = it.old_price && it.price != null && it.old_price > it.price ? ' <s>' + esc(money(it.old_price, 'KGS')) + '</s>' : '';
+          return '<div class="st-imp-row"><span><b>' + esc(it.title) + '</b>' +
+            (Object.keys(it.attributes || {}).length ? '<small>' + esc(Object.keys(it.attributes).map(function (k) { return k + ': ' + it.attributes[k]; }).join(' · ')) + '</small>' : '') + '</span>' +
+            '<span>' + (it.price != null ? esc(money(it.price, 'KGS')) + d : '<span class="st-need">нет цены</span>') + '</span>' +
+            '<span class="muted">' + esc(it.collection || '—') + '</span><span class="muted">' + esc(fieldOf(it) || '—') + '</span></div>';
+        }).join('') + '</div></div>' +
+        (p.stale ? '<label class="st-chk st-imp-hide"><input type="checkbox" id="ti-hide"><span>Выключить позиции прошлых загрузок, которых нет в этой таблице (' + p.stale + ')</span></label>' : '');
+      foot.innerHTML = '<button class="btn" type="button" id="ti-back">' + icon('arrow-left') + '<span>Другая таблица</span></button>' +
+        '<button class="btn btn-primary" type="button" id="ti-ok">' + icon('upload') + '<span>Загрузить ' + p.total + ' ' + esc(plural(p.total)) + '</span></button>';
+      S.$('#ti-back', foot).addEventListener('click', function () { stepChoose(); });
+      var sel = S.$('#ti-col', stepBox), nw = S.$('#ti-colnew', stepBox);
+      if (!existing.length) { sel.value = '__new'; }
+      var syncSel = function () {
+        var m = (S.$('input[name="ti-mode"]:checked', stepBox) || {}).value;
+        sel.disabled = m !== 'one';
+        nw.style.display = m === 'one' && sel.value === '__new' ? '' : 'none';
+      };
+      S.$$('input[name="ti-mode"]', stepBox).forEach(function (x) { x.addEventListener('change', syncSel); });
+      sel.addEventListener('change', function () { syncSel(); if (sel.value === '__new') nw.focus(); });
+      syncSel();
+      S.$('#ti-ok', foot).addEventListener('click', function () {
+        var m = (S.$('input[name="ti-mode"]:checked', stepBox) || {}).value || 'table';
+        var name = m === 'one' ? (sel.value === '__new' ? nw.value.trim() : sel.value) : '';
+        if (m === 'one' && !name) { S.toast('Напишите название коллекции', 'error'); nw.style.display = ''; nw.focus(); return; }
+        var hide = S.$('#ti-hide', stepBox);
+        var total = p.total;
+        stepLoading('Загружаем ' + total + ' ' + plural(total) + '…');
+        send('/knowledge/import', { collection_mode: m, collection: name, hide_missing: hide && hide.checked ? 'true' : 'false' }).then(function (r) {
+          if (!r.ok) { stepChoose(S.apiError(r)); return; }
+          var x = r.data, parts = ['новых ' + x.created];
+          if (x.updated) parts.push('обновлено ' + x.updated);
+          if (x.hidden) parts.push('выключено ' + x.hidden);
+          d.close();
+          S.toast('Каталог загружен: ' + parts.join(', ') + '. Фото можно добавить в каждой позиции', 'success');
+          cat.col = m === 'one' ? name : ''; cat.filter = 'all'; cat.q = ''; cat.shown = CAT_PAGE;
+          loadKb();
+        });
+      });
+    }
+
+    stepChoose();
+  }
+  function plural(n) {
+    var w = ['позицию', 'позиции', 'позиций'];   // «Нашли / Загрузить N …» — слово одно для любой ниши
+    var a = Math.abs(n) % 100, b = a % 10;
+    if (a > 10 && a < 20) return w[2];
+    if (b === 1) return w[0];
+    if (b >= 2 && b <= 4) return w[1];
+    return w[2];
   }
 
   // Справочник коллекций хранится на сервере (agent_configs.catalog_collections): коллекции есть и пустыми,

@@ -2432,6 +2432,99 @@ async def import_catalog_from_sheet(
     return {"success": True, **result, "total": len(products)}
 
 
+# ============================================================================
+# ИМПОРТ КАТАЛОГА ИЗ EXCEL / CSV / ССЫЛКИ НА GOOGLE ТАБЛИЦУ (services/catalog_import.py, 05.12.2026)
+# Кнопка «Загрузить из Excel / Google Таблицы» в каталоге — Старт, Profi, Beauty и сотрудник «Каталог».
+# Двумя шагами: preview (что нашли, по каким коллекциям, сколько новых) → import (тот же файл или ссылка).
+# ============================================================================
+
+async def _catalog_import_source(file: Optional[UploadFile], url: str):
+    """Файл или ссылка → (листы, откуда, название источника). Разбор — в потоке: файл до 15 МБ."""
+    from backend.services import catalog_import
+    if file is not None and getattr(file, "filename", None):
+        data = await file.read(catalog_import.MAX_FILE_BYTES + 1)
+        sheets = await asyncio.to_thread(catalog_import.read_file, file.filename, data)
+        return sheets, catalog_import.SOURCE_FILE, file.filename
+    if (url or "").strip():
+        title, sheets = await asyncio.to_thread(catalog_import.fetch_google, url)
+        return sheets, catalog_import.SOURCE_LINK, title
+    raise catalog_import.SheetError("Выберите файл Excel или CSV либо вставьте ссылку на Google Таблицу.")
+
+
+@router.post("/knowledge/import/preview")
+async def catalog_import_preview(
+    file: Optional[UploadFile] = File(None),
+    url: str = Form(""),
+    agent_id: Optional[str] = Query(None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Что найдено в таблице: позиции, коллекции, колонки, примеры, сколько новых и сколько обновится."""
+    from backend.services import catalog_import
+    agent = _resolve_agent(db, current_user, agent_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail="not_found")
+    try:
+        sheets, source, title = await _catalog_import_source(file, url)
+        parsed = await asyncio.to_thread(catalog_import.parse_sheets, sheets)
+    except catalog_import.SheetError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    out = catalog_import.summary(parsed)
+    out.update(catalog_import.plan(db, agent, parsed["products"]))
+    out["source"] = source
+    out["source_title"] = title
+    out["existing_collections"] = _catalog_collection_list(db, agent)
+    return out
+
+
+@router.post("/knowledge/import")
+async def catalog_import_apply(
+    file: Optional[UploadFile] = File(None),
+    url: str = Form(""),
+    collection_mode: str = Form("table"),      # table — из таблицы, one — всё в одну, none — коллекции не трогать
+    collection: str = Form(""),
+    hide_missing: bool = Form(False),
+    agent_id: Optional[str] = Query(None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Загрузить позиции из таблицы в каталог (новые — добавить, знакомые — обновить)."""
+    from backend.services import catalog_import
+    agent = _resolve_agent(db, current_user, agent_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail="not_found")
+    if collection_mode not in ("table", "one", "none"):
+        collection_mode = "table"
+    if collection_mode == "one" and not _kb_collection(collection):
+        raise HTTPException(status_code=400, detail="Выберите коллекцию, в которую положить позиции.")
+    try:
+        sheets, source, _title = await _catalog_import_source(file, url)
+        parsed = await asyncio.to_thread(catalog_import.parse_sheets, sheets)
+    except catalog_import.SheetError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    products = parsed["products"]
+    catalog_import.set_collection_mode(products, collection_mode, collection)
+
+    def _write():
+        res = catalog_import.apply(db, agent, current_user.id, products, source=source, hide_missing=bool(hide_missing))
+        for c in res["collections"]:
+            _remember_collection(agent, c)
+        _voice_sync_kb_functions(db, agent)
+        db.commit()
+        return res
+
+    try:
+        # до 10 000 позиций — запись в потоке, чтобы не держать звук звонков в этом воркере
+        res = await asyncio.to_thread(_write)
+    except Exception:
+        db.rollback()
+        logger.exception("[AGENT-KB] импорт каталога из таблицы не записался")
+        raise HTTPException(status_code=500, detail="Не получилось сохранить позиции. Попробуйте ещё раз.")
+    kb_vectors.schedule_sync(agent.id)
+    return {"success": True, "total": len(products), "created": res["created"], "updated": res["updated"],
+            "hidden": res["hidden"], "collections": res["collections"]}
+
+
 @router.post("/knowledge/reindex")
 async def reindex_knowledge_vectors(
     agent_id: Optional[str] = Query(None),
