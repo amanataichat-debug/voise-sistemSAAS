@@ -402,6 +402,7 @@ import importlib.util
 _spec = importlib.util.spec_from_file_location("gemini_voices_script", os.path.join(ROOT, "scripts", "gemini_voices.py"))
 gvs = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(gvs)
+_orig_lookup = gvs._lookup
 check("роли кастинга: этап 1 и 2 (12 ролей), у каждой есть характер из справочника",
       {"female-velvet", "female-tender", "male-calm", "female-sales", "female-young", "female-warm", "female-mature", "male-deep",
        "male-announcer", "male-young", "male-sales", "male-senior"} <= set(gvs.ROLES)
@@ -721,6 +722,53 @@ check("--voice-check --style: подсказка кастинга без пол�
       and "одинаковых имён у женских и мужских: 0" in _vc
       and re.search(r"Kore\s+по списку Google женский", _vc) and "Не тем полом звучат: en-gb-commercial-9 — подсказка кастинга уводит голос" in _vc
       and "Kore," not in _vc.split("Не тем полом звучат:")[-1], _line or _vc[-600:])
+
+# --add / --refresh: данные голоса по id из полного списка (поиск Google по id голос не находит — 05.12.2026)
+_full = {"female": [{"name": "es-419-commercial-6", "gender": "f", "language_code": "es-419", "accent": "Mexico",
+                     "description": "23-year-old Influencer"}],
+         "male": [{"name": "en-nz-commercial-2", "gender": "m", "language_code": "en-NZ", "description": "guy"}],
+         "neutral": []}
+_calls = []
+def _fake_list(key, **kw):
+    _calls.append(kw)
+    if kw.get("search"):
+        return [{"name": "es-419-commercial-60", "gender": "f"}]      # поиск по подписи — не тот голос
+    return list(_full.get(kw.get("gender"), []))
+_real_list2 = gv.list_library
+gv.list_library = _fake_list
+gvs._lookup = _orig_lookup
+gvs._LIBRARY_INDEX.clear()
+try:
+    _lk = gvs._lookup("k", "ES-419-commercial-6")
+    _lk2 = gvs._lookup("k", "en-nz-commercial-2")
+    _out = io.StringIO()
+    with contextlib.redirect_stdout(_out):
+        _lk3 = gvs._lookup("k", "nobody-1")
+    check("--add: голос библиотеки по id из полного списка (пол, язык), список читается один раз; нет у Google — пометка",
+          _lk.get("gender") == "f" and _lk.get("language_code") == "es-419" and _lk2.get("gender") == "m"
+          and sum(1 for c in _calls if not c.get("search")) == 3 and _lk3 == {"name": "nobody-1"}
+          and "пол и язык не записаны" in _out.getvalue(), (_lk, _calls))
+    _eng3 = create_engine("sqlite://")
+    GeminiLibraryVoice.__table__.create(_eng3)
+    _S3 = sessionmaker(bind=_eng3)
+    _db3 = _S3()
+    _db3.add_all([GeminiLibraryVoice(voice_name="es-419-commercial-6", title="бархатная", style="charming"),
+                  GeminiLibraryVoice(voice_name="en-nz-commercial-2", title="парень", gender="m", language_code="en-NZ",
+                                     description="старое"),
+                  GeminiLibraryVoice(voice_name="Sulafat", style="warm")])
+    _db3.commit()
+    gvs._session = lambda: _S3()
+    with contextlib.redirect_stdout(io.StringIO()):
+        gvs.refresh(types.SimpleNamespace(key="k"))
+    _r3 = {r.voice_name: r for r in _S3().query(GeminiLibraryVoice)}
+    check("--refresh: пустые пол/язык/описание дописаны, подпись и характер как были; заполненные и классические не тронуты",
+          _r3["es-419-commercial-6"].gender == "f" and _r3["es-419-commercial-6"].language_code == "es-419"
+          and _r3["es-419-commercial-6"].title == "бархатная" and _r3["es-419-commercial-6"].style == "charming"
+          and _r3["en-nz-commercial-2"].description == "старое" and _r3["Sulafat"].gender is None,
+          {k: (r.gender, r.language_code, r.title, r.style) for k, r in _r3.items()})
+finally:
+    gv.list_library = _real_list2
+    gv.invalidate()
 
 print(f"\nПРОВАЛОВ: {failures}")
 sys.exit(1 if failures else 0)

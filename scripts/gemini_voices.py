@@ -26,6 +26,7 @@
     python scripts/gemini_voices.py --add NAME --title "Айзада — Бишкек" --gender f
     python scripts/gemini_voices.py --auto ky --max 12             # открыть все кыргызские голоса (до 12)
     python scripts/gemini_voices.py --list                         # открытые голоса
+    python scripts/gemini_voices.py --refresh                      # дописать пол и язык голосам, где их нет
     python scripts/gemini_voices.py --disable NAME                 # скрыть из кабинета (карточки с ним → Aoede)
 
 Кыргызских голосов в библиотеке может не быть (03.12.2026: `--lang ky` → 0). Это не мешает: язык и акцент речи
@@ -162,12 +163,30 @@ def stats(args) -> None:
         print("\nУ голосов нет языка в ответе Google — фильтр --lang их не найдёт, ищите через --search / --region.")
 
 
+_LIBRARY_INDEX: dict = {}
+
+
+def _library_index(key: str) -> dict:
+    """Все готовые голоса библиотеки по id (один раз за запуск: по полу, страницы по 1000)."""
+    if not _LIBRARY_INDEX:
+        for g in ("female", "male", "neutral"):
+            for v in gv.list_library(key, gender=g, page_size=1000, max_pages=10):
+                _LIBRARY_INDEX.setdefault(v["name"].lower(), v)
+    return _LIBRARY_INDEX
+
+
 def _lookup(key: str, name: str) -> dict:
-    """Данные голоса из библиотеки по имени (поиск по имени; точное совпадение — первым)."""
+    """Данные голоса из библиотеки по имени. Поиск Google (`search`) ищет по подписи и описанию, а не по id
+    (05.12.2026: 21 голос кастинга записался без пола и языка) — поэтому сначала полный список по id, потом поиск
+    (свои голоса, которых нет среди готовых)."""
     try:
+        v = _library_index(key).get(name.lower())
+        if v:
+            return v
         for v in gv.list_library(key, search=name, voice_type="", max_pages=3):
             if v["name"].lower() == name.lower():
                 return v
+        print(f"  ({name}: у Google такого голоса нет — пол и язык не записаны)")
     except Exception as exc:
         print(f"  (данные голоса {name} не получены: {exc})")
     return {"name": name}
@@ -209,6 +228,34 @@ def add(args, names) -> None:
         db.close()
     gv.invalidate()
     print("Готово: в кабинете голоса появятся в течение минуты (Voksy Live Go → голос).")
+
+
+def refresh(args) -> None:
+    """Дописать пол, язык, акцент и описание открытым голосам библиотеки, у которых их нет (подпись и характер —
+    как были). Голоса, открытые до 05.12.2026, могли записаться без пола: на звонке тогда нет строки «говори женским
+    голосом», а при откате на 3.8 — классического голоса того же рода."""
+    from backend.models.gemini_voice import GeminiLibraryVoice
+    key = _key(args)
+    db = _session()
+    fixed = 0
+    try:
+        for row in db.query(GeminiLibraryVoice).order_by(GeminiLibraryVoice.id):
+            if gv.is_classic(row.voice_name) or (row.gender and row.language_code and row.description):
+                continue
+            v = _lookup(key, row.voice_name)
+            if not v.get("gender") and not v.get("language_code"):
+                continue
+            row.gender = row.gender or v.get("gender") or None
+            row.language_code = row.language_code or v.get("language_code")
+            row.accent = row.accent or v.get("accent")
+            row.description = row.description or v.get("description")
+            fixed += 1
+            print(f"  дописан: {_line({**v, 'title': row.title, 'gender': row.gender})}")
+        db.commit()
+    finally:
+        db.close()
+    gv.invalidate()
+    print(f"Готово: дописано голосов — {fixed}.")
 
 
 def auto(args) -> None:
@@ -1316,6 +1363,8 @@ def main() -> None:
     ap.add_argument("--auto", metavar="LANG")
     ap.add_argument("--max", type=int, default=12)
     ap.add_argument("--list", action="store_true")
+    ap.add_argument("--refresh", action="store_true",
+                    help="дописать пол, язык и описание открытым голосам библиотеки, у которых их нет")
     ap.add_argument("--disable", nargs="+", metavar="NAME")
     args = ap.parse_args()
     if args.gender in ("f", "m"):
@@ -1341,6 +1390,8 @@ def main() -> None:
         add(args, args.add)
     elif args.auto:
         auto(args)
+    elif args.refresh:
+        refresh(args)
     elif args.list:
         list_open()
     elif args.disable:
