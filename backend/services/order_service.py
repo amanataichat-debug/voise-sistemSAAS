@@ -732,7 +732,8 @@ def owner_order_text(o: Order) -> str:
     if o.delivery_when:
         how += f", {o.delivery_when}"
     pay = PAYMENT_TITLES.get(o.payment_method or "")
-    lines = [f"**🛍 Бот оформил заказ № {o.number}**",
+    head = "📞 Заказ со звонка" if (getattr(o, "channel", None) or "") in ("call", "wa_call") else "🛍 Бот оформил заказ"
+    lines = [f"**{head} № {o.number}**",
              f"{o.client_name or 'Клиент'}" + (f" · {o.client_phone}" if o.client_phone else ""),
              "", *rows, total, how]
     if pay:

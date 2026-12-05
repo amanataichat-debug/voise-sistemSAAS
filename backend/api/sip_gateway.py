@@ -602,6 +602,8 @@ async def sip_media(
         agent_voice_context.apply_live_booking_functions(db, assistant, getattr(assistant, "user_id", None))
     except Exception as exc:
         logger.warning(f"[SIP-MEDIA] call {call_id}: функции записи не включены: {exc}")
+    # Заказ со звонка (05.12.2026): у ниш с заказами голосовой агент оформляет заказ сам (place_order).
+    agent_voice_context.apply_live_order_functions(db, assistant, getattr(assistant, "user_id", None))
     assistant.telephony_mode = True  # не колонка: клиенты провайдеров включают телефонный профиль VAD
     # Не колонка: Fish/Eleven пишут диалог под session_id = id звонка — точная связь звонок ↔ реплики.
     assistant.sip_session_id = str(call.id)

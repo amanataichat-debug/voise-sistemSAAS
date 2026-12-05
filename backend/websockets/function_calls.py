@@ -140,7 +140,9 @@ async def _send(websocket, payload: Dict[str, Any]) -> None:
 # остаются в основном потоке.
 OFFLOAD_FUNCTIONS = {"search_knowledge_base", "find_products", "find_client", "search_pinecone",
                      # запись на звонке: запросы к журналу записи замирали в цикле звонка на 0,7 с (cb963c6c)
-                     "find_booking_slots", "book_appointment", "client_bookings", "change_booking"}
+                     "find_booking_slots", "book_appointment", "client_bookings", "change_booking",
+                     # заказ со звонка: меню и остаток — запросы к базе (05.12.2026)
+                     "place_order"}
 
 
 async def run_function(function_name: str, arguments: Dict[str, Any], context: Dict[str, Any]) -> Any:

@@ -115,6 +115,7 @@ def _apply_agent_knowledge(db: Session, assistant) -> None:
         # («я Айбек, писал вам вчера») без звонка с другого номера.
         agent_voice_context.apply_live_client_functions(assistant, True)
         agent_voice_context.apply_live_booking_functions(db, assistant, getattr(assistant, "user_id", None))
+        agent_voice_context.apply_live_order_functions(db, assistant, getattr(assistant, "user_id", None))
         _log(f"знания агента {agent.id} в промпте: {stats.get('total', 0)} символов "
              f"(всего промпт {len(prompt)})")
     except Exception as e:

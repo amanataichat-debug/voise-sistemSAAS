@@ -891,33 +891,56 @@ BOOKING_VOICE_FUNCTIONS = {
 }
 
 
+def _apply_live_set(assistant, catalog: Dict[str, str], enabled: bool) -> None:
+    """Включить (enabled) или снять на карточке голоса В ПАМЯТИ набор функций catalog {имя: описание}."""
+    from sqlalchemy.orm.attributes import set_committed_value
+    functions = getattr(assistant, "functions", None)
+    names = set(catalog)
+    if isinstance(functions, dict) and "enabled_functions" in functions:
+        items = [n for n in list(functions.get("enabled_functions", [])) if n not in names]
+        if enabled:
+            items.extend(sorted(names))
+        merged = {"enabled_functions": items}
+    else:
+        items = list(functions) if isinstance(functions, list) else []
+        items = [f for f in items if (f.get("name") if isinstance(f, dict) else f) not in names]
+        if enabled:
+            items.extend({"name": n, "description": d} for n, d in sorted(catalog.items()))
+        merged = items
+    set_committed_value(assistant, "functions", merged)
+
+
 def apply_live_booking_functions(db, assistant, owner_user_id) -> None:
     """
     Включить на карточке голоса В ПАМЯТИ функции записи, если у владельца включён модуль «Запись»
     (тот же приём, что apply_live_kb_functions: в базе карточка не меняется). Нет записи — снять.
     """
     try:
-        from sqlalchemy.orm.attributes import set_committed_value
         from backend.models.user import User
         from backend.services.business_profile import modules_of
         user = db.query(User).filter(User.id == owner_user_id).first() if owner_user_id else None
-        enabled = bool(user is not None and modules_of(user).get("booking"))
-        functions = getattr(assistant, "functions", None)
-        names = set(BOOKING_VOICE_FUNCTIONS)
-        if isinstance(functions, dict) and "enabled_functions" in functions:
-            items = [n for n in list(functions.get("enabled_functions", [])) if n not in names]
-            if enabled:
-                items.extend(sorted(names))
-            merged = {"enabled_functions": items}
-        else:
-            items = list(functions) if isinstance(functions, list) else []
-            items = [f for f in items if (f.get("name") if isinstance(f, dict) else f) not in names]
-            if enabled:
-                items.extend({"name": n, "description": d} for n, d in sorted(BOOKING_VOICE_FUNCTIONS.items()))
-            merged = items
-        set_committed_value(assistant, "functions", merged)
+        _apply_live_set(assistant, BOOKING_VOICE_FUNCTIONS, bool(user is not None and modules_of(user).get("booking")))
     except Exception as e:
         logger.warning(f"[VOICE-BOOKING] функции записи не применены: {e}")
+
+
+# Заказ на звонке (05.12.2026, суши-доставка): голосовой агент собирал заказ, а оформить его не мог —
+# заказ оставался в стенограмме. place_order — functions/order_voice.py.
+ORDER_VOICE_FUNCTIONS = {
+    "place_order": "Оформляет заказ со звонка: сверяет позиции с меню, считает сумму с доставкой, "
+                   "оформляет после согласия клиента; номер берёт из звонка.",
+}
+
+
+def apply_live_order_functions(db, assistant, owner_user_id) -> None:
+    """Включить на карточке голоса В ПАМЯТИ оформление заказа, если у владельца включены «Заказы». Нет — снять."""
+    try:
+        from backend.models.user import User
+        from backend.services.order_service import orders_enabled
+        user = db.query(User).filter(User.id == owner_user_id).first() if owner_user_id else None
+        _apply_live_set(assistant, ORDER_VOICE_FUNCTIONS, orders_enabled(user))
+    except Exception as e:
+        logger.warning(f"[VOICE-ORDER] функции заказа не применены: {e}")
 
 
 # ============================================================================

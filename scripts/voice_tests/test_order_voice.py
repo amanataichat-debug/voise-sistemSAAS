@@ -1,0 +1,284 @@
+"""Заказ на звонке (05.12.2026, суши-доставка): голосовой агент собирал заказ, а оформить не мог — заказ оставался
+в стенограмме. Теперь place_order (functions/order_voice.py) + страховка в разборе звонка.
+
+Часть 1 (без базы): функция зарегистрирована, схема годится для Gemini, включается перед звонком только при
+«Заказах» (в памяти, карточка в базе не меняется), идёт в фоновом потоке, разбор звонка знает правило «заказ
+со звонка», Telegram владельцу — «Заказ со звонка».
+
+Часть 2 (PostgreSQL, ORDER_VOICE_TEST_DATABASE_URL; база БУДЕТ ОЧИЩЕНА):
+- доставка без адреса — «нужен адрес», заказа нет;
+- первый вызов — итог с суммой и доставкой (по настройкам заказов), в базе ничего;
+- второй с client_agreed, пока клиент не ответил по стенограмме, — отказ; после ответа — заказ оформлен:
+  номер, сумма, канал «call», карточка клиента по номеру звонка, способ оплаты, владельцу — сообщение;
+- блюда нет в меню / нет в наличии — понятный отказ «уточни»; заказы выключены — «администратор перезвонит»;
+- звонок WhatsApp со скрытого номера — просит номер, с номером оформляет (канал wa_call);
+- самовывоз — без адреса, без доставки, с адресом самовывоза; тест в браузере — пауза 2 с вместо стенограммы.
+"""
+import asyncio
+import json
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, ROOT)
+PG = os.environ.get("ORDER_VOICE_TEST_DATABASE_URL")
+os.environ.update(HOST_URL="https://t.voksyai.online", DATABASE_URL=PG or "postgresql://u:p@localhost/none",
+                  PRODUCTION="true", OPENAI_API_KEY="k", JWT_SECRET_KEY="order-voice-test-secret-0123456789abcdef")
+import logging  # noqa: E402
+logging.disable(logging.CRITICAL if not os.environ.get("TEST_LOGS") else logging.NOTSET)
+import warnings  # noqa: E402
+warnings.filterwarnings("ignore")
+
+import backend.core.config  # noqa: E402,F401
+from backend.functions.registry import discover_functions, registry  # noqa: E402
+from backend.services import agent_voice_context as avc  # noqa: E402
+
+failures = 0
+
+
+def check(name, cond, extra=""):
+    global failures
+    print(("PASS " if cond else "FAIL ") + name + (f"  [{extra}]" if extra else ""))
+    failures += 0 if cond else 1
+
+
+def src(path):
+    with open(os.path.join(ROOT, path), encoding="utf-8") as f:
+        return f.read()
+
+
+# ───────────────────────────── часть 1 ─────────────────────────────
+discover_functions()
+fn = registry.get_function("place_order")
+check("place_order зарегистрирована", fn is not None)
+from backend.websockets.gemini_client import gemini_schema  # noqa: E402
+sch = json.dumps(gemini_schema(fn.get_parameters()), ensure_ascii=False)
+check("схема для Gemini без examples/default", "examples" not in sch and '"default"' not in sch)
+check("схема: позиции, доставка/самовывоз, адрес, оплата, client_agreed",
+      all(k in sch for k in ('"items"', '"delivery_type"', '"address"', '"payment_method"', '"client_agreed"')))
+desc = fn.get_description()
+check("описание: два шага, итог клиенту, не спрашивать номер", "client_agreed" in desc and "итог" in desc
+      and "не спрашивай" in desc)
+check("описание без нашего бренда", "Voksy" not in desc and "Суши" not in desc)
+check("включается перед звонком набором «Заказы»", "place_order" in avc.ORDER_VOICE_FUNCTIONS)
+check("звонок и тест агента включают функцию заказа",
+      "apply_live_order_functions" in src("backend/api/sip_gateway.py")
+      and "apply_live_order_functions" in src("backend/websockets/handler_eleven.py"))
+from backend.websockets.function_calls import OFFLOAD_FUNCTIONS  # noqa: E402
+check("заказ — в фоновом потоке (запросы к базе не держат звук)", "place_order" in OFFLOAD_FUNCTIONS)
+orch = src("backend/services/agent_orchestrator.py")
+check("разбор звонка: правило «заказ со звонка» в обоих направлениях",
+      "ЗАКАЗ СО ЗВОНКА" in orch and orch.count("+ call_order_rule") == 2)
+
+from backend.models.eleven_assistant import ElevenAssistantConfig  # noqa: E402
+
+
+class _U:
+    business_niche = "sushi"
+    business_profile = {"answers": {}}
+
+
+card = ElevenAssistantConfig(name="t", functions={"enabled_functions": ["hangup_call"]})
+avc._apply_live_set(card, avc.ORDER_VOICE_FUNCTIONS, True)
+check("в памяти: функция добавлена к карточке", card.functions == {"enabled_functions": ["hangup_call", "place_order"]},
+      card.functions)
+avc._apply_live_set(card, avc.ORDER_VOICE_FUNCTIONS, False)
+check("в памяти: без «Заказов» — снята", card.functions == {"enabled_functions": ["hangup_call"]}, card.functions)
+from backend.services import order_service as osvc  # noqa: E402
+check("у ниши «Суши и роллы» заказы включены", osvc.orders_enabled(_U()))
+
+
+class _O:
+    number, client_name, client_phone, items, total, delivery_fee = 1001, "Айбек", "+996700", [], 1000, 0
+    delivery_type, address, delivery_when, payment_method, paid, note = "pickup", None, None, "qr", False, None
+    channel = "call"
+
+
+check("Telegram владельцу: «Заказ со звонка»", "Заказ со звонка № 1001" in osvc.owner_order_text(_O()))
+_O.channel = "whatsapp"
+check("заказ из переписки — по-прежнему «Бот оформил заказ»", "Бот оформил заказ № 1001" in osvc.owner_order_text(_O()))
+
+if not PG:
+    print("SKIP: часть 2 — ORDER_VOICE_TEST_DATABASE_URL не задан")
+    print(f"ПРОВАЛОВ: {failures}")
+    sys.exit(1 if failures else 0)
+
+# ───────────────────────────── часть 2 ─────────────────────────────
+from sqlalchemy import text  # noqa: E402
+from backend.db.session import engine, SessionLocal  # noqa: E402
+from backend.models.base import Base  # noqa: E402
+import backend.models  # noqa: E402,F401
+from backend.models.user import User  # noqa: E402
+from backend.models.agent_config import AgentConfig  # noqa: E402
+from backend.models.agent_contact import AgentContact  # noqa: E402
+from backend.models.agent_knowledge import AgentKnowledgeEntry  # noqa: E402
+from backend.models.order import Order  # noqa: E402
+from backend.models.sip_gateway import SipCall  # noqa: E402
+from backend.services.call_transcript import CallTranscript  # noqa: E402
+from backend.functions import order_voice  # noqa: E402
+
+with engine.begin() as conn:
+    conn.execute(text("DROP SCHEMA public CASCADE; CREATE SCHEMA public;"))
+Base.metadata.create_all(engine)
+import app as app_module  # noqa: E402
+app_module.ensure_user_profile_columns()
+app_module.ensure_order_tables()
+db = SessionLocal()
+now = datetime.now(timezone.utc)
+
+owner = User(email="sushi@test.kg", password_hash="x", email_verified=True, is_active=True, first_name="Нурлан",
+             company_name="Суши", business_niche="sushi", business_profile={"answers": {}})
+other = User(email="salon@test.kg", password_hash="x", email_verified=True, is_active=True, first_name="Айдана",
+             company_name="Салон", business_niche="beauty_salon", business_profile={"answers": {}})
+db.add_all([owner, other])
+db.flush()
+agent = AgentConfig(user_id=owner.id, name="Нурлан", is_active=True)
+agent2 = AgentConfig(user_id=other.id, name="Салон", is_active=True)
+db.add_all([agent, agent2])
+db.flush()
+client = AgentContact(user_id=owner.id, agent_config_id=agent.id, name="Айбек", phone="+996700100100", status="new")
+db.add(client)
+
+
+def product(title, price, **kw):
+    e = AgentKnowledgeEntry(user_id=owner.id, agent_config_id=agent.id, kind="product", title=title, body="",
+                            price=price, currency="KGS", in_stock=kw.pop("in_stock", True), is_active=True, **kw)
+    db.add(e)
+    return e
+
+
+phila = product("Филадельфия лайт", 470, collection="Классические роллы")
+cola = product("Coca-Cola 1 л", 120, collection="Напитки")
+eel = product("Запечённый угорь", 520, collection="Запечённые роллы", in_stock=False, stock_qty=0)
+product("Пепси 0,5 л", 90, collection="Напитки")
+product("Пепси 1 л", 130, collection="Напитки")
+db.commit()
+osvc.save_settings(db, owner.id, {"delivery_fee": 200, "free_delivery_from": 3000, "pickup_address": "Чуй 100"})
+call = SipCall(direction="inbound", status="answered", user_id=owner.id, caller="996700100100", did="996704607607")
+wa = SipCall(direction="inbound", status="answered", user_id=owner.id, caller=None, did="996704607607",
+             call_metadata={"channel": "whatsapp"})
+db.add_all([call, wa])
+db.commit()
+
+NOTIFIED = []
+
+
+async def _fake_notify(owner_id, order_id):
+    NOTIFIED.append(order_id)
+    return True
+
+
+osvc.notify_owner_new_order = _fake_notify
+
+
+class Sock:
+    def __init__(self, call_id, transcript=None):
+        self.call_id = str(call_id) if call_id else None
+        self.transcript = transcript
+
+
+tr = CallTranscript()
+tr.add("user", "Здравствуйте, хочу заказать две филадельфии и колу")
+CTX = {"assistant_config": agent, "websocket": Sock(call.id, tr)}
+ITEMS = [{"product": "Филадельфия лайт", "qty": 2}, {"product": "кола", "qty": 1}]
+
+
+def run(args, ctx=None):
+    return asyncio.run(fn.execute(args, ctx or CTX))
+
+
+def orders_count():
+    db.expire_all()
+    return db.query(Order).filter(Order.user_id == owner.id).count()
+
+
+r = run({"items": ITEMS, "delivery_type": "delivery"})
+check("доставка без адреса — спросить адрес, заказа нет", not r["ok"] and "адрес" in r["error"] and orders_count() == 0, r)
+
+r = run({"items": ITEMS, "delivery_type": "delivery", "address": "Ахунбаева 120, кв 5", "delivery_when": "к 19:00"})
+s = r.get("summary") or {}
+check("шаг 1: итог, ждём ответа клиента", r.get("needs_client_answer") and not r["ok"], r)
+check("итог: позиции из меню с суммой", s.get("items") == ["Филадельфия лайт × 2: 940 сом", "Coca-Cola 1 л: 120 сом"], s)
+check("итог: доставка по настройкам и сумма", s.get("delivery") == "доставка 200 сом" and s.get("total") == "1 260 сом", s)
+check("итог: адрес и время", s.get("address") == "Ахунбаева 120, кв 5" and s.get("when") == "к 19:00", s)
+check("шаг 1 ничего не пишет в базу", orders_count() == 0)
+
+r = run({"items": ITEMS, "delivery_type": "delivery", "address": "Ахунбаева 120, кв 5", "client_agreed": True})
+check("шаг 2 до ответа клиента — отказ", not r["ok"] and "не ответил" in (r.get("error") or "") and orders_count() == 0, r)
+
+tr.add("assistant", "Две Филадельфии лайт и кола, с доставкой тысяча двести шестьдесят сомов. Всё верно?")
+tr.add("user", "Да, всё верно, оплачу по QR")
+r = run({"items": ITEMS, "delivery_type": "delivery", "address": "Ахунбаева 120, кв 5, 3 подъезд",
+         "delivery_when": "к 19:00", "payment_method": "qr", "client_name": "Айбек", "note": "приборы на двоих",
+         "client_agreed": True})
+check("шаг 2 после ответа — заказ оформлен", r.get("ok") and r.get("order_number") == 1001 and r.get("total") == "1 260 сом", r)
+db.expire_all()
+o = db.query(Order).filter(Order.user_id == owner.id).first()
+check("заказ: канал звонка, бот, новый", o is not None and o.channel == "call" and o.source == "bot" and o.status == "new",
+      o and (o.channel, o.source, o.status))
+check("заказ: карточка клиента по номеру звонка", o.contact_id == client.id and o.client_phone == "+996700100100",
+      (o.contact_id, o.client_phone))
+check("заказ: адрес с подъездом, время, оплата QR, приборы", o.address.endswith("3 подъезд") and o.delivery_when == "к 19:00"
+      and o.payment_method == "qr" and o.note == "приборы на двоих", (o.address, o.payment_method, o.note))
+check("заказ: сумма и доставка", float(o.total) == 1260 and float(o.delivery_fee) == 200)
+check("владельцу — сообщение о заказе", NOTIFIED == [o.id], NOTIFIED)
+
+r = run({"items": [{"product": "Пицца пепперони"}], "delivery_type": "pickup"})
+check("блюда нет в меню — сказать клиенту", not r["ok"] and "нет в меню" in r["error"] and "Уточни" in r["error"], r)
+r = run({"items": [{"product": "Pepsi"}], "delivery_type": "pickup"})
+check("по звучанию похожих несколько — варианты для клиента", not r["ok"] and "Пепси 0,5 л" in r["error"]
+      and "Пепси 1 л" in r["error"], r)
+check("по звучанию: «кола» = «Coca-Cola 1 л», «пепси» = Pepsi",
+      order_voice._fold("кола") in order_voice._fold("Coca-Cola 1 л") and order_voice._fold("Пепси") == "pepsi")
+r = run({"items": [{"product": "Запечённый угорь"}], "delivery_type": "pickup"})
+check("нет в наличии — понятный отказ", not r["ok"] and "нет в наличии" in r["error"], r)
+
+r = run({"items": [{"product": "Филадельфия лайт", "qty": 1}], "delivery_type": "pickup"})
+s = r.get("summary") or {}
+check("самовывоз: без адреса, без доставки, адрес кафе", r.get("needs_client_answer") and s.get("delivery") == "самовывоз"
+      and s.get("total") == "470 сом" and s.get("pickup_address") == "Чуй 100", s)
+
+wtr = CallTranscript()
+WCTX = {"assistant_config": agent, "websocket": Sock(wa.id, wtr)}
+r = run({"items": [{"product": "Филадельфия лайт"}], "delivery_type": "pickup"}, WCTX)
+check("WhatsApp со скрытого номера — просит номер", not r["ok"] and "client_phone" in r["error"], r)
+args = {"items": [{"product": "Филадельфия лайт"}], "delivery_type": "pickup", "client_phone": "0555 300 300"}
+r = run(args, WCTX)
+wtr.add("user", "да")
+r = run(dict(args, client_agreed=True), WCTX)
+db.expire_all()
+o2 = db.query(Order).filter(Order.user_id == owner.id, Order.number == r.get("order_number")).first() if r.get("ok") else None
+check("WhatsApp: с номером — заказ, канал wa_call", o2 is not None and o2.channel == "wa_call" and o2.client_phone == "+996555300300",
+      r)
+
+BCTX = {"assistant_config": agent, "websocket": None}
+args = {"items": [{"product": "Coca-Cola 1 л", "qty": 2}], "delivery_type": "pickup", "client_name": "Тест"}
+run(args, BCTX)
+r = run(dict(args, client_agreed=True), BCTX)
+check("тест в браузере: сразу после итога — подождать ответа", not r["ok"] and r.get("needs_client_answer"), r)
+for v in order_voice._PENDING.values():
+    v["at"] -= 3
+r = run(dict(args, client_agreed=True), BCTX)
+check("тест в браузере: через 2 с — оформлен", r.get("ok"), r)
+
+r = run({"items": ITEMS, "delivery_type": "pickup"}, {"assistant_config": agent2, "websocket": None})
+check("заказы выключены — администратор перезвонит", not r["ok"] and "выключены" in r["error"], r)
+
+from backend.services.agent_orchestrator import PostCallOrchestrator  # noqa: E402
+
+
+class _Call:
+    user_id = owner.id
+
+
+class _Call2:
+    user_id = other.id
+
+
+check("разбор звонка: правило заказа — только когда заказы включены",
+      PostCallOrchestrator._orders_on(_Call(), db) and not PostCallOrchestrator._orders_on(_Call2(), db))
+
+db.close()
+print(f"ПРОВАЛОВ: {failures}")
+sys.exit(1 if failures else 0)

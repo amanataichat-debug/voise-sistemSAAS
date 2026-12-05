@@ -1207,6 +1207,16 @@ class PostCallOrchestrator:
         except Exception:
             return False
 
+    @staticmethod
+    def _orders_on(agent_call, db) -> bool:
+        """Включены ли у владельца заказы (правило «заказ со звонка» — только тогда)."""
+        try:
+            from backend.models.user import User
+            from backend.services.order_service import orders_enabled
+            return orders_enabled(db.query(User).filter(User.id == agent_call.user_id).first())
+        except Exception:
+            return False
+
     def _build_postcall_input(self, agent_call, agent_contact, transcript, call_status, duration_seconds, db, call_direction: str = "outbound") -> str:
         # Вся предыстория (звонки + SMS + Telegram) — единой хронологией, исключая
         # текущее событие (оно ниже отдельным блоком «ТЕКУЩИЙ …»).
@@ -1310,6 +1320,21 @@ class PostCallOrchestrator:
             "   одним сообщением в мессенджер спроси, отменить ли запись (когда, услуга), и коротко\n"
             "   сообщи владельцу через send_telegram_notification."
         ) if self._booking_on(agent_call, db) else ""
+
+        # 05.12.2026 (суши-доставка): голосовой агент собирал заказ на звонке, а оформить не мог — заказ
+        # оставался в стенограмме. Теперь у голоса есть place_order; разбор звонка — страховка и итог клиенту.
+        call_order_rule = (
+            "\n   ЗАКАЗ СО ЗВОНКА: если на звонке клиент согласился на заказ (назвали блюда или товары,\n"
+            "   доставку или самовывоз), проверь list_orders этого клиента. Заказа со звонка нет — оформи\n"
+            "   create_order сам по стенограмме: позиции и количество, delivery_type, адрес, время, способ\n"
+            "   оплаты, имя. Заказ есть (оформил голосовой агент) или ты его оформил — напиши клиенту в\n"
+            "   мессенджер итог заказа одним сообщением: позиции с суммой,\n"
+            "   итого, доставка или самовывоз, адрес, время. Оплата по QR — следом файл с QR для оплаты из\n"
+            "   файлов агента (list_agent_files) с короткой подписью: сумма и «после оплаты пришлите чек».\n"
+            "   Не хватает данных (нет адреса для доставки, блюда нет в меню) — не выдумывай: одним\n"
+            "   сообщением спроси недостающее. Клиент на звонке отказался или сказал «подумаю» — заказ не\n"
+            "   оформляй и вдогонку не пиши."
+        ) if self._orders_on(agent_call, db) else ""
 
         call_handoff_rule = (
             "\n   ЧЕЛОВЕК / ВСТРЕЧА: клиент на звонке просил менеджера, живого человека, очную\n"
@@ -1640,6 +1665,7 @@ class PostCallOrchestrator:
                 + timing_rule
                 + materials_rule
                 + call_booking_rule
+                + call_order_rule
                 + call_handoff_rule
                 + call_spam_rule
             )
@@ -1681,6 +1707,7 @@ class PostCallOrchestrator:
                 + timing_rule
                 + materials_rule
                 + call_booking_rule
+                + call_order_rule
                 + call_handoff_rule
                 + call_spam_rule
             )
