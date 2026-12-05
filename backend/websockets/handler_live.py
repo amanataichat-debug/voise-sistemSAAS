@@ -210,8 +210,9 @@ BARGE_HINT = ("The caller started talking over you, so your audio was cut off. D
               "what they said, in one or two short sentences." + _HINT_LANG)
 BREVITY_HINT = ("The caller wants shorter answers. From now on keep each reply to one or two short sentences with one "
                 "idea: no lists, no explanations they did not ask for, no recap. If they ask for details, give them in "
-                "short pieces and let them react. Never announce it: do not say that you will be brief or short, just "
-                "answer." + _HINT_LANG)
+                "short pieces and let them react. Short does not mean passive: keep your warmth and keep leading the "
+                "conversation, one short suggestion or one question at a time. Never announce it: do not say that you "
+                "will be brief or short, just answer." + _HINT_LANG)
 # Звонок e5e932f4: кошелёк кончился, и трубку положили посреди «Сейчас посмотрю». Теперь за ~35 с до конца
 # баланса (wallet_meter.WRAP_UP_SEC) модель получает эту инструкцию и сама вежливо закругляется.
 WALLET_WRAP_UP_HINT = ("The call must end in about half a minute for a technical reason. Finish naturally now: answer "
@@ -223,7 +224,7 @@ BREVITY_REPLY_SEC = 14.0          # ответ длиннее — агент д�
 # Decisions. «Хватит» и «бир мүнөт» не берём: «хватит одной порции», «бир мүнөттө» — не про разговор.
 _STOP_TALK_RE = re.compile(
     r"\bстоп\b|\bподожд(?:и|ите)\b|\bпогоди(?:те)?\b|\bдай(?:те)?\s+(?:мне\s+)?сказать\b|\bможно\s+я\s+скажу\b|"
-    r"\bвы\s+меня\s+не\s+слушаете\b|\bне\s+перебивайте\b|\bмного\s+говорите\b|"
+    r"\b(?:вы\s+|ты\s+)?меня\s+не\s+слушае(?:те|шь)\b|\bне\s+перебивай(?:те)?\b|\bмного\s+говори(?:те|шь)\b|"
     r"\bтокто(?:ңуз\w*|гула|п\s+тур\w*|т\w*|чу)?\b|\bкүтө\s+тур\w*|\bкүтүп\s+тур\w*|\bмени\s+угу\w*|"
     r"\bкөп\s+сүйлөй\w*|\bсүйлөбөй\s+тур\w*",
     re.IGNORECASE)
@@ -919,11 +920,12 @@ class LiveVoiceSession:
         except Exception as exc:
             _log(f"wallet wrap-up hint failed: {exc}", "WARNING")
 
-    async def _on_stop_request(self, source: str, now: float) -> None:
+    async def _on_stop_request(self, source: str, now: float, lock: bool = True) -> None:
         """Клиент просит замолчать / подождать / дать сказать (словами или по Decisions) — это не прощание."""
         if self._agent_audible(now) or self._barge_drop:
             await self._hard_barge_in(source, now)
-            await self._lock_brevity("клиент попросил замолчать")
+            if lock:
+                await self._lock_brevity("клиент попросил замолчать")
 
     def _track_input_level(self, audio_b64: str) -> None:
         """Вход клиента, пока ассистент молчит: громкий кусок над шумом линии = клиент ещё говорит."""
@@ -1381,12 +1383,20 @@ class LiveVoiceSession:
         if intent == "goodbye" and _STOP_TALK_RE.search(recent_user):
             intent = "stop_talking"
         if intent == "stop_talking":
+            # Звонок c03e8773 (05.12.2026): агент перечислял меню, клиент перебил вопросом «так, с какой у вас сет?» —
+            # Decisions назвал это stop_talking, и агент до конца звонка отвечал «угу / хорошо», не советовал и не
+            # допродавал. Перебить вопросом — не «замолчи»: короткие ответы до конца звонка — только если в словах
+            # клиента есть просьба замолчать или жалоба («подождите», «много говорите», «токтоңуз»).
+            asked = bool(_STOP_TALK_RE.search(recent_user))
             if self.call_log and "stop_talking" not in self._intents_done:
-                self.call_log.add("session", "Клиент просит замолчать / дать сказать (Decisions) — это не прощание")
+                self.call_log.add("session", "Клиент просит замолчать / дать сказать (Decisions) — это не прощание"
+                                  if asked else "Клиент заговорил поверх агента (Decisions) — агент замолкает и "
+                                  "слушает; короткие ответы не включаем: просьбы замолчать в словах клиента нет")
             self._intents_done.add("stop_talking")
-            await self._on_stop_request("decisions", now)
-            # «Много говоришь», «не слушаешь» — и когда агент уже замолчал: до конца звонка отвечать коротко
-            await self._lock_brevity("клиент просит говорить меньше и слушать")
+            await self._on_stop_request("decisions", now, lock=asked)
+            if asked:
+                # «Много говоришь», «не слушаешь» — и когда агент уже замолчал: до конца звонка отвечать коротко
+                await self._lock_brevity("клиент просит говорить меньше и слушать")
             await self._on_cue(answers.get("caller_cue") or "none", now)
             return
 

@@ -45,6 +45,7 @@ DEFAULT_SETTINGS = {
     "delivery_fee": 0,           # доставка, сом (0 — бесплатно / не считаем)
     "free_delivery_from": 0,     # бесплатная доставка от суммы, сом (0 — нет)
     "pickup_address": "",        # откуда забирать при самовывозе
+    "delivery_note": "",         # условия доставки словами, когда её цену считает не магазин (такси, Яндекс)
     "payment_note": "",          # как оплатить (номер карты / QR) — в сообщение «принят»
 }
 STATUS_TITLES = {"new": "Новый", "confirmed": "Подтверждён", "packed": "Собран", "delivering": "В пути",
@@ -652,6 +653,8 @@ def client_message(o: Order, status: str, cfg: Dict[str, Any], food: bool = Fals
                          + (f", {o.delivery_when}" if o.delivery_when else "") + ".")
         else:
             lines.append("Доставка" + (f": {o.address}" if o.address else "") + (f", {o.delivery_when}" if o.delivery_when else "") + ".")
+            if not o.delivery_fee and str(cfg.get("delivery_note") or "").strip():
+                lines.append(f"Доставка: {str(cfg['delivery_note']).strip()}.".replace("..", "."))
         if cfg.get("payment_note") and not o.paid:
             lines.append(str(cfg["payment_note"]))
         return "\n".join(lines)

@@ -250,7 +250,7 @@
       (o.status === 'cancelled' && o.cancel_reason ? '<div class="od-note">Причина отмены: ' + esc(o.cancel_reason) + '</div>' : '') +
       '<div class="od-sec"><h4>Состав</h4><div class="od-items">' + items +
       '<div class="od-sum"><div><span>Товары</span><span>' + money(o.subtotal) + '</span></div>' +
-      (o.delivery_type === 'delivery' ? '<div><span>Доставка</span><span>' + (o.delivery_fee ? money(o.delivery_fee) : 'бесплатно') + '</span></div>' : '') +
+      (o.delivery_type === 'delivery' ? '<div><span>Доставка</span><span>' + (o.delivery_fee ? money(o.delivery_fee) : ((st.settings && st.settings.delivery_note) ? 'отдельно' : 'бесплатно')) + '</span></div>' : '') +
       (o.discount ? '<div><span>Скидка</span><span>−' + money(o.discount) + '</span></div>' : '') +
       '<div class="total"><span>Итого</span><span>' + money(o.total) + '</span></div></div></div></div>' +
       '<div class="od-sec"><h4>Клиент</h4><div class="od-kv">' +
@@ -524,6 +524,7 @@
         '<div class="grid2" style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px">' +
         '<div class="field"><label class="label" for="os-fee">Доставка, сом</label><input class="input" id="os-fee" inputmode="decimal" value="' + esc(c.delivery_fee || '') + '" placeholder="0 — бесплатно"></div>' +
         '<div class="field"><label class="label" for="os-free">Бесплатно от суммы, сом</label><input class="input" id="os-free" inputmode="decimal" value="' + esc(c.free_delivery_from || '') + '" placeholder="Не нужно — пусто"></div></div>' +
+        '<div class="field"><label class="label" for="os-dnote">Условия доставки (если цену доставки считает не кафе)</label><input class="input" id="os-dnote" value="' + esc(c.delivery_note || '') + '" placeholder="Яндекс Доставка, оплачивается курьеру отдельно"><div class="hint">Агент назовёт это клиенту вместо «доставка бесплатно». Оставьте пустым, если доставка бесплатная или с ценой выше.</div></div>' +
         '<div class="field"><label class="label" for="os-pickup">Адрес самовывоза</label><input class="input" id="os-pickup" value="' + esc(c.pickup_address || '') + '" placeholder="Бишкек, ул. Киевская 95, ТЦ «Ала-Тоо», 2 этаж"></div>' +
         '<div class="field"><label class="label" for="os-pay">Как оплатить (уйдёт клиенту в сообщении «заказ принят»)</label><textarea class="textarea" id="os-pay" rows="2" placeholder="Перевод на Mbank +996 700 …, получатель Айгерим Т.">' + esc(c.payment_note || '') + '</textarea></div>',
       foot: '<button class="btn" type="button" data-c>Отмена</button><button class="btn btn-primary" type="button" data-ok>Сохранить</button>' });
@@ -531,7 +532,8 @@
     S.$('[data-ok]', d.el).addEventListener('click', function () {
       var num = function (id) { var v = parseFloat(String(S.$(id, d.el).value).replace(',', '.')); return isNaN(v) ? 0 : v; };
       api('/settings', { method: 'PUT', body: { notify_client: S.$('#os-notify', d.el).checked, delivery_fee: num('#os-fee'), free_delivery_from: num('#os-free'),
-        pickup_address: S.$('#os-pickup', d.el).value, payment_note: S.$('#os-pay', d.el).value } }).then(function (r) {
+        pickup_address: S.$('#os-pickup', d.el).value, payment_note: S.$('#os-pay', d.el).value,
+        delivery_note: S.$('#os-dnote', d.el).value } }).then(function (r) {
         if (!r.ok) { S.toast(S.apiError(r), 'error'); return; }
         st.settings = r.data; d.close(); S.toast('Настройки заказов сохранены', 'success');
       });

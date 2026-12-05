@@ -14,8 +14,16 @@ client_agreed=true оформляет заказ, только если ПОСЛ
 
 На карточку голоса функция включается В ПАМЯТИ перед звонком, только если у владельца включены заказы
 (agent_voice_context.apply_live_order_functions).
+
+Звонок c03e8773 (05.12.2026): итог назван, клиент трижды сказал «да» («оо, болот»), агент ответил «Заказыңыз
+кабыл алынды» — а второй вызов с client_agreed=true так и не сделал: заказа нет. Теперь первый шаг запоминает
+позиции, адрес и номер, и в конце звонка finalize_call (SIP-роут, до разбора звонка) оформляет заказ сам, если
+ПОСЛЕ итога клиент согласился (booking_confirm.client_consent — те же «да / ооба / болот / макул», «нет» последним
+побеждает), а заказ на этом звонке ещё не оформлен. В заметке заказа — «оформлен по согласию клиента в конце
+звонка», в журнале звонка — строка.
 """
 
+import copy
 import hashlib
 import json
 import time as _time
@@ -29,7 +37,9 @@ from backend.functions.registry import register_function
 logger = get_logger(__name__)
 
 _PENDING: Dict[tuple, Dict[str, Any]] = {}
+_PLACED: Dict[str, float] = {}      # звонок → когда агент сам оформил заказ (конец звонка его не дублирует)
 PENDING_TTL = 900
+AUTO_NOTE = "Оформлен по согласию клиента в конце звонка — сверьте с записью звонка"
 
 
 def _raw_items(arguments: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -119,21 +129,99 @@ def _delivery_type(arguments: Dict[str, Any]) -> str:
     return "pickup" if str(arguments.get("delivery_type") or "").lower() in ("pickup", "самовывоз") else "delivery"
 
 
-def _summary(osvc, clean, delivery_type, fee, total, arguments) -> Dict[str, Any]:
+def _delivery_text(osvc, delivery_type: str, fee, cfg: Optional[Dict[str, Any]]) -> str:
+    """Звонок c03e8773: «Доставка — Яндекс, оплачивается отдельно» в базе знаний, а в «Заказы → Настройки» доставка
+    0 сом — итог говорил «доставка бесплатно», и агент так и сказал клиенту. Есть «Условия доставки» — они."""
+    if delivery_type == "pickup":
+        return "самовывоз"
+    if fee:
+        return f"доставка {osvc.money(fee)}"
+    note = str((cfg or {}).get("delivery_note") or "").strip()
+    if note:
+        return f"доставка: {note}"
+    return "доставка бесплатно"
+
+
+def _summary(osvc, clean, delivery_type, fee, total, arguments, cfg=None) -> Dict[str, Any]:
     lines = []
     for it in clean:
         qty = int(it.get("qty") or 1)
         var = ", ".join(x for x in (it.get("size"), it.get("color")) if x)
         lines.append(f"{it['title']}" + (f" ({var})" if var else "") + (f" × {qty}" if qty > 1 else "")
                      + f": {osvc.money(float(it.get('price') or 0) * qty)}")
-    out = {"items": lines, "total": osvc.money(total),
-           "delivery": "самовывоз" if delivery_type == "pickup" else (
-               f"доставка {osvc.money(fee)}" if fee else "доставка бесплатно")}
+    out = {"items": lines, "total": osvc.money(total), "delivery": _delivery_text(osvc, delivery_type, fee, cfg)}
     if delivery_type == "delivery" and arguments.get("address"):
         out["address"] = str(arguments["address"])[:300]
     if arguments.get("delivery_when"):
         out["when"] = str(arguments["delivery_when"])[:120]
     return out
+
+
+def _place(db, user, osvc, raw, args: Dict[str, Any], phone, dtype: str, channel: str, note_extra: str = ""):
+    note = " · ".join(x for x in (str(args.get("note") or "").strip(), note_extra) if x) or None
+    o = osvc.create_order(db, user, items=copy.deepcopy(raw), client_name=args.get("client_name"), client_phone=phone,
+                          delivery_type=dtype, address=args.get("address"), delivery_when=args.get("delivery_when"),
+                          payment_method=args.get("payment_method"), note=note, source="bot", channel=channel)
+    db.commit()
+    osvc.schedule(osvc.notify_owner_new_order(user.id, o.id))
+    return o
+
+
+def finalize_call(call_key: str, transcript) -> Optional[Dict[str, Any]]:
+    """Конец звонка: итог назван, клиент согласился, а агент не сделал второй вызов — оформить заказ кодом.
+
+    None — на звонке заказа не собирали. Иначе {"line": строка журнала, "level", "order_number"?}."""
+    key = str(call_key or "")
+    pending = [(k, v) for k, v in list(_PENDING.items()) if k[0] == key]
+    for k, _v in pending:
+        _PENDING.pop(k, None)
+    placed = _PLACED.pop(key, None)
+    if not pending:
+        return None
+    if placed is not None:
+        return {"line": "Заказ на звонке уже оформлен агентом; более поздний итог без подтверждения не оформляем — "
+                        "разбор после звонка сверит заказ со стенограммой", "level": "warning"}
+    _k, p = max(pending, key=lambda kv: kv[1]["at"])
+    if not p.get("user_id") or p.get("turns") is None:
+        return None
+    from backend.services.booking_confirm import client_consent
+    users = [t for t in (getattr(transcript, "turns", None) or [])
+             if t.get("role") == "user" and (t.get("text") or "").strip()]
+    verdict, said = None, ""
+    for t in users[p["turns"]:]:
+        v = client_consent(t["text"])
+        if v is not None:
+            verdict, said = v, t["text"].strip()
+    if verdict != "yes":
+        why = "клиент отказался или передумал" if verdict == "no" else "клиент на итог не ответил согласием"
+        return {"line": f"Итог заказа назван, но заказ не оформлен: {why} — разбор после звонка проверит стенограмму",
+                "level": "warning"}
+    from backend.db.session import SessionLocal
+    from backend.models.user import User
+    from backend.services import order_service as osvc
+    db = SessionLocal()
+    try:
+        user = db.query(User).filter(User.id == p["user_id"]).first()
+        if user is None or not osvc.orders_enabled(user):
+            return None
+        o = _place(db, user, osvc, p["raw"], p["args"], p.get("phone"), p["dtype"], p.get("channel") or "call",
+                   note_extra=AUTO_NOTE)
+        logger.warning(f"[VOICE-ORDER] call {key}: client agreed («{said[:60]}»), model skipped client_agreed — "
+                       f"order №{o.number} placed by code")
+        return {"line": f"Заказ № {o.number} на {osvc.money(o.total)} оформлен кодом: клиент согласился с итогом "
+                        f"(«{said[:80]}»), а агент не вызвал place_order с client_agreed", "level": "warning",
+                "order_number": o.number}
+    except osvc.OrderError as e:
+        db.rollback()
+        return {"line": f"Заказ в конце звонка не оформлен: {e} — разбор после звонка проверит стенограмму",
+                "level": "warning"}
+    except Exception as e:
+        db.rollback()
+        logger.error(f"[VOICE-ORDER] finalize failed for call {key}: {e}", exc_info=True)
+        return {"line": "Заказ в конце звонка не оформлен (сбой) — разбор после звонка проверит стенограмму",
+                "level": "warning"}
+    finally:
+        db.close()
 
 
 @register_function
@@ -214,18 +302,25 @@ class PlaceOrderFunction(FunctionBase):
             now = _time.time()
             for k in [k for k, v in _PENDING.items() if now - v["at"] > PENDING_TTL]:
                 _PENDING.pop(k, None)
+            for k in [k for k, at in _PLACED.items() if now - at > PENDING_TTL]:
+                _PLACED.pop(k, None)
             pend = _PENDING.get(key)
             turns = _user_turns(context)
             if not args.get("client_agreed") or pend is None:
                 db.rollback()
-                _PENDING[key] = {"at": now, "turns": turns}
-                summary = _summary(osvc, clean, dtype, fee, total, args)
+                _PENDING[key] = {"at": now, "turns": turns, "user_id": str(user.id), "raw": copy.deepcopy(raw),
+                                 "args": {k: args.get(k) for k in ("client_name", "address", "delivery_when",
+                                                                   "payment_method", "note")},
+                                 "phone": phone, "dtype": dtype, "channel": _call_channel(db, context)}
+                summary = _summary(osvc, clean, dtype, fee, total, args, cfg)
                 if dtype == "pickup" and cfg.get("pickup_address"):
                     summary["pickup_address"] = cfg["pickup_address"]
                 return {"ok": False, "needs_client_answer": True, "summary": summary,
-                        "next": "Назови клиенту итог своими словами: что заказал, сумму, доставку или самовывоз, время. "
-                                "Спроси, всё ли верно и как оплатит. Согласился — вызови place_order с теми же "
-                                "позициями и client_agreed=true; поправил — вызови заново без client_agreed."}
+                        "next": "Заказ ЕЩЁ НЕ оформлен. Назови клиенту итог один раз своими словами: что заказал, "
+                                "сумму, доставку или самовывоз, время — и спроси, всё ли верно и как оплатит. "
+                                "Согласился — СРАЗУ вызови place_order с теми же позициями и client_agreed=true и "
+                                "только после ответа системы скажи, что заказ принят. Поправил — вызови заново без "
+                                "client_agreed."}
             if turns is not None and pend.get("turns") is not None and turns <= pend["turns"]:
                 db.rollback()
                 return {"ok": False, "needs_client_answer": True,
@@ -234,13 +329,9 @@ class PlaceOrderFunction(FunctionBase):
                 db.rollback()
                 return {"ok": False, "needs_client_answer": True,
                         "error": "Сначала назови клиенту итог и дождись ответа"}
-            o = osvc.create_order(db, user, items=raw, client_name=args.get("client_name"), client_phone=phone,
-                                  delivery_type=dtype, address=args.get("address"),
-                                  delivery_when=args.get("delivery_when"), payment_method=args.get("payment_method"),
-                                  note=args.get("note"), source="bot", channel=_call_channel(db, context))
-            db.commit()
+            o = _place(db, user, osvc, raw, args, phone, dtype, _call_channel(db, context))
             _PENDING.pop(key, None)
-            osvc.schedule(osvc.notify_owner_new_order(user.id, o.id))
+            _PLACED[key[0]] = now
             out = {"ok": True, "done": "ordered", "order_number": o.number, "total": osvc.money(o.total),
                    "next": "Подтверди одной фразой: заказ принят, сумма и время. Итог и всё для оплаты клиенту "
                            "придут в мессенджер сразу после звонка — реквизиты и номер карты не диктуй."}

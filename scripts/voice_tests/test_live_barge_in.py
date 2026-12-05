@@ -238,6 +238,22 @@ async def scenario():
           s4._brevity_locked and s4.client.instructions == [h.BREVITY_HINT])
     await s4._on_decision(decision(intent="stop_talking"))
     check("короткие ответы — одна инструкция на звонок", s4.client.instructions == [h.BREVITY_HINT])
+    # Звонок c03e8773 (05.12.2026): агент перечислял меню, клиент перебил вопросом — Decisions сказал stop_talking,
+    # и агент до конца звонка только «угу / хорошо». Вопрос поверх агента — не «замолчи»: коротких ответов нет.
+    s4b, cl4b = session()
+    await say(s4b, "user", "Так, с какой, так, с какой у вас сет")
+    await s4b._on_decision(decision(intent="stop_talking", mood="confused"))
+    check("Decisions stop_talking на вопрос клиента («с какой у вас сет») — короткие ответы НЕ включаются",
+          not s4b._brevity_locked and h.BREVITY_HINT not in s4b.client.instructions, s4b._brevity_locked)
+    check("журнал: «заговорил поверх агента… короткие ответы не включаем»", "короткие ответы не включаем" in journal(cl4b))
+    s4c, _ = session()
+    await say(s4c, "user", "Подождите, дайте сказать")
+    await s4c._on_decision(decision(intent="stop_talking"))
+    check("Decisions stop_talking + «подождите» — короткие ответы включаются", bool(s4c._brevity_locked))
+    check("короткие ответы — не пассивность: агент по-прежнему ведёт разговор",
+          "Short does not mean passive" in h.BREVITY_HINT and "keep leading" in h.BREVITY_HINT)
+    check("«ты много говоришь», «ты меня не слушаешь» — тоже просьба говорить меньше",
+          h._STOP_TALK_RE.search("ты много говоришь") and h._STOP_TALK_RE.search("ты меня не слушаешь"))
 
     # монолог 16 с → короткие ответы
     s5, cl5 = session()

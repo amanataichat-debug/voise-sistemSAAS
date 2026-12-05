@@ -252,6 +252,79 @@ o2 = db.query(Order).filter(Order.user_id == owner.id, Order.number == r.get("or
 check("WhatsApp: с номером — заказ, канал wa_call", o2 is not None and o2.channel == "wa_call" and o2.client_phone == "+996555300300",
       r)
 
+# ── Конец звонка (звонок c03e8773): клиент сказал «да» на итог, агент сказал «заказ принят», а второй вызов не сделал
+order_voice._PENDING.clear()
+order_voice._PLACED.clear()
+call_f = SipCall(direction="inbound", status="answered", user_id=owner.id, caller="996700400400", did="996704607607")
+db.add(call_f)
+db.commit()
+trf = CallTranscript()
+trf.add("user", "Хочу сет на двоих с доставкой")
+CTXF = {"assistant_config": agent, "websocket": Sock(call_f.id, trf)}
+FARGS = {"items": [{"product": "Филадельфия лайт", "qty": 1}], "delivery_type": "delivery",
+         "address": "Валдайская 52, частный дом", "delivery_when": "к 18:00", "payment_method": "cash",
+         "note": "Приборы на 2 человек"}
+before = orders_count()
+r = run(FARGS, CTXF)
+check("конец звонка: шаг 1 — итог", r.get("needs_client_answer"), r)
+check("шаг 1: «заказ ещё не оформлен» и «сразу вызови client_agreed»", "ЕЩЁ НЕ оформлен" in (r.get("next") or "")
+      and "СРАЗУ" in (r.get("next") or ""), r.get("next"))
+trf.add("assistant", "Филадельфия лайт, четыреста семьдесят сомов, к шести на Валдайскую. Всё верно?")
+trf.add("user", "Наличными")
+trf.add("assistant", "Хорошо. Всё правильно?")
+trf.add("user", "Оо, оо, болот")
+trf.add("assistant", "Заказыңыз кабыл алынды")
+res = order_voice.finalize_call(str(call_f.id), trf)
+db.expire_all()
+of = db.query(Order).filter(Order.user_id == owner.id).order_by(Order.number.desc()).first()
+check("конец звонка: клиент согласился, второго вызова нет — заказ оформлен кодом",
+      res and res.get("order_number") and orders_count() == before + 1 and "оформлен кодом" in res["line"], res)
+check("заказ кодом: адрес, время, оплата, приборы, канал, номер звонка",
+      of.address.startswith("Валдайская 52") and of.delivery_when == "к 18:00" and of.payment_method == "cash"
+      and of.channel == "call" and of.client_phone == "+996700400400" and "Приборы на 2" in (of.note or ""), of and of.note)
+check("заказ кодом: владельцу пометка «сверьте с записью звонка»", order_voice.AUTO_NOTE in (of.note or ""), of.note)
+check("конец звонка второй раз — ничего не делает", order_voice.finalize_call(str(call_f.id), trf) is None
+      and orders_count() == before + 1)
+# клиент отказался после итога — заказа нет
+call_g = SipCall(direction="inbound", status="answered", user_id=owner.id, caller="996700500500", did="996704607607")
+db.add(call_g)
+db.commit()
+trg = CallTranscript()
+trg.add("user", "Хочу филадельфию")
+run(FARGS, {"assistant_config": agent, "websocket": Sock(call_g.id, trg)})
+trg.add("assistant", "Итог четыреста семьдесят. Всё верно?")
+trg.add("user", "Нет, подождите, я передумал")
+res = order_voice.finalize_call(str(call_g.id), trg)
+check("клиент после итога отказался — заказ не оформляется", res and "не оформлен" in res["line"]
+      and orders_count() == before + 1, res)
+# агент сам оформил заказ — конец звонка не дублирует
+call_h = SipCall(direction="inbound", status="answered", user_id=owner.id, caller="996700600600", did="996704607607")
+db.add(call_h)
+db.commit()
+trh = CallTranscript()
+trh.add("user", "Филадельфию одну")
+CTXH = {"assistant_config": agent, "websocket": Sock(call_h.id, trh)}
+run(FARGS, CTXH)
+trh.add("assistant", "Итог четыреста семьдесят. Всё верно?")
+trh.add("user", "Да")
+r = run(dict(FARGS, client_agreed=True), CTXH)
+check("агент оформил сам", r.get("ok"), r)
+n_h = orders_count()
+check("конец звонка после оформления агентом — без дубля", order_voice.finalize_call(str(call_h.id), trh) is None
+      and orders_count() == n_h)
+check("нет заказа на звонке — конец звонка молчит", order_voice.finalize_call("no-such-call", trh) is None)
+
+# «Условия доставки» (Яндекс, оплачивается отдельно) — вместо «доставка бесплатно»
+osvc.save_settings(db, owner.id, {"delivery_fee": 0, "delivery_note": "Яндекс Доставка, оплачивается курьеру отдельно"})
+db.commit()
+r = run({"items": [{"product": "Филадельфия лайт", "qty": 1}], "delivery_type": "delivery", "address": "Ахунбаева 1"},
+        {"assistant_config": agent, "websocket": Sock(call_h.id, trh)})
+check("доставка 0 + условия доставки — итог говорит условия, а не «бесплатно»",
+      (r.get("summary") or {}).get("delivery") == "доставка: Яндекс Доставка, оплачивается курьеру отдельно", r)
+osvc.save_settings(db, owner.id, {"delivery_fee": 200, "delivery_note": ""})
+db.commit()
+order_voice._PENDING.clear()
+
 BCTX = {"assistant_config": agent, "websocket": None}
 args = {"items": [{"product": "Coca-Cola 1 л", "qty": 2}], "delivery_type": "pickup", "client_name": "Тест"}
 run(args, BCTX)
