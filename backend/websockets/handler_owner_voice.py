@@ -48,10 +48,10 @@ def _log(message: str, level: str = "INFO") -> None:
 
 
 def resolve_voice(name: Optional[str]) -> str:
-    wanted = (name or "").strip().lower()
-    for v in GEMINI_LIVE_VOICES:
-        if v.lower() == wanted:
-            return v
+    from backend.services import gemini_voices   # классические + голоса библиотеки Gemini 4 Live
+    found = gemini_voices.resolve(name)
+    if found:
+        return found
     for v in GEMINI_LIVE_VOICES:
         if v.lower() == ov.DEFAULT_VOICE.lower():
             return v

@@ -86,6 +86,10 @@
     tours: 'Туры с датами, ценой и тем, что входит. Бот подбирает тур под запрос клиента.',
     offers: 'Ваши услуги и предложения с ценой и описанием. Бот отвечает по ним клиентам.'
   }[CATCFG.kind] || 'Товары с ценой, размерами, остатком, фото и видео. Бот показывает их клиентам карточкой: фото, цена, скидка, размеры в наличии.';
+  // Загрузка из таблицы (05.12.2026): одна кнопка — файл, ссылка на Google Таблицу или вставка
+  var IMPORT_LABEL = CATCFG.kind === 'menu' ? 'Загрузить меню' : 'Загрузить из таблицы';
+  var COL_HEAD = CATCFG.kind === 'menu' ? 'Раздел' : 'Коллекция';
+  var SEARCH_HINT = CATCFG.kind === 'menu' ? 'Найти блюдо: название, состав' : CATCFG.kind ? 'Найти: название, описание' : 'Найти: название, размер, цвет, артикул';
   var CAT_FILTERS = [['all', 'Все позиции'], ['in', 'В наличии'], ['out', 'Нет в наличии'], ['low', 'Мало осталось (до 3 шт.)'],
     ['sale', 'Со скидкой'], ['nophoto', 'Без фото'], ['noprice', 'Без цены'], ['off', 'Выключенные']];
   var CAT_SORTS = [['new', 'Сначала новые'], ['name', 'По названию'], ['price_up', 'Дешевле'], ['price_down', 'Дороже'], ['stock', 'Меньше остаток']];
@@ -180,10 +184,9 @@
     box.innerHTML =
       '<div class="st-cathead"><div><b>' + esc(CAT_TITLE) + '</b><span class="muted small">' + esc(CAT_HINT) + '</span></div>' +
       '<div class="st-catadd"><button class="btn btn-sm" id="cat-photos" type="button" title="Каждое фото станет позицией: потом допишете цены прямо в таблице">' + icon('image') + '<span>Позиции из фото</span></button>' +
-      '<button class="btn btn-sm" id="cat-paste" type="button" title="Название; цена; размеры; количество — по строке на товар">' + icon('list') + '<span>Вставить списком</span></button>' +
-      // 05.12.2026: Excel, CSV или ссылка на Google Таблицу — прямо здесь, на всех тарифах и у сотрудника «Каталог»
-      // (раньше «Из таблицы» вело в настройки подключённой таблицы, а файла Excel не было вовсе)
-      '<button class="btn btn-sm" id="cat-import" type="button" title="Загрузить прайс из файла Excel, CSV или по ссылке на Google Таблицу — позиции сами разложатся по коллекциям">' + icon('upload') + '<span>Из Excel / Google Таблицы</span></button>' +
+      // 05.12.2026: одна кнопка на всех тарифах и у сотрудника «Каталог» — файл Excel/CSV (все листы), ссылка на
+      // Google Таблицу (можно «обновлять само») или вставка листа; предпросмотр и коллекции — importDialog
+      '<button class="btn btn-sm" id="cat-import" type="button" title="Файл Excel или CSV, ссылка на Google Таблицу или вставка листа: позиции загрузятся и сами разложатся по коллекциям">' + icon('upload') + '<span>' + esc(IMPORT_LABEL) + '</span></button>' +
       '<button class="btn btn-primary btn-sm" id="kb-add" type="button">' + icon('plus') + '<span>Добавить' + (curCol ? ' в «' + esc(curCol) + '»' : ' позицию') + '</span></button></div></div>' +
       '<div class="st-colbar">' + chip('', 'Все', all.length) + cols.map(function (c) { return chip(c[0], c[0], c[1]); }).join('') +
       (cols.length && noCol ? chip(NO_COL, 'Без коллекции', noCol) : '') +
@@ -191,7 +194,7 @@
       '<button class="btn btn-ghost btn-sm" type="button" id="cat-colmenu" title="Создать, переименовать, убрать коллекции и поменять порядок">' + icon('settings') + '<span>Коллекции</span></button>' +
       '</div>' +
       '<div id="cat-health"></div>' +
-      '<div class="st-cattools"><div class="st-search">' + icon('search') + '<input class="input" id="cat-q" placeholder="Найти: название, размер, цвет, артикул" value="' + esc(cat.q) + '"></div>' +
+      '<div class="st-cattools"><div class="st-search">' + icon('search') + '<input class="input" id="cat-q" placeholder="' + esc(SEARCH_HINT) + '" value="' + esc(cat.q) + '"></div>' +
       '<select class="select-native" id="cat-filter">' + CAT_FILTERS.map(function (f) { return '<option value="' + f[0] + '"' + (cat.filter === f[0] ? ' selected' : '') + '>' + f[1] + '</option>'; }).join('') + '</select>' +
       '<select class="select-native" id="cat-sort">' + CAT_SORTS.map(function (f) { return '<option value="' + f[0] + '"' + (cat.sort === f[0] ? ' selected' : '') + '>' + f[1] + '</option>'; }).join('') + '</select>' +
       '<div class="st-seg"><button type="button" data-cview="grid" class="' + (cat.view === 'grid' ? 'on' : '') + '" title="Плитки">' + icon('layout-grid') + '</button>' +
@@ -201,7 +204,6 @@
 
     S.$('#kb-add').addEventListener('click', function () { productDialog(null, curCol ? { collection: curCol } : null); });
     S.$('#cat-photos').addEventListener('click', function () { productsFromPhotos(curCol); });
-    S.$('#cat-paste').addEventListener('click', function () { pasteDialog(curCol); });
     S.$('#cat-import').addEventListener('click', function () { importDialog(curCol); });
     S.$$('[data-col]', box).forEach(function (b) { b.addEventListener('click', function () { cat.col = b.dataset.col; cat.shown = CAT_PAGE; drawCatalog(box); }); });
     S.$('#cat-newcol').addEventListener('click', function () { newCollectionDialog(box); });
@@ -265,9 +267,10 @@
       sa.parentNode.style.visibility = list.length ? '' : 'hidden';
     }
     if (!all.length) {
-      wrap.innerHTML = '<div class="st-catempty">' + icon('package') + '<b>Каталог пуст</b><span>Есть прайс в Excel или Google Таблице? Нажмите «Из Excel / Google Таблицы» — позиции загрузятся сами и разложатся по коллекциям. Нет таблицы — «Позиции из фото»: каждое фото станет позицией, а цены допишете в таблице. Или «Вставить списком» из WhatsApp.</span>' +
-        '<button class="btn btn-primary btn-sm" type="button" id="cat-import-empty" style="margin-top:10px">' + icon('upload') + '<span>Загрузить из Excel / Google Таблицы</span></button></div>';
-      var ie = S.$('#cat-import-empty'); if (ie) ie.addEventListener('click', function () { importDialog(cat.col && cat.col !== NO_COL ? cat.col : ''); });
+      wrap.innerHTML = '<div class="st-catempty">' + icon('package') + '<b>' + esc(CAT_TITLE) + ': пока пусто</b><span>Самый быстрый способ — загрузить всё из таблицы: файл Excel или CSV, ссылка на Google Таблицу или вставка листа. ' +
+        'Первая строка — названия колонок (Название, ' + esc(COL_HEAD) + ', Цена, Описание…); разделы и листы таблицы станут коллекциями. Нет таблицы — «Позиции из фото». Фото потом добавите в каждой позиции.</span>' +
+        '<button class="btn btn-primary" id="cat-import2" type="button" style="margin-top:12px">' + icon('upload') + '<span>' + esc(IMPORT_LABEL) + '</span></button></div>';
+      var ib = S.$('#cat-import2', wrap); if (ib) ib.addEventListener('click', function () { importDialog(cat.col && cat.col !== NO_COL ? cat.col : ''); });
       return;
     }
     if (!list.length) {
@@ -501,19 +504,82 @@
     });
     return out;
   }
+  // Лист Google Таблицы / Excel с шапкой (04.12.2026): первая строка через табуляцию и в ней колонка
+  // «Название» — тогда весь лист уходит на сервер и разбирается так же, как импорт подключённой таблицы
+  // (Раздел → коллекция, Описание, Цена, остальные колонки → характеристики). Слова — как COLUMN_ALIASES.
+  var TITLE_HEADS = ['название', 'наименование', 'товар', 'услуга', 'позиция', 'name', 'title', 'аталышы'];
+  var PRICE_HEADS = ['цена', 'стоимость', 'price', 'баасы', 'баа', 'сом'];
+  function headNorm(c) { return String(c || '').trim().toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' '); }
+  function headIs(c, list) {
+    c = headNorm(c);
+    return list.some(function (a) { return c === a || c.indexOf(a + ' ') === 0 || c.indexOf(a + ',') === 0 || c.indexOf(a + '(') === 0; });
+  }
+  function pastedTable(text) {
+    var lines = String(text || '').split(/\r?\n/).filter(function (l) { return l.trim(); });
+    if (!lines.length || lines[0].indexOf('\t') < 0) return null;
+    var head = lines[0].split('\t');
+    var ti = -1, pi = -1;
+    head.forEach(function (c, i) {
+      if (ti < 0 && headIs(c, TITLE_HEADS)) ti = i;
+      else if (pi < 0 && headIs(c, PRICE_HEADS) && !/до скидки|без скидки|старая/.test(headNorm(c))) pi = i;
+    });
+    if (ti < 0) return null;
+    var rows = lines.slice(1).map(function (l) {
+      var p = l.split('\t');
+      return { title: (p[ti] || '').trim(), price: pi >= 0 ? (p[pi] || '').trim() : '' };
+    }).filter(function (r) { return r.title; });
+    return { head: head.map(function (c) { return c.trim(); }).filter(Boolean), rows: rows };
+  }
+  // Шаблон таблицы под нишу: первая строка — колонки, которые понимает загрузка (те же, что у Google-импорта)
+  function templateColumns() {
+    var cols = ['Название', COL_HEAD, 'Цена', 'Описание'];
+    ATTR_QUICK.forEach(function (k) { if (cols.indexOf(k) < 0 && !/^(цвет)$/i.test(k)) cols.push(k); });
+    if (!CATCFG.kind) cols.push('Размеры');
+    if (SHOW_STOCK) cols.push('Количество');
+    if (SHOW_DURATION) cols.push('Длительность, мин');
+    return cols;
+  }
+  function downloadTemplate() {
+    var cols = templateColumns();
+    var ex = CATCFG.kind === 'menu'
+      ? { 'Название': 'Филадельфия', 'Раздел': 'Роллы', 'Цена': '450', 'Описание': '8 шт, на 1 человека', 'Состав': 'Лосось, сливочный сыр, огурец', 'Порция': '8 шт' }
+      : { 'Название': 'Пример позиции', 'Коллекция': 'Основное', 'Цена': '1000', 'Описание': 'Коротко, что это и для кого' };
+    var line = function (arr) { return arr.map(function (v) { v = String(v == null ? '' : v); return /[;"\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }).join(';'); };
+    var csv = '\ufeff' + line(cols) + '\n' + line(cols.map(function (c) { return ex[c] || ''; })) + '\n';
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
+    a.download = (CATCFG.kind === 'menu' ? 'menu' : 'catalog') + '-template.csv';
+    document.body.appendChild(a); a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  }
   function pasteDialog(col) {
     var d = S.dialog({
       title: 'Вставить списком' + (col ? ' в «' + col + '»' : ''), size: 'lg',
       body: '<div class="hint" style="margin-bottom:8px">По товару на строку. Можно скопировать прямо из Excel или переписать из WhatsApp:<br>' +
-        '<code>Название; цена; размеры; количество</code> — всё, кроме названия, необязательно.</div>' +
+        '<code>Название; цена; размеры; количество</code> — всё, кроме названия, необязательно.<br>' +
+        'Или скопируйте лист Google Таблицы или Excel целиком вместе с первой строкой (Название, Цена, Описание…): ' +
+        'загрузятся все колонки.</div>' +
         '<textarea class="textarea" id="pl-text" rows="9" placeholder="Шапка-ушанка норка; 9500; 56, 58; 5&#10;Берет норка; 8000&#10;Палантин норка 15500"></textarea>' +
         '<div id="pl-prev" class="st-plprev"></div>',
       foot: '<button class="btn" type="button" data-c>Отмена</button><button class="btn btn-primary" type="button" id="pl-ok" disabled>Добавить</button>'
     });
     S.$('[data-c]', d.el).addEventListener('click', d.close);
     var ta = S.$('#pl-text', d.el), prev = S.$('#pl-prev', d.el), ok = S.$('#pl-ok', d.el);
-    var items = [];
+    var items = [], table = null;
     var redraw = function () {
+      table = pastedTable(ta.value);
+      if (table) {
+        items = [];
+        ok.disabled = !table.rows.length;
+        ok.textContent = table.rows.length ? 'Загрузить ' + table.rows.length : 'Добавить';
+        prev.innerHTML = '<div class="muted small" style="margin-bottom:6px">Таблица с шапкой: ' + esc(table.head.join(' · ')) +
+          '. «Раздел» или «Категория» станет коллекцией, остальные колонки — характеристиками. ' +
+          'Повторная вставка обновит те же позиции.</div>' +
+          table.rows.slice(0, 8).map(function (r) {
+            return '<div><b>' + esc(r.title) + '</b><span>' + esc(r.price || 'без цены') + '</span></div>';
+          }).join('') + (table.rows.length > 8 ? '<div class="muted small">…и ещё ' + (table.rows.length - 8) + '</div>' : '');
+        return;
+      }
       items = parsePasted(ta.value, col);
       ok.disabled = !items.length;
       ok.textContent = items.length ? 'Добавить ' + items.length : 'Добавить';
@@ -523,6 +589,19 @@
     };
     ta.addEventListener('input', S.debounce(redraw, 120));
     ok.addEventListener('click', function () {
+      if (table) {
+        if (!table.rows.length) return;
+        ok.disabled = true;
+        S.api('/knowledge/products/import-table', { method: 'POST', body: { text: ta.value } }).then(function (r) {
+          ok.disabled = false;
+          if (!r.ok) { S.toast(S.apiError(r), 'error'); return; }
+          d.close();
+          S.toast('Загружено позиций: ' + (r.data.total || 0) + ' (новых ' + (r.data.created || 0) + ', обновлено ' +
+            (r.data.updated || 0) + '). Фото можно добавить в каждой позиции', 'success');
+          loadKb();
+        });
+        return;
+      }
       if (!items.length) return;
       ok.disabled = true;
       S.api('/knowledge/products/batch', { method: 'POST', body: { items: items.slice(0, 500) } }).then(function (r) {
@@ -539,40 +618,17 @@
   // и как разложить по коллекциям; «Загрузить» — тот же файл/ссылка уходят ещё раз (сервер ничего не хранит).
   // Разбор — backend/services/catalog_import.py: строка подписей в первых 20 строках, коллекция из колонки,
   // строки-заголовка («Мужская обувь») или названия листа.
-  function importTemplate() {
-    var rows;
-    if (SHOW_DURATION) {
-      rows = [['Категория', 'Услуга', 'Цена', 'Длительность, мин', 'Описание', 'Фото'],
-        ['Волосы', 'Женская стрижка', '1200', '60', 'Мытьё, стрижка, укладка', ''],
-        ['Волосы', 'Окрашивание в один тон', '3500', '120', 'Цена зависит от длины волос', ''],
-        ['Ногти', 'Маникюр с покрытием', '1400', '90', '', '']];
-    } else if (!CATCFG.kind) {
-      rows = [['Коллекция', 'Название', 'Цена', 'Цена до скидки', 'Размеры', 'Количество', 'Описание', 'Фото', 'Артикул', 'Цвет'],
-        ['Женская', 'Шуба норковая', '95000', '120000', '42, 44, 46', '5', 'Длина 110 см, капюшон', 'https://…/shuba.jpg', 'SH-001', 'коричневый'],
-        ['Мужская', 'Шапка-ушанка норка', '9500', '', '56, 58', '3', '', '', 'SH-102', 'чёрный'],
-        ['Детская', 'Пуховик детский', '4500', '5900', '110, 116, 122', '0', '', '', 'PD-7', 'синий']];
-    } else {
-      rows = [['Коллекция', 'Название', 'Цена', 'Описание', 'Фото'],
-        ['Основное', 'Пример позиции', '1500', 'Короткое описание для клиента', ''],
-        ['Основное', 'Ещё позиция', '2500', '', '']];
-    }
-    var csv = '﻿' + rows.map(function (r) { return r.map(function (c) { return /[;"\n]/.test(c) ? '"' + c.replace(/"/g, '""') + '"' : c; }).join(';'); }).join('\r\n');
-    var a = document.createElement('a');
-    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' }));
-    a.download = 'пример-каталога.csv';
-    document.body.appendChild(a); a.click();
-    setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 500);
-  }
-
   function importDialog(col) {
-    var src = { file: null, url: '' };
-    var pv = null;
-    var d = S.dialog({ title: 'Загрузить ' + CAT_TITLE.toLowerCase() + ' из таблицы', size: 'lg', body: '<div id="ti-step"></div>', foot: '<span></span>' });
+    var MENU = CATCFG.kind === 'menu';
+    // sync — «обновлять само каждый час» по ссылке (services/catalog_sync.py; у меню включено по умолчанию)
+    var src = { file: null, url: '', sync: MENU };
+    var pv = null, syncSt = null;
+    var d = S.dialog({ title: IMPORT_LABEL, size: 'lg', body: '<div id="ti-step"></div>', foot: '<span></span>' });
     var stepBox = S.$('#ti-step', d.el), foot = S.$('.vf-dialog-foot', d.el);
     // сотруднику настройки таблицы не открыты (sheetHref === false); у Старта по умолчанию — раздел бота
     var sheetLink = catOpts.sheetHref === false ? '' : (catOpts.sheetHref || '#s-sheet');
-    var cols = SHOW_DURATION ? 'Категория, Услуга, Цена, Длительность, Описание, Фото'
-      : (!CATCFG.kind ? 'Коллекция, Название, Цена, Цена до скидки, Размеры, Количество, Описание, Фото, Артикул' : 'Коллекция, Название, Цена, Описание, Фото');
+    var cols = templateColumns().join(', ');
+    var syncWord = MENU ? 'Обновлять меню само каждый час' : 'Обновлять ' + CAT_TITLE.toLowerCase() + ' по этой ссылке каждый час';
 
     function stepChoose(err) {
       pv = null;
@@ -585,8 +641,13 @@
         '<span class="btn btn-sm">Выбрать файл</span></label>' +
         '<div class="st-imp-link"><span class="st-imp-ic">' + icon('link') + '</span><b>Ссылка на Google Таблицу</b>' +
         '<input class="input" id="ti-url" placeholder="https://docs.google.com/spreadsheets/d/…" value="' + esc(src.url) + '" autocomplete="off">' +
-        '<span class="muted small">В таблице: «Настройки доступа» → «Все, у кого есть ссылка» → «Читатель».</span>' +
-        '<button class="btn btn-primary btn-sm" type="button" id="ti-go">Проверить таблицу</button></div></div>' +
+        '<span class="muted small">В таблице: «Настройки доступа» → «Все, у кого есть ссылка» → «Читатель». Загрузится лист, открытый по ссылке; все листы сразу — файлом Excel.</span>' +
+        '<button class="btn btn-primary btn-sm" type="button" id="ti-go">Проверить таблицу</button>' +
+        '<label class="st-imp-sync"><input type="checkbox" id="ti-sync"' + (src.sync ? ' checked' : '') + '> ' + esc(syncWord) + '</label>' +
+        '<span class="st-imp-synchint">Поменяли цену или поставили отметку в колонке «Стоп-лист» — агент узнает сам. Строку убрали — позиция выключится.</span>' +
+        '<div class="st-imp-syncstate" id="ti-syncstate"></div></div></div>' +
+        '<div class="st-imp-paste"><span>' + icon('list') + '<b>Вставить из таблицы</b> — выделите лист целиком (Ctrl+A), скопируйте и вставьте. Или списком: «Название; цена».</span>' +
+        '<button class="btn btn-sm" type="button" id="ti-paste">Вставить</button></div>' +
         '<details class="st-imp-how"><summary>Как подготовить таблицу</summary><div>' +
         '<p>Первая строка — подписи колонок: <b>' + esc(cols) + '</b>. Обязательна только колонка с названием, остальные — если есть. Другие подписанные колонки (цвет, материал, бренд…) станут характеристиками.</p>' +
         '<p>Коллекции система находит сама: колонка «Коллекция» или «Категория», строка-заголовок над позициями («Мужская обувь») или отдельный лист на каждую коллекцию.</p>' +
@@ -595,7 +656,7 @@
         (sheetLink ? '<div class="st-note">Чтобы бот ещё и записывал заявки в Google Таблицу — <a href="' + esc(sheetLink) + '">подключите её в настройках</a>.</div>' : '');
       foot.innerHTML = '<button class="btn" type="button" data-c>Отмена</button>';
       S.$('[data-c]', foot).addEventListener('click', d.close);
-      S.$('#ti-tpl', stepBox).addEventListener('click', importTemplate);
+      S.$('#ti-tpl', stepBox).addEventListener('click', downloadTemplate);
       var lk = S.$('.st-note a', stepBox);
       if (lk) lk.addEventListener('click', function (e) {   // окно закрыть, потом перейти (у Старта это #s-sheet той же страницы)
         e.preventDefault(); var href = lk.getAttribute('href'); d.close(); setTimeout(function () { location.href = href; }, 220);
@@ -615,10 +676,43 @@
       };
       S.$('#ti-go', stepBox).addEventListener('click', goUrl);
       urlIn.addEventListener('keydown', function (e) { if (e.key === 'Enter') { e.preventDefault(); goUrl(); } });
-      // ссылка на подключённую таблицу из настроек — сразу в поле (владельцу; сотруднику /sheet закрыт)
+      S.$('#ti-sync', stepBox).addEventListener('change', function () { src.sync = this.checked; });
+      S.$('#ti-paste', stepBox).addEventListener('click', function () { d.close(); pasteDialog(col); });
+      // меню по ссылке обновляется само: состояние, «Обновить сейчас», «Выключить»; ссылка — сразу в поле
+      if (syncSt) drawSync(syncSt);
+      else S.api('/knowledge/products/sync').then(function (r) { if (r.ok) { syncSt = r.data; drawSync(syncSt); } });
+      // иначе ссылка на подключённую таблицу из настроек (владельцу; сотруднику /sheet закрыт)
       if (!src.url && sheetLink) {
         S.api('/sheet').then(function (r) { if (r.ok && r.data && r.data.connected && r.data.url && !urlIn.value) urlIn.value = r.data.url; });
       }
+    }
+
+    function drawSync(st0) {
+      var box = S.$('#ti-syncstate', stepBox), ui = S.$('#ti-url', stepBox), cb = S.$('#ti-sync', stepBox);
+      if (!box || !st0 || !st0.url) { if (box) box.innerHTML = ''; return; }
+      if (ui && !ui.value) ui.value = st0.url;
+      if (cb && st0.on) { cb.checked = true; src.sync = true; }
+      var when = st0.last_at ? new Date(st0.last_at).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+      var res = st0.last_result ? ' · позиций ' + (st0.last_result.total || 0) + (st0.last_result.hidden ? ', выключено ' + st0.last_result.hidden : '') : '';
+      box.innerHTML = (st0.on ? '<span class="ok">' + icon('check') + 'Обновляется само' + (when ? ' · последний раз ' + esc(when) : '') + esc(res) + '</span>'
+        : '<span class="muted">Автообновление выключено</span>') +
+        (st0.error ? '<span class="err">' + esc(st0.error) + '</span>' : '') +
+        '<span class="acts"><button type="button" class="btn btn-sm" data-snow>Обновить сейчас</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-son>' + (st0.on ? 'Выключить' : 'Включить') + '</button></span>';
+      S.$('[data-snow]', box).onclick = function (e) {
+        var b = e.currentTarget; b.disabled = true; b.textContent = 'Обновляю…';
+        S.api('/knowledge/products/sync', { method: 'POST', body: { now: true } }).then(function (r) {
+          if (!r.ok) { b.disabled = false; b.textContent = 'Обновить сейчас'; S.toast(S.apiError(r), 'error'); return; }
+          S.toast(MENU ? 'Меню обновлено' : 'Обновлено по таблице', 'success');
+          syncSt = r.data; drawSync(syncSt); loadKb();
+        });
+      };
+      S.$('[data-son]', box).onclick = function () {
+        S.api('/knowledge/products/sync', { method: 'POST', body: { on: !st0.on } }).then(function (r) {
+          if (!r.ok) { S.toast(S.apiError(r), 'error'); return; }
+          syncSt = r.data; if (cb) { cb.checked = !!syncSt.on; src.sync = !!syncSt.on; } drawSync(syncSt);
+        });
+      };
     }
 
     function send(path, extra) {
@@ -674,14 +768,16 @@
         '<input class="input" id="ti-colnew" placeholder="Название новой коллекции" style="display:none">' +
         '<label class="st-chk"><input type="radio" name="ti-mode" value="none"' + (mode === 'none' ? ' checked' : '') + '><span>' + (hasCols ? 'Не раскладывать по коллекциям' : 'Без коллекции') + '</span></label></div></div>' +
         '<div class="st-imp-sec"><b>Как загрузится' + (p.total > (p.sample || []).length ? ' (первые ' + (p.sample || []).length + ')' : '') + '</b>' +
-        '<div class="st-imp-table"><div class="st-imp-row head"><span>Название</span><span>Цена</span><span>Коллекция</span><span>' + (SHOW_DURATION ? 'Длительность' : 'Размеры, остаток') + '</span></div>' +
+        '<div class="st-imp-table"><div class="st-impt-row head"><span>Название</span><span>Цена</span><span>Коллекция</span><span>' + (SHOW_DURATION ? 'Длительность' : 'Размеры, остаток') + '</span></div>' +
         (p.sample || []).map(function (it) {
           var d = it.old_price && it.price != null && it.old_price > it.price ? ' <s>' + esc(money(it.old_price, 'KGS')) + '</s>' : '';
-          return '<div class="st-imp-row"><span><b>' + esc(it.title) + '</b>' +
+          return '<div class="st-impt-row"><span><b>' + esc(it.title) + '</b>' +
             (Object.keys(it.attributes || {}).length ? '<small>' + esc(Object.keys(it.attributes).map(function (k) { return k + ': ' + it.attributes[k]; }).join(' · ')) + '</small>' : '') + '</span>' +
             '<span>' + (it.price != null ? esc(money(it.price, 'KGS')) + d : '<span class="st-need">нет цены</span>') + '</span>' +
             '<span class="muted">' + esc(it.collection || '—') + '</span><span class="muted">' + esc(fieldOf(it) || '—') + '</span></div>';
         }).join('') + '</div></div>' +
+        (src.url && src.sync ? '<div class="st-note">' + icon('refresh-cw') + ' После загрузки ' + (MENU ? 'меню' : CAT_TITLE.toLowerCase()) +
+          ' будет обновляться по этой ссылке каждый час: новые цены и стоп-лист — сами, убранные из таблицы строки выключатся.</div>' : '') +
         (p.stale ? '<label class="st-chk st-imp-hide"><input type="checkbox" id="ti-hide"><span>Выключить позиции прошлых загрузок, которых нет в этой таблице (' + p.stale + ')</span></label>' : '');
       foot.innerHTML = '<button class="btn" type="button" id="ti-back">' + icon('arrow-left') + '<span>Другая таблица</span></button>' +
         '<button class="btn btn-primary" type="button" id="ti-ok">' + icon('upload') + '<span>Загрузить ' + p.total + ' ' + esc(plural(p.total)) + '</span></button>';
@@ -703,7 +799,9 @@
         var hide = S.$('#ti-hide', stepBox);
         var total = p.total;
         stepLoading('Загружаем ' + total + ' ' + plural(total) + '…');
-        send('/knowledge/import', { collection_mode: m, collection: name, hide_missing: hide && hide.checked ? 'true' : 'false' }).then(function (r) {
+        var extra = { collection_mode: m, collection: name, hide_missing: hide && hide.checked ? 'true' : 'false' };
+        if (src.url) extra.auto_sync = src.sync ? 'true' : 'false';
+        send('/knowledge/import', extra).then(function (r) {
           if (!r.ok) { stepChoose(S.apiError(r)); return; }
           var x = r.data, parts = ['новых ' + x.created];
           if (x.updated) parts.push('обновлено ' + x.updated);

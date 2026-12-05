@@ -65,7 +65,7 @@ GROUPS: Dict[str, Tuple[str, Tuple[str, ...]]] = {
 ACTION_TITLES = {
     "booking.create": "Новая запись", "booking.move": "Перенос записи", "booking.resize": "Длительность записи",
     "booking.status": "Статус записи", "booking.cancel": "Отмена записи", "booking.prepaid": "Предоплата",
-    "booking.price": "Цена записи", "booking.service": "Услуга в записи", "booking.note": "Заметка к записи",
+    "order.paid": "Оплата заказа по чеку", "booking.price": "Цена записи", "booking.service": "Услуга в записи", "booking.note": "Заметка к записи",
     "visit.create": "Новый визит", "visit.cancel": "Отмена визита",
     "block.create": "Блок времени", "block.delete": "Блок снят",
     "service.create": "Новая услуга", "service.update": "Услуга изменена", "service.delete": "Услуга удалена",

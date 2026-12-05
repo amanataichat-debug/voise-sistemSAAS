@@ -2310,6 +2310,53 @@ def ensure_live_voice_table():
         logger.error(f"❌ ensure_live_voice_table: {e}")
 
 
+def ensure_gemini_voice_table():
+    """
+    Голоса библиотеки Gemini 4 Live, открытые владельцам (03.12.2026): таблица gemini_library_voices. Голоса
+    выбирает scripts/gemini_voices.py, реестр — backend/services/gemini_voices.py. Идемпотентно, в каждом воркере.
+    """
+    try:
+        from sqlalchemy import inspect
+        from backend.models.base import Base as ModelsBase
+        from backend.models.gemini_voice import GeminiLibraryVoice
+        existing = set(inspect(engine).get_table_names())
+        if "users" not in existing:
+            return  # пустая база: таблицы создаст общий create_all
+        if "gemini_library_voices" not in existing:
+            ModelsBase.metadata.create_all(bind=engine, tables=[GeminiLibraryVoice.__table__], checkfirst=True)
+            logger.info("✅ Created gemini_library_voices")
+        else:
+            # характер голоса (стиль общения, 03.12.2026). ADD COLUMN — только если колонки нет: даже с IF NOT EXISTS
+            # он берёт исключительную блокировку и за чужой открытой транзакцией вешает старт воркера
+            cols = {c["name"] for c in inspect(engine).get_columns("gemini_library_voices")}
+            if "style" not in cols:
+                from sqlalchemy import text as _text
+                with engine.begin() as conn:
+                    if engine.dialect.name == "postgresql":
+                        conn.execute(_text("SET LOCAL lock_timeout = '5s'"))
+                    conn.execute(_text("ALTER TABLE gemini_library_voices ADD COLUMN IF NOT EXISTS style VARCHAR(20)"
+                                       if engine.dialect.name == "postgresql"
+                                       else "ALTER TABLE gemini_library_voices ADD COLUMN style VARCHAR(20)"))
+                logger.info("✅ gemini_library_voices.style added")
+    except Exception as e:
+        logger.error(f"❌ ensure_gemini_voice_table: {e}")
+        return
+    # Голоса библиотеки по умолчанию (gemini_voices.SEED_LIBRARY_VOICES): только недостающие строки.
+    # Два воркера одновременно — уникальный voice_name не даст дубля, второй просто откатится.
+    from backend.db.session import SessionLocal
+    db = SessionLocal()
+    try:
+        from backend.services import gemini_voices
+        added = gemini_voices.seed_library(db)
+        if added:
+            logger.info(f"✅ gemini_library_voices: открыто голосов по умолчанию: {added}")
+    except Exception as e:
+        db.rollback()
+        logger.info(f"gemini_library_voices seed skipped: {e}")
+    finally:
+        db.close()
+
+
 def ensure_wa_call_tables():
     """
     Звонки WhatsApp голосового агента (ТЗ docs/tz_whatsapp_calls.md): таблица agent_wa_call_accounts.
@@ -2436,6 +2483,18 @@ def ensure_order_tables():
         if not {"orders", "order_settings"} <= existing:
             ModelsBase.metadata.create_all(bind=engine, tables=[Order.__table__, OrderSettings.__table__], checkfirst=True)
             logger.info("✅ Created orders / order_settings")
+            return
+        # 05.12.2026: оплата заказа по чеку — когда оплачен и что показала проверка чека агентом.
+        # ADD COLUMN берёт исключительную блокировку даже при IF NOT EXISTS — только если колонки нет.
+        from sqlalchemy import text as _text
+        cols = {c["name"] for c in inspect(engine).get_columns("orders")}
+        missing = [(n, t) for n, t in (("paid_at", "TIMESTAMPTZ"), ("payment_info", "JSONB")) if n not in cols]
+        if missing:
+            with engine.begin() as conn:
+                conn.execute(_text("SET LOCAL lock_timeout = '5s'"))
+                for name, typ in missing:
+                    conn.execute(_text(f"ALTER TABLE orders ADD COLUMN IF NOT EXISTS {name} {typ}"))
+            logger.info(f"✅ orders: added {', '.join(n for n, _ in missing)}")
     except Exception as e:
         logger.error(f"❌ ensure_order_tables: {e}")
 
@@ -2594,6 +2653,7 @@ def ensure_chat_v2_columns():
             "ADD COLUMN IF NOT EXISTS notify_daily_digest BOOLEAN NOT NULL DEFAULT TRUE",
             "ADD COLUMN IF NOT EXISTS notify_stock BOOLEAN NOT NULL DEFAULT TRUE",
             "ADD COLUMN IF NOT EXISTS catalog_collections JSONB",
+            "ADD COLUMN IF NOT EXISTS catalog_sync JSONB",   # меню по ссылке обновляется само (catalog_sync.py)
             "ADD COLUMN IF NOT EXISTS jobs_ran_on JSONB",
             # Google Таблица агента: заявки и прайс (services/sheets_leads.py)
             "ADD COLUMN IF NOT EXISTS leads_sheet_id VARCHAR(128)",
@@ -3712,6 +3772,7 @@ async def startup_event():
         ensure_order_tables()  # заказы магазинов и доставки
         ensure_finance_tables()  # расходы бизнеса и оплата мастеров (прибыль)
         ensure_live_voice_table()  # свои голоса GPT-Live (prompt-to-voice)
+        ensure_gemini_voice_table()  # голоса библиотеки Gemini 4 Live, открытые владельцам
         ensure_wa_call_tables()  # звонки WhatsApp голосового агента (аккаунты шлюза wa-call-1)
         ensure_ig_requests_tables()  # Instagram: авто-принятие «Запросов» (вход instagrapi, зашифрованная сессия)
 

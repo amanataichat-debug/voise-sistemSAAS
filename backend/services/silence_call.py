@@ -136,6 +136,23 @@ def _thread_rows(db, contact_id, per_channel: int = 8) -> list:
     return rows
 
 
+def _ordered_since(db, contact_id, last_in) -> bool:
+    """Клиент оформил заказ (не отменённый) после своего последнего сообщения или за час до него. Бот после
+    заказа пишет последним («заказ принят», QR) — без этой проверки молчание после заказа выглядело как
+    «клиент пропал», и через N минут агент звонил тому, кто уже всё заказал (04.12.2026)."""
+    if last_in is None:
+        return False
+    try:
+        from backend.models.order import Order
+        row = db.query(Order.id).filter(
+            Order.contact_id == contact_id, Order.status != "cancelled",
+            Order.created_at >= last_in - timedelta(hours=1)).first()
+        return row is not None
+    except Exception:
+        db.rollback()
+        return False
+
+
 def _client_waits(db, contact_id) -> bool:
     """Последнее слово клиента: «я сам позвоню», «попозже», «подумаю», «я на работе» или он сам назвал время
     звонка (такой звонок ставит агент) — автоматический звонок «замолчал» не нужен (владелец 03.12.2026:
@@ -224,6 +241,8 @@ def due(db, agent, contact, now: Optional[datetime] = None) -> Optional[dict]:
             return None          # клиент записался — цель достигнута
     except Exception:
         db.rollback()
+    if _ordered_since(db, contact.id, last_in):
+        return None              # клиент оформил заказ — цель достигнута (04.12.2026, суши-доставка)
     return {"anchor": anchor, "prev": _state(contact).get("anchor") or "", "channel": last["channel"],
             "text": last["text"], "silent_min": int(silent.total_seconds() // 60)}
 

@@ -89,7 +89,10 @@ CONTEXT_FLOOR = 1500
 # Сколько позиций каталога показываем в прайсе. Больше — промпт раздувается,
 # а длинные перечисления на звонке всё равно бесполезны: остальное агент
 # достанет инструментом find_products.
-PRICE_MAX_ITEMS = 40
+# 05.12.2026 (звонок d639b60a, суши «Суши Юми», 52 блюда): при 40 последние 12 по порядку — супы, салаты, напитки —
+# в прайс не попадали, а поиск сломался; агент сказал «колы нет», хотя кола в меню. Строка ~35 символов, 3500
+# символов бюджета вмещают ~90 позиций — потолок теперь ставит бюджет, а не число.
+PRICE_MAX_ITEMS = 120
 
 # Сколько файлов библиотеки перечисляем.
 FILES_MAX_ITEMS = 15
@@ -262,6 +265,23 @@ PRICE_INLINE_DESC_MAX_ITEMS = 25
 PRICE_INLINE_DESC_CHARS = 220
 
 
+_PORTION_KEYS = ("порция", "вес", "объём", "объем", "размер порции", "выход")
+
+
+def _portion(row) -> str:
+    """Порция / вес / объём из характеристик позиции (еда, напитки). «Количество» и «Штук» — остаток склада, не порция."""
+    attrs = getattr(row, "attributes", None)
+    if not isinstance(attrs, dict):
+        return ""
+    for key, value in attrs.items():
+        if str(key).startswith("_") or str(key).strip().lower() not in _PORTION_KEYS:
+            continue
+        text = " ".join(str(value or "").split())
+        if text:
+            return _clip(text, 24)
+    return ""
+
+
 def build_price_block(db, agent_config_id, budget: int = PRICE_BUDGET) -> str:
     """
     Прайс каталога в промпте звонка.
@@ -341,6 +361,9 @@ def build_price_block(db, agent_config_id, budget: int = PRICE_BUDGET) -> str:
         sizes = sizes_in_stock(row)
         if row.in_stock and sizes:
             mark += " (размеры " + ", ".join(str(x) for x in sizes[:8]) + ")"
+        portion = _portion(row)
+        if portion:
+            mark += f" ({portion})"   # «Сет ЮМИ — 1 340 сом (24 шт)»: на сколько человек — без поиска
         piece = f"- {_clip(title, 70)} — {price}{mark}"
         desc = (row.body or "").strip()
         if inline_desc and desc:
@@ -476,6 +499,25 @@ def _salon_hours_block(db, agent) -> str:
         return ""
 
 
+def _delivery_block(db, agent) -> str:
+    """Доставка (заказы, 05.12.2026): цена, бесплатно от, минимальный заказ, зоны по районам, самовывоз — клиенты
+    спрашивают «сколько доставка в Джал?» до заказа. Только при включённых заказах и только то, что задано."""
+    try:
+        from backend.models.user import User
+        from backend.services import order_service as osvc
+        user = db.query(User).filter(User.id == agent.user_id).first()
+        if user is None or not osvc.orders_enabled(user):
+            return ""
+        return osvc.delivery_text(osvc.get_settings(db, user.id))
+    except Exception as e:
+        logger.warning(f"[VOICE-KB] доставка не добавлена: {e}")
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        return ""
+
+
 def build_voice_knowledge_block(db, agent, budget: int = VOICE_KNOWLEDGE_BUDGET
                                 ) -> Tuple[str, Dict[str, int]]:
     """
@@ -504,6 +546,12 @@ def build_voice_knowledge_block(db, agent, budget: int = VOICE_KNOWLEDGE_BUDGET
         parts.append(hours)
         bud.spend(hours)
         stats["hours"] = len(hours)
+
+    delivery = _delivery_block(db, agent)
+    if delivery:
+        parts.append(delivery)
+        bud.spend(delivery)
+        stats["delivery"] = len(delivery)
 
     if agent_id is not None:
         try:
@@ -891,33 +939,56 @@ BOOKING_VOICE_FUNCTIONS = {
 }
 
 
+def _apply_live_set(assistant, catalog: Dict[str, str], enabled: bool) -> None:
+    """Включить (enabled) или снять на карточке голоса В ПАМЯТИ набор функций catalog {имя: описание}."""
+    from sqlalchemy.orm.attributes import set_committed_value
+    functions = getattr(assistant, "functions", None)
+    names = set(catalog)
+    if isinstance(functions, dict) and "enabled_functions" in functions:
+        items = [n for n in list(functions.get("enabled_functions", [])) if n not in names]
+        if enabled:
+            items.extend(sorted(names))
+        merged = {"enabled_functions": items}
+    else:
+        items = list(functions) if isinstance(functions, list) else []
+        items = [f for f in items if (f.get("name") if isinstance(f, dict) else f) not in names]
+        if enabled:
+            items.extend({"name": n, "description": d} for n, d in sorted(catalog.items()))
+        merged = items
+    set_committed_value(assistant, "functions", merged)
+
+
 def apply_live_booking_functions(db, assistant, owner_user_id) -> None:
     """
     Включить на карточке голоса В ПАМЯТИ функции записи, если у владельца включён модуль «Запись»
     (тот же приём, что apply_live_kb_functions: в базе карточка не меняется). Нет записи — снять.
     """
     try:
-        from sqlalchemy.orm.attributes import set_committed_value
         from backend.models.user import User
         from backend.services.business_profile import modules_of
         user = db.query(User).filter(User.id == owner_user_id).first() if owner_user_id else None
-        enabled = bool(user is not None and modules_of(user).get("booking"))
-        functions = getattr(assistant, "functions", None)
-        names = set(BOOKING_VOICE_FUNCTIONS)
-        if isinstance(functions, dict) and "enabled_functions" in functions:
-            items = [n for n in list(functions.get("enabled_functions", [])) if n not in names]
-            if enabled:
-                items.extend(sorted(names))
-            merged = {"enabled_functions": items}
-        else:
-            items = list(functions) if isinstance(functions, list) else []
-            items = [f for f in items if (f.get("name") if isinstance(f, dict) else f) not in names]
-            if enabled:
-                items.extend({"name": n, "description": d} for n, d in sorted(BOOKING_VOICE_FUNCTIONS.items()))
-            merged = items
-        set_committed_value(assistant, "functions", merged)
+        _apply_live_set(assistant, BOOKING_VOICE_FUNCTIONS, bool(user is not None and modules_of(user).get("booking")))
     except Exception as e:
         logger.warning(f"[VOICE-BOOKING] функции записи не применены: {e}")
+
+
+# Заказ на звонке (05.12.2026, суши-доставка): голосовой агент собирал заказ, а оформить его не мог —
+# заказ оставался в стенограмме. place_order — functions/order_voice.py.
+ORDER_VOICE_FUNCTIONS = {
+    "place_order": "Оформляет заказ со звонка: сверяет позиции с меню, считает сумму с доставкой, "
+                   "оформляет после согласия клиента; номер берёт из звонка.",
+}
+
+
+def apply_live_order_functions(db, assistant, owner_user_id) -> None:
+    """Включить на карточке голоса В ПАМЯТИ оформление заказа, если у владельца включены «Заказы». Нет — снять."""
+    try:
+        from backend.models.user import User
+        from backend.services.order_service import orders_enabled
+        user = db.query(User).filter(User.id == owner_user_id).first() if owner_user_id else None
+        _apply_live_set(assistant, ORDER_VOICE_FUNCTIONS, orders_enabled(user))
+    except Exception as e:
+        logger.warning(f"[VOICE-ORDER] функции заказа не применены: {e}")
 
 
 # ============================================================================

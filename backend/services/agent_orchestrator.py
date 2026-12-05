@@ -1207,6 +1207,16 @@ class PostCallOrchestrator:
         except Exception:
             return False
 
+    @staticmethod
+    def _orders_on(agent_call, db) -> bool:
+        """Включены ли у владельца заказы (правило «заказ со звонка» — только тогда)."""
+        try:
+            from backend.models.user import User
+            from backend.services.order_service import orders_enabled
+            return orders_enabled(db.query(User).filter(User.id == agent_call.user_id).first())
+        except Exception:
+            return False
+
     def _build_postcall_input(self, agent_call, agent_contact, transcript, call_status, duration_seconds, db, call_direction: str = "outbound") -> str:
         # Вся предыстория (звонки + SMS + Telegram) — единой хронологией, исключая
         # текущее событие (оно ниже отдельным блоком «ТЕКУЩИЙ …»).
@@ -1310,6 +1320,22 @@ class PostCallOrchestrator:
             "   одним сообщением в мессенджер спроси, отменить ли запись (когда, услуга), и коротко\n"
             "   сообщи владельцу через send_telegram_notification."
         ) if self._booking_on(agent_call, db) else ""
+
+        # 05.12.2026 (суши-доставка): голосовой агент собирал заказ на звонке, а оформить не мог — заказ
+        # оставался в стенограмме. Теперь у голоса есть place_order; разбор звонка — страховка и итог клиенту.
+        call_order_rule = (
+            "\n   ЗАКАЗ СО ЗВОНКА: если на звонке клиент согласился на заказ (назвали блюда или товары,\n"
+            "   доставку или самовывоз), проверь list_orders этого клиента. Заказа со звонка нет — оформи\n"
+            "   create_order сам по стенограмме: позиции и количество, delivery_type, адрес, время, способ\n"
+            "   оплаты, имя. Заказ есть (оформил голосовой агент) или ты его оформил — напиши клиенту в\n"
+            "   мессенджер итог заказа одним сообщением: позиции с суммой,\n"
+            "   итого, доставка или самовывоз, адрес, время. Оплата по QR — list_orders вернёт у заказа pay:\n"
+            "   следом отправь QR файлом (file_id = pay.qr_file_id) с подписью pay.caption; клиент пришлёт\n"
+            "   чек — check_order_receipt.\n"
+            "   Не хватает данных (нет адреса для доставки, блюда нет в меню) — не выдумывай: одним\n"
+            "   сообщением спроси недостающее. Клиент на звонке отказался или сказал «подумаю» — заказ не\n"
+            "   оформляй и вдогонку не пиши."
+        ) if self._orders_on(agent_call, db) else ""
 
         call_handoff_rule = (
             "\n   ЧЕЛОВЕК / ВСТРЕЧА: клиент на звонке просил менеджера, живого человека, очную\n"
@@ -1640,6 +1666,7 @@ class PostCallOrchestrator:
                 + timing_rule
                 + materials_rule
                 + call_booking_rule
+                + call_order_rule
                 + call_handoff_rule
                 + call_spam_rule
             )
@@ -1681,6 +1708,7 @@ class PostCallOrchestrator:
                 + timing_rule
                 + materials_rule
                 + call_booking_rule
+                + call_order_rule
                 + call_handoff_rule
                 + call_spam_rule
             )
@@ -1756,6 +1784,7 @@ class PostCallOrchestrator:
                 else:
                     from backend.services import whatsapp_service as _thread_svc
                 can_call, call_reason = None, ""
+                _owner = None
                 try:
                     from backend.models.user import User as _User
                     from backend.services.agent_tools import agent_can_call_contact
@@ -1781,6 +1810,13 @@ class PostCallOrchestrator:
                 situation_text += waitlist_service.offer_hint(db, agent_call.user_id, agent_contact.id)
                 from backend.services import call_policy as _call_policy
                 situation_text += _call_policy.situation_hint(agent_contact)
+                # Постоянный клиент магазина / доставки еды (05.12.2026): недавние заказы и что обычно берёт
+                if _owner is not None:
+                    from backend.services import order_service as _osvc
+                    if _osvc.orders_enabled(_owner):
+                        _ol = _osvc.contact_orders_line(db, agent_contact)
+                        if _ol:
+                            situation_text += "\n\nЗАКАЗЫ КЛИЕНТА: " + _ol.replace("place_order", "create_order")
             except Exception as e:
                 logger.warning(f"[POSTCALL] chat situation failed: {e}")
                 try:
@@ -2013,6 +2049,9 @@ AGENT_CONTACT_ID: {str(agent_contact.id)}{situation_text}
             # Запись ждёт предоплату, а агент QR не отправил — отправляет код (своя сессия, без исключений)
             from backend.services import prepay_setup
             await prepay_setup.ensure_qr_after_run(call_id, call_direction, run_started)
+            # Заказ с оплатой по QR, а QR клиенту не ушёл — тоже кодом (05.12.2026, суши-доставка)
+            from backend.services import order_payment
+            await order_payment.ensure_qr_after_run(call_id, call_direction, run_started)
             # Оповещение владельцу: новый клиент / итог звонка (своя сессия, без исключений)
             from backend.services import owner_notifications
             first_text = transcript if (call_direction or "").endswith("_inbound") else ""

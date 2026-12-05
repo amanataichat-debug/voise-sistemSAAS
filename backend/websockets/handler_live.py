@@ -41,6 +41,7 @@ import asyncio
 
 from backend.db.session import release_connection
 import base64
+import os
 import json
 import re
 import time
@@ -210,8 +211,9 @@ BARGE_HINT = ("The caller started talking over you, so your audio was cut off. D
               "what they said, in one or two short sentences." + _HINT_LANG)
 BREVITY_HINT = ("The caller wants shorter answers. From now on keep each reply to one or two short sentences with one "
                 "idea: no lists, no explanations they did not ask for, no recap. If they ask for details, give them in "
-                "short pieces and let them react. Never announce it: do not say that you will be brief or short, just "
-                "answer." + _HINT_LANG)
+                "short pieces and let them react. Short does not mean passive: keep your warmth and keep leading the "
+                "conversation, one short suggestion or one question at a time. Never announce it: do not say that you "
+                "will be brief or short, just answer." + _HINT_LANG)
 # Звонок e5e932f4: кошелёк кончился, и трубку положили посреди «Сейчас посмотрю». Теперь за ~35 с до конца
 # баланса (wallet_meter.WRAP_UP_SEC) модель получает эту инструкцию и сама вежливо закругляется.
 WALLET_WRAP_UP_HINT = ("The call must end in about half a minute for a technical reason. Finish naturally now: answer "
@@ -223,12 +225,24 @@ BREVITY_REPLY_SEC = 14.0          # ответ длиннее — агент д�
 # Decisions. «Хватит» и «бир мүнөт» не берём: «хватит одной порции», «бир мүнөттө» — не про разговор.
 _STOP_TALK_RE = re.compile(
     r"\bстоп\b|\bподожд(?:и|ите)\b|\bпогоди(?:те)?\b|\bдай(?:те)?\s+(?:мне\s+)?сказать\b|\bможно\s+я\s+скажу\b|"
-    r"\bвы\s+меня\s+не\s+слушаете\b|\bне\s+перебивайте\b|\bмного\s+говорите\b|"
+    r"\b(?:вы\s+|ты\s+)?меня\s+не\s+слушае(?:те|шь)\b|\bне\s+перебивай(?:те)?\b|\bмного\s+говори(?:те|шь)\b|"
     r"\bтокто(?:ңуз\w*|гула|п\s+тур\w*|т\w*|чу)?\b|\bкүтө\s+тур\w*|\bкүтүп\s+тур\w*|\bмени\s+угу\w*|"
     r"\bкөп\s+сүйлөй\w*|\bсүйлөбөй\s+тур\w*",
     re.IGNORECASE)
 # Ошибки Live, которые не надо показывать клиенту (ответы на наши служебные события)
 _QUIET_ERROR_PREFIXES = ("instr_", "think_", "comm_", "mute_")
+
+# Мёртвая тишина после обещания (звонок d639b60a, 05.12.2026): агент сказал «сейчас посчитаю сумму с доставкой и
+# скажу» и замолчал на 22 с — к бэкенду не пошёл, клиент сам переспросил «сколько сумма?». Если агент говорил
+# последним, без вопроса, а на линии DEAD_AIR_SEC тишины и бэкенд ничего не делает — одна подсказка модели: сделать
+# обещанное сейчас (функция) или вести разговор дальше. Не больше DEAD_AIR_MAX за звонок. Только телефон.
+DEAD_AIR_NUDGE = os.getenv("LIVE_DEAD_AIR_NUDGE", "true").lower() in ("1", "true", "yes")
+DEAD_AIR_SEC = float(os.getenv("LIVE_DEAD_AIR_SEC", "6"))
+DEAD_AIR_MAX = 2
+DEAD_AIR_HINT = ("The line has been silent for several seconds after your last words, and the caller is waiting. If you "
+                 "promised something that needs a function (for example the order total), delegate to the backend right "
+                 "now; otherwise continue the conversation yourself with the next useful step. Do not apologize at "
+                 "length and do not announce what you are going to do. Reply in the language of the conversation.")
 # Потолок всплеска для пейсинга входящего аудио (секунды). OpenAI допускает всплески
 # до 5 с на 1.2x реального темпа — держимся ниже порога.
 AUDIO_BURST_CAP = 4.0
@@ -300,6 +314,80 @@ def is_assistant_closing(text: str) -> bool:
         # (звонок af6e4d6a, 10.11.2026) читался как прощание — журнал писал «ждём тишины, чтобы завершить звонок»
         return False
     return "?" not in tail[m.end():]
+
+# ---------------------------------------------------------------- одно прощание и сразу трубка
+# Этап 5 ТЗ голосов (docs/tz_gemini4_voices.md, 04.12.2026). Жалобы владельца: агент попрощался и долго не клал
+# трубку; агент прощался дважды («…жакшы калыңыз» — и ещё раз то же самое). Причина: после hangup_call SIP-адаптер
+# ждал НОВОЕ начало речи агента до 8 с, а модель после ответа функции либо прощалась второй раз, либо молчала (8 с
+# тишины). Теперь решает код: знает, прощался ли агент в этой реплике, и если да — ответ функции «молчи», трубка
+# сразу после доигрывания, звук модели после метки «трубка» в линию не идёт.
+FAREWELL_RECENT_SEC = 30.0          # прощание агента «свежее» — не старше этого и после последней речи клиента
+MUTUAL_FAREWELL_QUIET_SEC = 0.6     # агент попрощался, клиент ответил прощанием и замолчал — трубка, без 2-го прощания
+
+
+FAREWELL_GAP_WORDS = 4   # прощальные фразы через 4+ слова друг от друга — два прощания («…жакшы калыңыз. Спасибо, …»)
+
+
+def farewell_count(text: str) -> int:
+    """Сколько прощаний в реплике: подряд идущие прощальные слова («до свидания, всего доброго») — одно."""
+    t = " ".join((text or "").split())
+    n, last_end = 0, None
+    for m in _FAREWELL_RE.finditer(t):
+        if last_end is None or len(t[last_end:m.start()].split()) >= FAREWELL_GAP_WORDS:
+            n += 1
+        last_end = m.end()
+    return n
+
+
+class FarewellTrack:
+    """Прощания агента за звонок: сколько раз и когда последнее. Реплика агента копится, пока не сменится говорящий
+    (или пока он не замолчит); на каждом фрагменте — вся накопленная реплика. Вызов hangup_call реплику не делит:
+    у GPT-Live он приходит, пока прощание ещё дописывается, и одно прощание посчиталось бы дважды."""
+
+    def __init__(self) -> None:
+        self._base = 0        # прощаний в прошлых репликах
+        self._here = 0        # в текущей реплике
+        self.at: Optional[float] = None
+
+    @property
+    def count(self) -> int:
+        return self._base + self._here
+
+    def on_assistant(self, text: str, closing: bool, now: Optional[float] = None) -> bool:
+        """closing — реплика сейчас кончается прощанием. True — посчитано новое прощание."""
+        now = now or time.time()
+        if closing:
+            n = max(self._here, farewell_count(text), 1)
+            new = n > self._here
+            self._here = n
+            self.at = now
+            return new
+        if len((text or "").split()) >= 4:   # продолжил разговор после прощания — прощания сейчас нет
+            self.at = None
+        return False
+
+    def new_segment(self) -> None:
+        """Реплика агента закончилась (заговорил клиент, агент замолчал)."""
+        self._base += self._here
+        self._here = 0
+
+    def said(self, last_user_voice_at: float, now: Optional[float] = None) -> bool:
+        """Агент уже попрощался после последней речи клиента (и недавно)."""
+        now = now or time.time()
+        return (self.at is not None and self.at >= last_user_voice_at - 1.0
+                and now - self.at <= FAREWELL_RECENT_SEC)
+
+
+def mutual_farewell_ready(assistant_farewell_at: Optional[float], caller_farewell_at: Optional[float],
+                          last_user_voice_at: float, now: Optional[float] = None) -> bool:
+    """Агент попрощался, после него клиент ответил прощанием («рахмат, сизге да») и замолчал — кладём трубку сразу:
+    иначе модель отвечает на прощание клиента вторым прощанием."""
+    now = now or time.time()
+    return (assistant_farewell_at is not None and caller_farewell_at is not None
+            and caller_farewell_at > assistant_farewell_at
+            and last_user_voice_at <= caller_farewell_at + 1.5
+            and now - last_user_voice_at >= MUTUAL_FAREWELL_QUIET_SEC)
+
 
 # Клиент сам хочет закончить: прощание / «всё, спасибо» или явный отказ продолжать разговор.
 _END_INTENT_RE = re.compile(
@@ -542,6 +630,9 @@ class LiveVoiceSession:
         self._log_role: Optional[str] = None
         self.function_calls = 0
         self.delegations = 0
+        self._backend_at = 0.0          # последнее движение бэкенда: делегирование, функция, ответ бэкенда
+        self._dead_air_nudges = 0
+        self._dead_air_anchor = 0.0
         # Делегирования, в которых бэкенд вызвал хоть одну функцию; остальные — поход за ответом из промпта
         self._tool_delegations: set = set()
         self.errors = 0
@@ -570,6 +661,8 @@ class LiveVoiceSession:
         self._last_user_voice_at: float = 0.0
         self._farewell_at: Optional[float] = None
         self._caller_farewell_at: Optional[float] = None   # прощание именно клиента (для hangup_call)
+        self.farewells = FarewellTrack()   # прощания агента: сколько раз и когда последнее (одно прощание → трубка)
+        self._mutual_hangup = False
         self._hangup_sent = False
         # Пейсинг входящего аудио (token bucket): GPT-Live принимает не быстрее 1.2x
         # реального темпа всплесками до ~5 с. Мост копит аудио в очередь при задержке
@@ -843,11 +936,12 @@ class LiveVoiceSession:
         except Exception as exc:
             _log(f"wallet wrap-up hint failed: {exc}", "WARNING")
 
-    async def _on_stop_request(self, source: str, now: float) -> None:
+    async def _on_stop_request(self, source: str, now: float, lock: bool = True) -> None:
         """Клиент просит замолчать / подождать / дать сказать (словами или по Decisions) — это не прощание."""
         if self._agent_audible(now) or self._barge_drop:
             await self._hard_barge_in(source, now)
-            await self._lock_brevity("клиент попросил замолчать")
+            if lock:
+                await self._lock_brevity("клиент попросил замолчать")
 
     def _track_input_level(self, audio_b64: str) -> None:
         """Вход клиента, пока ассистент молчит: громкий кусок над шумом линии = клиент ещё говорит."""
@@ -885,12 +979,19 @@ class LiveVoiceSession:
         разговор продолжается, прощание снимаем. Прощание ассистента до первой речи клиента (это
         приветствие «спасибо за звонок в …») не считаем.
         """
-        if not self._is_phone() or self._hangup_sent:
+        if not self._is_phone():
+            return
+        if role == "assistant":
+            # прощания агента считаем и после hangup_call: второе прощание — то, что ловим (этап 5)
+            closing = self._last_user_voice_at > 0 and is_assistant_closing(text)
+            if self.farewells.on_assistant(text, closing) and self.farewells.count >= 2 and self.call_log:
+                self.call_log.add("session", f"Агент попрощался ещё раз (прощание №{self.farewells.count})",
+                                  level="warning")
+        if self._hangup_sent:
             return
         if role == "user":
             closing = is_caller_closing(text)
         else:
-            closing = self._last_user_voice_at > 0 and is_assistant_closing(text)
             if not closing:
                 if self._farewell_at is not None and len(text.split()) >= 4:
                     self._farewell_at = None
@@ -918,6 +1019,10 @@ class LiveVoiceSession:
         """
         if not AUTO_HANGUP or self._hangup_sent or self._farewell_at is None or not self._is_phone():
             return False
+        # агент уже попрощался, клиент ответил прощанием и замолчал — трубка сразу, без второго прощания агента
+        if mutual_farewell_ready(self.farewells.at, self._caller_farewell_at, self._last_user_voice_at, now):
+            self._mutual_hangup = True
+            return True
         # клиент заговорил после прощания — разговор продолжается, отменяем прощание
         if self._last_user_voice_at > self._farewell_at + 1.5:
             self._farewell_at = None
@@ -933,10 +1038,13 @@ class LiveVoiceSession:
 
     async def _auto_hangup(self) -> None:
         self._hangup_sent = True
-        _log("auto hangup after farewell")
+        _log("auto hangup after farewell" + (" (mutual)" if self._mutual_hangup else ""))
         if self.call_log:
-            self.call_log.add("session", "Автозавершение звонка: прощание и тишина (модель hangup_call не вызвала)")
-        await self.emit({"type": "call.hangup", "reason": "farewell"})
+            self.call_log.add("session", "Автозавершение звонка: агент попрощался, клиент ответил прощанием — кладём "
+                                         "трубку, не дожидаясь второго прощания агента" if self._mutual_hangup else
+                              "Автозавершение звонка: прощание и тишина (модель hangup_call не вызвала)")
+        # взаимное прощание: агент может ещё доигрывать свою фразу — адаптер дождётся, пока очередь звука проиграна
+        await self.emit({"type": "call.hangup", "reason": "farewell", "drain": self._mutual_hangup})
 
     async def _speech_watch(self) -> None:
         """Ассистент «договорил», если аудио не приходило OUTPUT_IDLE_SEC."""
@@ -960,8 +1068,38 @@ class LiveVoiceSession:
                                           f"звонка: {self.barge.disabled_reason}", level="warning")
                 if self._should_auto_hangup(time.time()):
                     await self._auto_hangup()
+                elif self._dead_air_due(time.time()):
+                    await self._nudge_dead_air(time.time())
         except asyncio.CancelledError:
             pass
+
+    def _dead_air_due(self, now: float) -> bool:
+        """Агент говорил последним и без вопроса, после этого DEAD_AIR_SEC тишины: клиент молчит, бэкенд не работает."""
+        if (not DEAD_AIR_NUDGE or not self._is_phone() or self._hangup_sent or self._farewell_at is not None
+                or self.assistant_speaking or self._dead_air_nudges >= DEAD_AIR_MAX):
+            return False
+        if self._first_audio_at is None or self._last_user_voice_at <= 0 or not self._assistant_turns:
+            return False
+        if self._last_audio_at <= self._last_user_voice_at:
+            return False  # последним говорил клиент — модель отвечает сама
+        last = max(self._last_user_voice_at, self._last_audio_at, self._backend_at)
+        if now - last < DEAD_AIR_SEC or last <= self._dead_air_anchor:
+            return False
+        return not self._assistant_turns[-1].rstrip().endswith("?")
+
+    async def _nudge_dead_air(self, now: float) -> None:
+        self._dead_air_nudges += 1
+        self._dead_air_anchor = max(self._last_user_voice_at, self._last_audio_at, self._backend_at)
+        silent = now - self._dead_air_anchor
+        _log(f"dead air {silent:.1f}s after assistant «{self._assistant_turns[-1][-60:]}» — nudge #{self._dead_air_nudges}",
+             "WARNING")
+        if self.call_log:
+            self.call_log.add("session", f"Тишина {silent:.0f} с после слов агента «{self._assistant_turns[-1][-80:]}» — "
+                                         f"подсказка модели сделать обещанное или продолжить разговор", level="warning")
+        try:
+            await self.client.append_instructions(DEAD_AIR_HINT)
+        except Exception as exc:
+            _log(f"dead air nudge failed: {exc}", "WARNING")
 
     def _log_transcript(self, role: str, delta: str) -> None:
         """Копим фрагменты по ролям, пишем реплику в лог при смене говорящего."""
@@ -980,7 +1118,8 @@ class LiveVoiceSession:
         """Постоянная инструкция голосовой модели на выбранном языке (до конца сессии или до новой просьбы)."""
         self.lang_switch_lag = None
         self._since_lock = 0
-        why = "клиент попросил" if self.lang_lock.reason == "request" else "клиент говорит по-кыргызски"
+        why = {"request": "клиент попросил", "speech_ru": "клиент перешёл на русский"}.get(
+            self.lang_lock.reason, "клиент говорит по-кыргызски")
         _log(f"language lock: {lang} ({self.lang_lock.reason})")
         if self.call_log:
             self.call_log.add("session", f"{LOCK_LOG[lang]} ({why})")
@@ -990,13 +1129,15 @@ class LiveVoiceSession:
             _log(f"language lock failed: {exc}", "WARNING")
 
     def _flush_log(self, role: str) -> None:
+        if role == "assistant":
+            self.farewells.new_segment()
         text = " ".join(self._log_buf.get(role, "").split())
         if role == "user":
             self._stop_scan_from = 0
         if role == "user" and text:
             self._last_user_text = text
             self._user_turns = (self._user_turns + [text])[-8:]
-            lang = self.lang_lock.feed_turn(text)
+            lang = self.lang_lock.feed_turn(text, time.time())
             if lang:
                 self._track(self._lock_language(lang))
         if text:
@@ -1122,6 +1263,12 @@ class LiveVoiceSession:
             top = max(self.repeats.items(), key=lambda x: x[1])
             issues.append(f"слово-паразит «{top[0]}» повторено {top[1]} раз")
 
+        if self._is_phone() and self.farewells.count:
+            if self.farewells.count >= 2:
+                issues.append(f"агент прощался {self.farewells.count} раза — должно быть одно прощание")
+            else:
+                info.append("прощаний агента: 1")
+
         if self.errors:
             issues.append(f"ошибок GPT-Live: {self.errors}")
         if self.decision_errors:
@@ -1208,6 +1355,7 @@ class LiveVoiceSession:
             return
 
         if etype == "session.delegation.created":
+            self._backend_at = time.time()
             self.delegations += 1
             d = event.get("delegation") or {}
             _log(f"delegation #{self.delegations} created: id={d.get('id')} target={d.get('target')}")
@@ -1216,6 +1364,7 @@ class LiveVoiceSession:
             return
 
         if etype == "response.event":
+            self._backend_at = time.time()
             inner = event.get("event") or {}
             if inner.get("type") == "response.output_text.delta":
                 self.backend_text += inner.get("delta") or ""
@@ -1283,12 +1432,20 @@ class LiveVoiceSession:
         if intent == "goodbye" and _STOP_TALK_RE.search(recent_user):
             intent = "stop_talking"
         if intent == "stop_talking":
+            # Звонок c03e8773 (05.12.2026): агент перечислял меню, клиент перебил вопросом «так, с какой у вас сет?» —
+            # Decisions назвал это stop_talking, и агент до конца звонка отвечал «угу / хорошо», не советовал и не
+            # допродавал. Перебить вопросом — не «замолчи»: короткие ответы до конца звонка — только если в словах
+            # клиента есть просьба замолчать или жалоба («подождите», «много говорите», «токтоңуз»).
+            asked = bool(_STOP_TALK_RE.search(recent_user))
             if self.call_log and "stop_talking" not in self._intents_done:
-                self.call_log.add("session", "Клиент просит замолчать / дать сказать (Decisions) — это не прощание")
+                self.call_log.add("session", "Клиент просит замолчать / дать сказать (Decisions) — это не прощание"
+                                  if asked else "Клиент заговорил поверх агента (Decisions) — агент замолкает и "
+                                  "слушает; короткие ответы не включаем: просьбы замолчать в словах клиента нет")
             self._intents_done.add("stop_talking")
-            await self._on_stop_request("decisions", now)
-            # «Много говоришь», «не слушаешь» — и когда агент уже замолчал: до конца звонка отвечать коротко
-            await self._lock_brevity("клиент просит говорить меньше и слушать")
+            await self._on_stop_request("decisions", now, lock=asked)
+            if asked:
+                # «Много говоришь», «не слушаешь» — и когда агент уже замолчал: до конца звонка отвечать коротко
+                await self._lock_brevity("клиент просит говорить меньше и слушать")
             await self._on_cue(answers.get("caller_cue") or "none", now)
             return
 
@@ -1321,10 +1478,16 @@ class LiveVoiceSession:
                 if self.call_log:
                     self.call_log.add("session", "Клиент просит другой язык (не менеджера) — подсказку «передай "
                                       "менеджеру» не даём")
-            if self.lang_lock.locked is None and is_kyrgyz_speech(self._log_buf.get("user") or self._last_user_text):
-                self.lang_lock.reason = "speech"
-                self.lang_lock.locked = "ky"
-                await self._lock_language("ky")
+            if self.lang_lock.locked is None:
+                # Звонок d639b60a (05.12.2026): «Актёрской сможешь общаться?» (= «Кыргызской…») — Decisions понял, что
+                # клиент просит ДРУГОЙ язык, а язык закрепился только через полторы минуты. Какой «другой» — по тому,
+                # на чём сейчас говорит агент: говорил по-русски — кыргызский, по-кыргызски — русский.
+                said = self._log_buf.get("user") or self._last_user_text
+                last_reply = self._assistant_turns[-1] if self._assistant_turns else ""
+                target = "ky" if (is_kyrgyz_speech(said) or not is_kyrgyz_speech(last_reply)) else "ru"
+                self.lang_lock.reason = "speech" if is_kyrgyz_speech(said) else "request"
+                self.lang_lock.locked = target
+                await self._lock_language(target)
         elif intent in INTENT_HINTS and intent not in self._intents_done:
             self._intents_done.add(intent)
             _log(f"decisions: intent {intent}")
@@ -1398,6 +1561,7 @@ class LiveVoiceSession:
                                    self._last_audio_at)
 
     async def _on_function_call(self, event: Dict[str, Any]) -> None:
+        self._backend_at = time.time()
         name = event.get("name") or ""
         call_id = event.get("call_id")
         if event.get("delegation_id"):
@@ -1427,8 +1591,20 @@ class LiveVoiceSession:
                                                                  "message": refusal})
                 return
 
+        # Одно прощание (этап 5): уже попрощался в этой реплике → ответ функции «молчи», адаптер кладёт трубку, как
+        # только доиграет текущая речь; не попрощался → одна короткая фраза прощания, потом трубка
+        farewell_said: Optional[bool] = None
+        if normalized == "hangup_call" and self._is_phone():
+            farewell_said = self.farewells.said(self._last_user_voice_at)
+            if self.call_log:
+                self.call_log.add("session", "hangup_call: агент уже попрощался — трубка, как только договорит, "
+                                             "второе прощание не нужно" if farewell_said else
+                                  "hangup_call: агент ещё не попрощался — одна короткая фраза прощания, потом трубка")
+        hangup_extra = {"farewell_said": farewell_said} if farewell_said is not None else {}
+
         # SIP-адаптер по этому событию (function == hangup_call) запускает прощание → hangup
-        await self.emit({"type": "function_call.started", "function": normalized, "function_call_id": call_id})
+        await self.emit({"type": "function_call.started", "function": normalized, "function_call_id": call_id,
+                         **hangup_extra})
 
         arguments = event.get("arguments") or {}
         if isinstance(arguments, str):
@@ -1445,7 +1621,7 @@ class LiveVoiceSession:
             self.call_log.add("function", f"Вызов функции {normalized}",
                               arguments=json.dumps(arguments, ensure_ascii=False, default=str)[:500])
         await self.emit({"type": "function_call.executing", "function": normalized, "function_call_id": call_id,
-                         "arguments": arguments, "async_execution": True})
+                         "arguments": arguments, "async_execution": True, **hangup_extra})
 
         user_text = ""
         for t in reversed(self.transcript.turns()):
@@ -1466,6 +1642,7 @@ class LiveVoiceSession:
                 "websocket": self.ws,
                 "provider": "openai",
                 "live_session_id": self.client.session_id,
+                "farewell_said": farewell_said,
             },
             user_transcript=user_text,
         ))

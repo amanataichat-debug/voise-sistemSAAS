@@ -602,6 +602,8 @@ async def sip_media(
         agent_voice_context.apply_live_booking_functions(db, assistant, getattr(assistant, "user_id", None))
     except Exception as exc:
         logger.warning(f"[SIP-MEDIA] call {call_id}: функции записи не включены: {exc}")
+    # Заказ со звонка (05.12.2026): у ниш с заказами голосовой агент оформляет заказ сам (place_order).
+    agent_voice_context.apply_live_order_functions(db, assistant, getattr(assistant, "user_id", None))
     assistant.telephony_mode = True  # не колонка: клиенты провайдеров включают телефонный профиль VAD
     # Не колонка: Fish/Eleven пишут диалог под session_id = id звонка — точная связь звонок ↔ реплики.
     assistant.sip_session_id = str(call.id)
@@ -769,6 +771,15 @@ async def sip_media(
                 call_log.add("diag", line, level="warning")
         except Exception as exc:  # диагностика не должна ломать завершение звонка
             logger.debug(f"[SIP-MEDIA] call {call_id}: audio path summary failed: {exc}")
+        # Звонок c03e8773 (05.12.2026): клиент согласился с итогом заказа, агент сказал «заказ принят», а второй
+        # вызов place_order не сделал. Код оформляет такой заказ сам — до разбора звонка, чтобы тот увидел заказ.
+        try:
+            from backend.functions.order_voice import finalize_call
+            res = await asyncio.to_thread(finalize_call, str(getattr(socket, "call_id", "") or call_id), transcript)
+            if res and res.get("line"):
+                call_log.add("function", res["line"], level=res.get("level") or "info")
+        except Exception as exc:
+            logger.warning(f"[SIP-MEDIA] call {call_id}: order finalize failed: {exc}")
         if not call_log.session_id:
             # хендлер без журнала сессии (OpenAI / Gemini): привязываем к звонку
             call_log.session_id = f"sip:{call_uuid}"

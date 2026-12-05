@@ -5865,7 +5865,12 @@ def _is_prepay_qr(db: Session, user_id, args: dict) -> bool:
     try:
         from backend.services.booking_tools import prepay_qr_file
         qr = prepay_qr_file(db, user_id)
-        return bool(qr) and qr.get("file_id") == fid
+        if bool(qr) and qr.get("file_id") == fid:
+            return True
+        # QR оплаты заказа сразу после итога заказа (05.12.2026) — тоже часть ответа о заказе
+        from backend.services.order_payment import qr_file
+        oq = qr_file(db, user_id)
+        return bool(oq) and oq.get("file_id") == fid
     except Exception:
         return False
 

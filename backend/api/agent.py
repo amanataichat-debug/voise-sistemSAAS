@@ -155,17 +155,17 @@ def _valid_live_voice(voice: Optional[str]) -> Optional[str]:
     import backend.services.live_voices as live_voices
     if v and live_voices.get(v):
         return v  # свой голос GPT-Live (prompt-to-voice)
-    from backend.models.eleven_assistant import GEMINI_LIVE_VOICES  # голоса Gemini Live: тот же столбец live_voice
-    return v if v in {g.lower() for g in GEMINI_LIVE_VOICES} else None
+    from backend.services import gemini_voices  # голоса Gemini Live (классические + библиотека 4 Live): тот же столбец
+    return v if gemini_voices.is_voice(v) else None
 
 
 def _live_voice_for_engine(engine: Optional[str], voice: Optional[str]) -> Optional[str]:
     """Голос «речь в речь» под движок: у GPT-Live и Gemini Live общая колонка, но свои списки голосов.
     Чужой голос (после смены движка) → None, хендлер возьмёт голос по умолчанию своего движка."""
-    from backend.models.eleven_assistant import GEMINI_LIVE_VOICES
+    from backend.services import gemini_voices
     v = (voice or "").strip().lower()
     if engine == "gemini_live":
-        return v if v in {g.lower() for g in GEMINI_LIVE_VOICES} else None
+        return v if gemini_voices.is_voice(v) else None
     if engine == "gpt_live":
         import backend.services.live_voices as live_voices  # свои голоса prompt-to-voice тоже годятся
         return v if live_voices.is_live_voice(v) else None
@@ -2433,9 +2433,11 @@ async def import_catalog_from_sheet(
 
 
 # ============================================================================
-# ИМПОРТ КАТАЛОГА ИЗ EXCEL / CSV / ССЫЛКИ НА GOOGLE ТАБЛИЦУ (services/catalog_import.py, 05.12.2026)
-# Кнопка «Загрузить из Excel / Google Таблицы» в каталоге — Старт, Profi, Beauty и сотрудник «Каталог».
-# Двумя шагами: preview (что нашли, по каким коллекциям, сколько новых) → import (тот же файл или ссылка).
+# ИМПОРТ КАТАЛОГА ИЗ EXCEL / CSV / ССЫЛКИ НА GOOGLE ТАБЛИЦУ / ВСТАВКИ (services/catalog_import.py, 05.12.2026)
+# Одно окно «Загрузить из таблицы» / «Загрузить меню» в каталоге — Старт, Profi, Beauty и сотрудник «Каталог».
+# Файл и ссылка — двумя шагами: preview (что нашли, коллекции, сколько новых) → import (тот же файл или
+# ссылка ещё раз; сервер между шагами ничего не хранит). Вставка листа, прежние import-file / import-url
+# (окно до объединения, старые вкладки браузера) — сразу загрузка тем же разбором.
 # ============================================================================
 
 async def _catalog_import_source(file: Optional[UploadFile], url: str):
@@ -2449,6 +2451,44 @@ async def _catalog_import_source(file: Optional[UploadFile], url: str):
         title, sheets = await asyncio.to_thread(catalog_import.fetch_google, url)
         return sheets, catalog_import.SOURCE_LINK, title
     raise catalog_import.SheetError("Выберите файл Excel или CSV либо вставьте ссылку на Google Таблицу.")
+
+
+async def _catalog_write(db: Session, agent: AgentConfig, user: User, products, *, source: str,
+                         hide_missing: bool = False) -> dict:
+    """Позиции → каталог (новые добавить, знакомые обновить), коллекции — в справочник, функции звонка,
+    поиск по смыслу. До 10 000 позиций — запись в потоке, чтобы не держать звук звонков в этом воркере."""
+    from backend.services import catalog_import
+
+    def _write():
+        res = catalog_import.apply(db, agent, user.id, products, source=source, hide_missing=hide_missing)
+        for c in res["collections"]:
+            _remember_collection(agent, c)
+        _voice_sync_kb_functions(db, agent)
+        db.commit()
+        return res
+
+    try:
+        res = await asyncio.to_thread(_write)
+    except Exception:
+        db.rollback()
+        logger.exception("[AGENT-KB] импорт каталога из таблицы не записался")
+        raise HTTPException(status_code=500, detail="Не получилось сохранить позиции. Попробуйте ещё раз.")
+    kb_vectors.schedule_sync(agent.id)
+    return {"success": True, "total": len(products), "created": res["created"], "updated": res["updated"],
+            "hidden": res["hidden"], "collections": res["collections"]}
+
+
+def _catalog_sync_remember(agent: AgentConfig, url: str, auto_sync: Optional[bool]) -> None:
+    """«Обновлять меню само по этой ссылке» (services/catalog_sync.py): запомнить ссылку и выбор владельца."""
+    from backend.services import catalog_sync
+    if auto_sync is None or not (url or "").strip():
+        return
+    catalog_sync.save(agent, url, bool(auto_sync))
+    if auto_sync:
+        st = catalog_sync.state(agent)
+        st["last_at"] = datetime.now(timezone.utc).isoformat()
+        st.pop("error", None)
+        agent.catalog_sync = st
 
 
 @router.post("/knowledge/import/preview")
@@ -2484,6 +2524,7 @@ async def catalog_import_apply(
     collection_mode: str = Form("table"),      # table — из таблицы, one — всё в одну, none — коллекции не трогать
     collection: str = Form(""),
     hide_missing: bool = Form(False),
+    auto_sync: str = Form(""),                 # ссылка: "true" — обновлять само каждый час, "false" — нет, "" — не менять
     agent_id: Optional[str] = Query(None),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
@@ -2504,25 +2545,135 @@ async def catalog_import_apply(
         raise HTTPException(status_code=400, detail=str(e))
     products = parsed["products"]
     catalog_import.set_collection_mode(products, collection_mode, collection)
+    if source == catalog_import.SOURCE_LINK and auto_sync in ("true", "false"):
+        _catalog_sync_remember(agent, url, auto_sync == "true")
+    return await _catalog_write(db, agent, current_user, products, source=source, hide_missing=bool(hide_missing))
 
-    def _write():
-        res = catalog_import.apply(db, agent, current_user.id, products, source=source, hide_missing=bool(hide_missing))
-        for c in res["collections"]:
-            _remember_collection(agent, c)
+
+class CatalogTableRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=2_000_000)
+
+
+async def _import_catalog_rows(db: Session, agent: AgentConfig, user: User, rows, source: str) -> dict:
+    """Строки таблицы (вставка листа) → каталог тем же разбором, что файл: строка подписей, разделы-заголовки.
+    Позиции, которых нет в таблице, остаются (меню можно загружать частями)."""
+    from backend.services import catalog_import
+    try:
+        products = catalog_import.parse_sheets([("Таблица", rows)])["products"]
+    except catalog_import.SheetError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return await _catalog_write(db, agent, user, products, source=source)
+
+
+@router.post("/knowledge/products/import-table")
+async def import_catalog_from_paste(
+    body: CatalogTableRequest,
+    agent_id: Optional[str] = Query(None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """
+    Лист Google Таблицы или Excel, вставленный в окно «Вставить списком» вместе с шапкой → каталог
+    (04.12.2026: на сервере не было ключа Google, и меню кафе не загружалось). Повторная вставка обновляет
+    те же позиции, а не дублирует; позиции, которых нет во вставке, остаются (меню можно вставлять частями).
+    """
+    from backend.services import sheets_leads, catalog_import
+    agent = _resolve_agent(db, current_user, agent_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail="not_found")
+    try:
+        rows = sheets_leads.parse_pasted_table(body.text)
+    except sheets_leads.SheetError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return await _import_catalog_rows(db, agent, current_user, rows, catalog_import.SOURCE_FILE)
+
+
+@router.post("/knowledge/products/import-file")
+async def import_catalog_from_file(
+    file: UploadFile = File(...),
+    agent_id: Optional[str] = Query(None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Меню / прайс файлом сразу, без предпросмотра (окно до объединения): все листы, разделы — коллекции."""
+    from backend.services import catalog_import
+    agent = _resolve_agent(db, current_user, agent_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail="not_found")
+    try:
+        sheets, source, _t = await _catalog_import_source(file, "")
+        products = (await asyncio.to_thread(catalog_import.parse_sheets, sheets))["products"]
+    except catalog_import.SheetError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return await _catalog_write(db, agent, current_user, products, source=source)
+
+
+class CatalogUrlRequest(BaseModel):
+    url: str = Field(..., min_length=10, max_length=2000)
+    auto_sync: Optional[bool] = None      # «Обновлять меню само по этой ссылке» (services/catalog_sync.py)
+
+
+@router.post("/knowledge/products/import-url")
+async def import_catalog_from_url(
+    body: CatalogUrlRequest,
+    agent_id: Optional[str] = Query(None),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Google Таблица по ссылке сразу, без предпросмотра (окно до объединения): открытая «Все, у кого есть
+    ссылка», опубликованная или с доступом служебному аккаунту; тем же разбором, что автообновление меню."""
+    from backend.services import catalog_import
+    agent = _resolve_agent(db, current_user, agent_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail="not_found")
+    _catalog_sync_remember(agent, body.url, body.auto_sync)
+    try:
+        sheets, source, _t = await _catalog_import_source(None, body.url)
+        products = (await asyncio.to_thread(catalog_import.parse_sheets, sheets))["products"]
+    except catalog_import.SheetError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return await _catalog_write(db, agent, current_user, products, source=source)
+
+
+@router.get("/knowledge/products/sync")
+def catalog_sync_state(agent_id: Optional[str] = Query(None), current_user: User = Depends(get_current_user),
+                       db: Session = Depends(get_db)):
+    """Меню по ссылке: обновляется ли само, когда обновлялось, что изменилось, ошибка."""
+    from backend.services import catalog_sync
+    agent = _resolve_agent(db, current_user, agent_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail="not_found")
+    return catalog_sync.public_state(agent)
+
+
+class CatalogSyncRequest(BaseModel):
+    on: Optional[bool] = None
+    now: Optional[bool] = None            # обновить сейчас
+
+
+@router.post("/knowledge/products/sync")
+async def catalog_sync_set(body: CatalogSyncRequest, agent_id: Optional[str] = Query(None),
+                           current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Выключить / включить автообновление меню или обновить сейчас."""
+    from backend.services import catalog_sync
+    agent = _resolve_agent(db, current_user, agent_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail="not_found")
+    if body.on is not None:
+        catalog_sync.save(agent, None, bool(body.on))
+        db.commit()
+    res = None
+    if body.now:
+        if not catalog_sync.state(agent).get("url"):
+            raise HTTPException(status_code=400, detail="Сначала загрузите меню по ссылке на Google Таблицу")
+        res = await asyncio.to_thread(catalog_sync._sync_by_id, agent.id)
+        db.expire_all()
+        agent = _resolve_agent(db, current_user, agent_id)
+        if res.get("error"):
+            raise HTTPException(status_code=400, detail=res["error"])
         _voice_sync_kb_functions(db, agent)
         db.commit()
-        return res
-
-    try:
-        # до 10 000 позиций — запись в потоке, чтобы не держать звук звонков в этом воркере
-        res = await asyncio.to_thread(_write)
-    except Exception:
-        db.rollback()
-        logger.exception("[AGENT-KB] импорт каталога из таблицы не записался")
-        raise HTTPException(status_code=500, detail="Не получилось сохранить позиции. Попробуйте ещё раз.")
-    kb_vectors.schedule_sync(agent.id)
-    return {"success": True, "total": len(products), "created": res["created"], "updated": res["updated"],
-            "hidden": res["hidden"], "collections": res["collections"]}
+    return {**catalog_sync.public_state(agent), "result": res}
 
 
 @router.post("/knowledge/reindex")

@@ -282,8 +282,9 @@ hint = lc.VOICE_DELEGATION_HINT
 # 14.11.2026 (1411-voice-lean): слой платформы GPT-Live переписан коротко по шаблону OpenAI — LIVE_VOICE_HEAD в начале,
 # LIVE_VOICE_RULES (= VOICE_DELEGATION_HINT) в конце; Gemini по-прежнему на своих подсказках и общих кусках ниже.
 # 29.11.2026 (2911-live-voices): Backchannel policy — частые разные поддакивания (рецепт OpenAI), без «молча слушай».
-check("GPT-Live: VOICE_DELEGATION_HINT побайтно прежний (обновлён 29.11.2026 — частые поддакивания по рецепту OpenAI)",
-      hashlib.sha256(hint.encode()).hexdigest() == "accc2d35d6c0b1d3ed22b1c4d5352d48cf0fc17da38794e7c8c3169b79a088b6", len(hint))
+# 05.12.2026 (звонок d639b60a): правило 3 — за функцией иди молча, «күтө туруңуз» в списке слов ожидания.
+check("GPT-Live: VOICE_DELEGATION_HINT побайтно прежний (обновлён 05.12.2026 — за функцией молча, «күтө туруңуз»)",
+      hashlib.sha256(hint.encode()).hexdigest() == "7feb977dce325355cdc20d366dc059d4ee131396e8bbab9acf8acaedfdd021ac", len(hint))
 check("GPT-Live: телефонная подсказка прежняя",
       hashlib.sha256(lc.VOICE_TELEPHONY_HINT.encode()).hexdigest() == "987187f3747507d2578f880ee5d35194c36f279702faad801a982df246ed08fa")
 check("GPT-Live: хвост инструкций — LIVE_VOICE_RULES, общие куски Gemini в него не входят",
@@ -492,6 +493,7 @@ class RecWS(FakeGeminiWS):
 
 
 def card_client(reject=lambda s: False, handle=None, greeted=False):
+    gc_mod._MODEL_DOWN.clear()   # «новая модель не открылась на ключе» помнится в воркере — у каждого теста свой ключ
     sockets = []
     async def fake_connect(*a, **kw):
         sockets.append(RecWS(reject)); return sockets[-1]
@@ -562,8 +564,14 @@ check("модель extended-thinking не открылась → повтор �
       ok is True and c.model == "gemini-3.8-live" and last_setup(socks)["model"] == "models/gemini-3.8-live"
       and "thinkingConfig" not in last_setup(socks).get("generationConfig", {}), (ok, c.model, len(socks)))
 c, socks, fc = card_client(reject=lambda s: True)
+c.model = "gemini-3.8-live"
 ok = with_connect(fc, c.connect)
 check("стабильная модель не открылась → без бесконечных повторов", ok is False and len(socks) <= 4, (ok, len(socks)))
+c, socks, fc = card_client(reject=lambda s: True)
+ok = with_connect(fc, c.connect)
+check("Gemini 4 Live и 3.8 не открылись → не больше 6 попыток (4 Live: одна упрощённая, дальше лестница 3.8)",
+      ok is False and len(socks) <= 6 and socks[0].sent[0]["setup"]["model"] == "models/gemini-4-live"
+      and last_setup(socks)["model"] == "models/gemini-3.8-live", (ok, len(socks)))
 check("Gemini-ассистент (не карточка): расширенных полей нет, setup как раньше",
       not any(k in sp2["setup"] for k in ("sessionResumption", "contextWindowCompression")) and sp2["setup"]["inputAudioTranscription"] == {})
 

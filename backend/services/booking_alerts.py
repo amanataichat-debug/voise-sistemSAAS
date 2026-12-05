@@ -39,6 +39,7 @@ logger = logging.getLogger(__name__)
 
 ENABLED = (os.getenv("BOOKING_PUSH", "1") or "1").strip().lower() not in ("0", "false", "no", "off")
 _KEY = "voksy_booking_alerts"
+_OKEY = "voksy_order_alerts"
 _POOL: Optional[ThreadPoolExecutor] = None
 _POOL_LOCK = threading.Lock()
 _INSTALLED = False
@@ -59,6 +60,7 @@ def _pool() -> ThreadPoolExecutor:
 # ───────────────────────────── сбор в сессии ─────────────────────────────
 
 def _after_flush(session: Session, flush_context) -> None:
+    _collect_orders(session)
     try:
         from backend.models.booking import Booking
     except Exception:
@@ -81,11 +83,28 @@ def _after_flush(session: Session, flush_context) -> None:
                     box[str(obj.id)] = "cancelled"
 
 
+def _collect_orders(session: Session) -> None:
+    """Новые заказы (05.12.2026: «кухня видит заказ сразу») — копятся до commit, как записи."""
+    try:
+        from backend.models.order import Order
+    except Exception:
+        return
+    for obj in list(session.new):
+        if isinstance(obj, Order) and obj.id:
+            session.info.setdefault(_OKEY, set()).add(str(obj.id))
+
+
 def _after_commit(session: Session) -> None:
+    orders = session.info.pop(_OKEY, None)
     box = session.info.pop(_KEY, None)
+    actor = session.info.get("actor")
+    if orders:
+        try:
+            _pool().submit(_dispatch_orders_safe, set(orders), actor)
+        except Exception as e:
+            logger.warning(f"[ORDER-PUSH] submit failed: {e}")
     if not box:
         return
-    actor = session.info.get("actor")
     try:
         _pool().submit(_dispatch_safe, dict(box), actor)
     except Exception as e:
@@ -94,6 +113,7 @@ def _after_commit(session: Session) -> None:
 
 def _after_rollback(session: Session) -> None:
     session.info.pop(_KEY, None)
+    session.info.pop(_OKEY, None)
 
 
 def install() -> None:
@@ -218,3 +238,78 @@ def dispatch(box: Dict[str, str], actor=None) -> int:
     if sent:
         logger.info(f"[BOOKING-PUSH] {sent} уведомл. о записях ({len(box)} зап.)")
     return sent
+
+
+# ───────────────────────────── новые заказы ─────────────────────────────
+
+ORDER_SOURCES = {"bot": "оформил бот", "staff": "", "owner": ""}
+
+
+def plan_orders(db: Session, ids, actor=None) -> List[Tuple[Any, Optional[str], str, str, str, str]]:
+    """Новый заказ → сотрудникам с разделом «Заказы» (кухня, курьер, продавец) и владельцу, кроме того, кто его
+    оформил. Заказ, откатанный вместе с транзакцией, в базе не найдётся — уведомления не будет."""
+    from backend.models.order import Order
+    from backend.models.team import TeamMember
+    from backend.services import order_service as osvc
+    from backend.services.team_service import clean_permissions
+    keys = []
+    for k in ids or ():
+        try:
+            keys.append(uuid.UUID(str(k)))
+        except (ValueError, TypeError):
+            continue
+    if not keys:
+        return []
+    rows = db.query(Order).filter(Order.id.in_(keys)).all()
+    actor_kind, actor_id = (actor or (None, None))
+    out = []
+    staff_cache: Dict[str, List[Any]] = {}
+    from backend.services.order_payment import needs_payment
+    pay_first: Dict[str, bool] = {}
+    for o in sorted(rows, key=lambda x: x.number or 0):
+        if o.status == "cancelled":
+            continue
+        key = str(o.user_id)
+        if key not in pay_first:
+            pay_first[key] = bool(osvc.get_settings(db, o.user_id).get("pay_first"))
+        if pay_first[key] and needs_payment(o):
+            continue    # «кухня готовит после оплаты»: уведомим, когда агент проверит чек (order_payment._push_paid)
+        if key not in staff_cache:
+            members = db.query(TeamMember).filter(TeamMember.owner_id == o.user_id, TeamMember.is_active.is_(True)).all()
+            staff_cache[key] = [m for m in members if "orders" in clean_permissions(m.permissions)]
+        how = "самовывоз" if o.delivery_type == "pickup" else "доставка"
+        if o.delivery_when:
+            how += f" {o.delivery_when}"
+        src = ORDER_SOURCES.get(o.source or "", "") or (o.created_by or "")
+        title = f"Новый заказ № {o.number} · {osvc.money(o.total)}"
+        body = osvc.items_text(o.items or [], limit=5) + f" · {how}" + (f" · {src}" if src else "")
+        if o.note:
+            body += f" · {str(o.note).split(' · ')[0][:80]}"
+        url = f"/static/orders.html?order={o.id}"
+        for m in staff_cache[key]:
+            if actor_kind == "staff" and str(actor_id) == str(m.id):
+                continue
+            out.append((o.user_id, str(m.id), title, body, url, f"od-{o.id}"))
+        if actor_kind != "owner":
+            out.append((o.user_id, None, title, body, url, f"od-{o.id}"))
+    return out
+
+
+def _dispatch_orders_safe(ids, actor) -> None:
+    try:
+        from backend.db.session import SessionLocal
+        db = SessionLocal()
+        try:
+            items = plan_orders(db, ids, actor)
+        finally:
+            db.close()
+        sent = 0
+        for owner_id, member_id, title, body, url, tag in items:
+            try:
+                sent += _send(owner_id, member_id, title, body, url, tag)
+            except Exception as e:
+                logger.warning(f"[ORDER-PUSH] send failed: {e}")
+        if sent:
+            logger.info(f"[ORDER-PUSH] {sent} уведомл. о новых заказах")
+    except Exception as e:
+        logger.warning(f"[ORDER-PUSH] dispatch failed: {e}")

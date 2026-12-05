@@ -44,6 +44,8 @@ COLUMN_ALIASES = {
     "title": ("название", "наименование", "товар", "услуга", "позиция", "name", "title", "аталышы"),
     "price": ("цена", "стоимость", "price", "баасы", "баа", "сом"),
     "body": ("описание", "характеристики", "description", "сүрөттөмө"),
+    # «Стоп-лист» (05.12.2026, общепит): отметка в колонке — позиции сегодня нет, агент её не продаёт
+    "stop": ("стоп-лист", "стоп лист", "стоплист", "стоп", "stop list", "stop"),
     "in_stock": ("наличие", "в наличии", "остаток", "stock", "бар"),
     "keywords": ("ключевые слова", "синонимы", "keywords", "теги"),
     "photo": ("фото", "фотография", "photo", "image", "картинка", "изображение", "сүрөт"),
@@ -190,6 +192,12 @@ def parse_in_stock(value: Any) -> bool:
         return True
 
 
+def stopped(value: Any) -> bool:
+    """Отметка в колонке «Стоп-лист»: да, +, x, стоп, 1 — позиции нет. Пусто, «нет», 0 — есть."""
+    text = _norm(value)
+    return bool(text) and text not in ("нет", "no", "0", "false", "-", "жок")
+
+
 def extra_columns(header: List[Any], cols: Dict[str, int]) -> List[tuple]:
     """Остальные подписанные колонки (артикул, марка, модель, год, OEM, бренд…) — характеристики позиции.
     Раньше они молча выбрасывались, и агент не находил запчасть по артикулу или по машине (10.11.2026).
@@ -228,7 +236,8 @@ def row_to_product(row: List[Any], cols: Dict[str, int], extra_cols: List[tuple]
         "title": title,
         "price": parse_price(get("price")),
         "body": str(get("body") or "").strip(),
-        "in_stock": parse_in_stock(get("in_stock")),
+        # «Стоп-лист» (05.12.2026, общепит): любая отметка — позиции сегодня нет, агент её не продаёт
+        "in_stock": parse_in_stock(get("in_stock")) and not stopped(get("stop")),
         "keywords": str(get("keywords") or "").strip() or None,
         "attributes": extras,
         "photo_url": photo if photo.startswith(("http://", "https://")) else None,
@@ -238,7 +247,8 @@ def row_to_product(row: List[Any], cols: Dict[str, int], extra_cols: List[tuple]
         "stock_qty": _parse_qty(get("stock_qty")) if "stock_qty" in cols else None,
         "old_price": parse_price(get("old_price")) if "old_price" in cols else None,
         "duration_min": duration if duration and 0 < duration <= 24 * 60 else None,
-        "fields": sorted(set(cols) | ({"attributes"} if extra_cols else set())),
+        "fields": sorted(set(cols) | ({"attributes"} if extra_cols else set())
+                         | ({"in_stock"} if "stop" in cols else set())),
     }
 
 
@@ -263,14 +273,16 @@ def rows_to_products(values: List[List[Any]]) -> List[Dict[str, Any]]:
     return products
 
 
-def read_all_sheets(sheet_id: str) -> List[tuple]:
-    """Все листы таблицы через служебный аккаунт: [(название листа, строки)]."""
+def read_all_sheets(sheet_id: str, gid: Optional[str] = None) -> List[tuple]:
+    """Листы таблицы через служебный аккаунт: [(название листа, строки)]. gid — только лист из ссылки."""
     from googleapiclient.errors import HttpError
     service = _service()
     try:
-        meta = service.spreadsheets().get(spreadsheetId=sheet_id, fields="sheets.properties.title").execute()
-        titles = [s["properties"]["title"] for s in meta.get("sheets", [])
-                  if s["properties"]["title"] != LEADS_SHEET_TITLE][:30]
+        meta = service.spreadsheets().get(spreadsheetId=sheet_id, fields="sheets.properties(title,sheetId)").execute()
+        props = [s["properties"] for s in meta.get("sheets", []) if s["properties"].get("title") != LEADS_SHEET_TITLE]
+        if gid is not None and any(str(p.get("sheetId")) == str(gid) for p in props):
+            props = [p for p in props if str(p.get("sheetId")) == str(gid)]
+        titles = [p["title"] for p in props][:30]
         if not titles:
             raise SheetError("В таблице нет листа с прайсом.")
         res = service.spreadsheets().values().batchGet(
@@ -290,10 +302,142 @@ def read_catalog(sheet_id: str) -> List[Dict[str, Any]]:
     return parsed["products"]
 
 
-def import_catalog(db, agent, user_id, products: List[Dict[str, Any]]) -> Dict[str, int]:
-    """Подключённая таблица из настроек («Загрузить прайс в каталог»): создать или обновить позиции,
-    позиции прошлой загрузки, которых больше нет в таблице, выключить. Ручные позиции не трогаются."""
+PASTE_MAX_CHARS = 2_000_000
+
+
+def parse_pasted_table(text: str) -> List[List[str]]:
+    """Лист, скопированный из Google Таблицы или Excel (Ctrl+A → Ctrl+C): строки через перевод строки,
+    ячейки через табуляцию; ячейка с переводом строки приходит в кавычках — её держит csv.
+    Пустые строки пропускаются. Без шапки «Название» rows_to_products откажет понятным текстом."""
+    import csv
+    import io
+    text = str(text or "")
+    if len(text) > PASTE_MAX_CHARS:
+        raise SheetError("Слишком большая таблица для вставки. Разбейте её на части или подключите Google Таблицу.")
+    if "\t" not in text:
+        raise SheetError("Скопируйте лист целиком вместе с первой строкой (Название, Цена, …): "
+                         "в таблице выделите всё (Ctrl+A), скопируйте (Ctrl+C) и вставьте сюда.")
+    rows = []
+    for row in csv.reader(io.StringIO(text.replace("\r\n", "\n").replace("\r", "\n")), delimiter="\t"):
+        if any(str(c).strip() for c in row):
+            rows.append([str(c).strip() for c in row])
+    return rows
+
+
+IMPORT_FILE_MAX_BYTES = 5 * 1024 * 1024
+_GID_RE = re.compile(r"[#?&]gid=(\d+)")
+
+
+def _cell_text(value: Any) -> str:
+    """Ячейка Excel → текст: 1340.0 → «1340», дата → ДД.ММ.ГГГГ, пусто → «»."""
+    if value is None:
+        return ""
+    if isinstance(value, bool):
+        return "да" if value else "нет"
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    if isinstance(value, datetime):
+        return value.strftime("%d.%m.%Y")
+    return str(value).strip()
+
+
+def _csv_rows(text: str) -> List[List[str]]:
+    """CSV/TSV любого вида: разделитель — табуляция, «;» или «,» (по первой строке)."""
+    import csv
+    import io
+    text = (text or "").lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    head = text.split("\n", 1)[0]
+    delim = max(("\t", ";", ","), key=head.count)
+    if not head.count(delim):
+        delim = ","
+    rows = []
+    for row in csv.reader(io.StringIO(text), delimiter=delim):
+        if any(str(c).strip() for c in row):
+            rows.append([str(c).strip() for c in row])
+    return rows
+
+
+def rows_from_file(filename: str, data: bytes) -> List[List[str]]:
+    """Файл меню / прайса (05.12.2026): Excel .xlsx — первый лист (кроме «Заявки»), CSV / TSV / TXT —
+    в UTF-8 или Windows-1251. Дальше строки идут в тот же rows_to_products, что у Google Таблицы."""
+    name = (filename or "").lower()
+    if not data:
+        raise SheetError("Файл пустой.")
+    if len(data) > IMPORT_FILE_MAX_BYTES:
+        raise SheetError("Файл больше 5 МБ. Уберите из него лишние листы и картинки или разбейте на части.")
+    if name.endswith(".xls") or data[:8] == b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1":
+        raise SheetError("Старый формат Excel (.xls). Сохраните файл как .xlsx («Файл → Сохранить как → Книга Excel») "
+                         "или как CSV и загрузите ещё раз.")
+    if name.endswith((".xlsx", ".xlsm")) or data[:2] == b"PK":
+        import io
+        try:
+            from openpyxl import load_workbook
+            wb = load_workbook(io.BytesIO(data), read_only=True, data_only=True)
+        except Exception:
+            raise SheetError("Не получилось открыть файл Excel. Сохраните его ещё раз как .xlsx или CSV.")
+        try:
+            sheet = next((ws for ws in wb.worksheets if ws.title != LEADS_SHEET_TITLE), None)
+            if sheet is None:
+                raise SheetError("В файле нет листа с меню или прайсом.")
+            rows = []
+            for row in sheet.iter_rows(values_only=True):
+                cells = [_cell_text(v) for v in row]
+                if any(cells):
+                    rows.append(cells)
+                if len(rows) > CATALOG_MAX_ROWS + 1:
+                    break
+            return rows
+        finally:
+            wb.close()
+    for enc in ("utf-8-sig", "cp1251"):
+        try:
+            return _csv_rows(data.decode(enc))
+        except UnicodeDecodeError:
+            continue
+    raise SheetError("Не получилось прочитать файл. Сохраните его как CSV (UTF-8) или .xlsx.")
+
+
+def fetch_public_sheet(url: str) -> List[List[str]]:
+    """Google Таблица по ссылке БЕЗ ключа на сервере (05.12.2026): лист, открытый «Все, у кого есть ссылка»,
+    Google отдаёт файлом CSV (export?format=csv). Адрес собираем сами из id таблицы — запрос уходит
+    только на docs.google.com. Закрытая таблица → понятная подсказка, как открыть доступ."""
+    import httpx
+    sheet_id = parse_sheet_id(url)
+    if not sheet_id:
+        raise SheetError("Это не ссылка на Google Таблицу. Скопируйте адрес из браузера: docs.google.com/spreadsheets/d/…")
+    gid = _GID_RE.search(url or "")
+    export = f"https://docs.google.com/spreadsheets/d/{sheet_id}/export?format=csv"
+    if gid:
+        export += f"&gid={gid.group(1)}"
+    closed = SheetError("Таблица закрыта. В Google Таблице нажмите «Настройки доступа» → «Все, у кого есть ссылка» → "
+                        "«Читатель» и вставьте ссылку ещё раз. Или скачайте её файлом (Файл → Скачать → Excel) и загрузите файл.")
+    try:
+        with httpx.Client(timeout=20.0, follow_redirects=True, max_redirects=5) as client:
+            r = client.get(export, headers={"User-Agent": "Mozilla/5.0 (Voksy catalog import)"})
+    except httpx.HTTPError:
+        raise SheetError("Google не ответил. Попробуйте ещё раз через минуту.")
+    host = (r.url.host or "").lower()
+    if not (host.endswith(".google.com") or host.endswith(".googleusercontent.com")):
+        raise closed
+    if r.status_code in (401, 403):
+        raise closed
+    if r.status_code == 404:
+        raise SheetError("Таблица не найдена. Проверьте ссылку.")
+    if r.status_code != 200:
+        raise SheetError("Google не отдал таблицу. Попробуйте ещё раз через минуту.")
+    ctype = (r.headers.get("content-type") or "").lower()
+    if "html" in ctype or (r.text or "").lstrip()[:15].lower().startswith(("<!doctype", "<html")):
+        raise closed   # вместо файла — страница входа в Google
+    if len(r.content) > IMPORT_FILE_MAX_BYTES:
+        raise SheetError("Таблица больше 5 МБ. Разбейте её на части.")
+    return _csv_rows(r.content.decode("utf-8-sig", errors="replace"))
+
+
+def import_catalog(db, agent, user_id, products: List[Dict[str, Any]], hide_missing: bool = True) -> Dict[str, int]:
+    """Создать или обновить позиции каталога из таблицы (services/catalog_import.apply). Ручные позиции не дублируются.
+    hide_missing=True (подключённая таблица, меню по ссылке): позиции прошлой загрузки, которых больше нет
+    в таблице, выключаются. False (вставка листа, файл): остаются — можно загружать меню частями."""
     from backend.services import catalog_import
-    res = catalog_import.apply(db, agent, user_id, products, source=CATALOG_SOURCE, hide_missing=True)
+    res = catalog_import.apply(db, agent, user_id, products, source=CATALOG_SOURCE, hide_missing=hide_missing)
     db.commit()
     return {"created": res["created"], "updated": res["updated"], "hidden": res["hidden"]}

@@ -1046,7 +1046,7 @@
     // Проверяем, что ID ассистента существует
     if (!ASSISTANT_ID) {
       widgetLog("[v4.0] Assistant ID not found. Please add data-assistantId attribute to the script tag.", 'error');
-      alert('WellcomeAI Widget Error: Assistant ID not found. Please check console for details.');
+      alert('Voksy AI: в коде виджета нет data-assistantId. Скопируйте код заново в кабинете.');
       return;
     }
 

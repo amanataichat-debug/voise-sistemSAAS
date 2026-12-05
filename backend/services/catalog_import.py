@@ -10,9 +10,11 @@
 Что понимает:
   • файл .xlsx / .xlsm (все листы), .csv / .tsv / .txt (разделитель «;», «,», табуляция;
     UTF-8 или Windows-1251); старый .xls / .ods — просим сохранить как .xlsx;
-  • ссылку на Google Таблицу: открытую «Всем, у кого есть ссылка» (скачиваем как .xlsx со
-    всеми листами), опубликованную в интернете (…/d/e/…/pubhtml) или закрытую, но с доступом
-    служебному адресу платформы (через Google Sheets API).
+  • ссылку на Google Таблицу: открытую «Всем, у кого есть ссылка» (без листа в ссылке — вся таблица
+    файлом .xlsx; с «#gid=…» — только этот лист, как у автообновления меню catalog_sync),
+    опубликованную в интернете (…/d/e/…/pubhtml) или закрытую, но с доступом служебному адресу
+    платформы (через Google Sheets API);
+  • вставку листа (Ctrl+A → Ctrl+C) — api/agent.py → /knowledge/products/import-table.
 
 Разбор (parse_sheets):
   • строка подписей колонок ищется в первых 20 строках («Название», «Наименование», «Товар»,
@@ -57,13 +59,14 @@ GOOGLE_TIMEOUT = 25
 FIELD_LABELS = {
     "title": "Название", "price": "Цена", "old_price": "Цена до скидки", "collection": "Коллекция",
     "sizes": "Размеры", "stock_qty": "Количество", "in_stock": "Наличие", "body": "Описание",
-    "keywords": "Ключевые слова", "photo": "Фото", "duration_min": "Длительность",
+    "keywords": "Ключевые слова", "photo": "Фото", "duration_min": "Длительность", "stop": "Стоп-лист",
 }
 
 _GENERIC_SHEET_RE = re.compile(r"^(лист|sheet|page|страница|барак|таблица|list|data|прайс|прайс-лист|price|pricelist)\s*\d*$",
                                re.IGNORECASE)
 _TOTAL_RE = re.compile(r"^(итого|всего|total|сумма|жалпы)\b", re.IGNORECASE)
 _PUB_RE = re.compile(r"/spreadsheets/d/e/([a-zA-Z0-9_-]{20,})")
+_GID_RE = re.compile(r"[#?&]gid=(\d+)")
 _LETTER_RE = re.compile(r"[A-Za-zА-Яа-яЁёӨөҮүҢң]")
 
 
@@ -185,6 +188,11 @@ def _http_get(url: str) -> Tuple[int, str, bytes]:
             return r.status_code, r.headers.get("content-type", ""), b"".join(chunks)
 
 
+def _looks_html(body: bytes) -> bool:
+    head = body[:512].lstrip().lower()
+    return head.startswith(b"<!doctype") or head.startswith(b"<html")
+
+
 def _closed_text() -> str:
     email = sl.service_account_email()
     tail = (f" Или добавьте адрес {email} в «Настройки доступа» как читателя." if email else "")
@@ -203,8 +211,29 @@ def fetch_google(url: str) -> Tuple[str, List[Tuple[str, List[List[str]]]]]:
         if url.startswith(("http://", "https://")):
             raise SheetError("Пока понимаем ссылки Google Таблиц. Файл Excel загрузите кнопкой «Выбрать файл».")
         raise SheetError("Не похоже на ссылку на Google Таблицу.")
-    export = (f"https://docs.google.com/spreadsheets/d/e/{pub.group(1)}/pub?output=xlsx" if pub
-              else f"https://docs.google.com/spreadsheets/d/{sid}/export?format=xlsx")
+    # Лист в ссылке (…#gid=123) — читаем только его: так понимает ссылку и автообновление меню
+    # (catalog_sync), «что открыто по ссылке, то и загрузится». Без gid («Копировать ссылку» в окне
+    # доступа) — вся таблица файлом .xlsx, каждый лист с позициями — своя коллекция.
+    gm = _GID_RE.search(url)
+    gid = gm.group(1) if gm else None
+    if gid is not None and not pub:
+        # тот же путь, что у загрузки меню (sheets_leads.fetch_public_sheet): CSV листа, проверка хоста,
+        # страница входа Google = «таблица закрыта»
+        try:
+            return "Google Таблица", [("Google Таблица", sl.fetch_public_sheet(url))]
+        except SheetError as e:
+            if sl.service_account_email():
+                try:
+                    info = sl.check_access(sid)
+                    return info.get("title") or "Google Таблица", sl.read_all_sheets(sid, gid=gid)
+                except Exception as e2:
+                    logger.info(f"[CAT-IMPORT] служебный доступ к таблице не подошёл: {e2}")
+            raise e
+    if pub:
+        export = (f"https://docs.google.com/spreadsheets/d/e/{pub.group(1)}/pub?gid={gid}&single=true&output=csv" if gid
+                  else f"https://docs.google.com/spreadsheets/d/e/{pub.group(1)}/pub?output=xlsx")
+    else:
+        export = f"https://docs.google.com/spreadsheets/d/{sid}/export?format=xlsx"
     try:
         status, _ctype, body = _http_get(export)
     except SheetError:
@@ -214,13 +243,15 @@ def fetch_google(url: str) -> Tuple[str, List[Tuple[str, List[List[str]]]]]:
         status, body = 0, b""
     if status == 200 and body[:4] == b"PK\x03\x04":
         return "Google Таблица", _read_xlsx(body)
+    if status == 200 and gid is not None and body and not _looks_html(body):
+        return "Google Таблица", [("Google Таблица", _read_csv(body)[0][1])]
     if status == 404 and pub:
         raise SheetError("Таблица не найдена. Проверьте ссылку.")
     # Закрытая таблица: может, её уже открыли служебному адресу (подключали в настройках)
     if sid and sl.service_account_email():
         try:
             info = sl.check_access(sid)
-            return info.get("title") or "Google Таблица", sl.read_all_sheets(sid)
+            return info.get("title") or "Google Таблица", sl.read_all_sheets(sid, gid=gid)
         except SheetError as e:
             logger.info(f"[CAT-IMPORT] служебный доступ к таблице не подошёл: {e}")
         except Exception as e:
@@ -297,7 +328,7 @@ def _guess_columns(rows: List[List[str]]) -> Dict[str, int]:
     return cols
 
 
-def _parse_sheet(title: str, rows: List[List[str]]) -> Dict[str, Any]:
+def _parse_sheet(title: str, rows: List[List[str]], allow_guess: bool = True) -> Dict[str, Any]:
     """Один лист → позиции с коллекцией из колонки или строк-заголовков (без названия листа)."""
     info: Dict[str, Any] = {"title": title, "products": [], "columns": [], "extra": [], "guessed": False, "skipped": None}
     if not any(rows):
@@ -305,7 +336,7 @@ def _parse_sheet(title: str, rows: List[List[str]]) -> Dict[str, Any]:
         return info
     header_idx, cols = _find_header(rows)
     if header_idx < 0:
-        cols = _guess_columns(rows)
+        cols = _guess_columns(rows) if allow_guess else {}
         if not cols:
             info["skipped"] = "не нашли колонку с названием"
             return info
@@ -365,7 +396,12 @@ def _parse_sheet(title: str, rows: List[List[str]]) -> Dict[str, Any]:
 
 def parse_sheets(sheets: List[Tuple[str, List[List[str]]]]) -> Dict[str, Any]:
     """Листы → позиции с коллекциями + сводка для предпросмотра. SheetError, если позиций нет."""
-    parsed = [_parse_sheet(t, rows) for t, rows in sheets[:MAX_SHEETS] if t != sl.LEADS_SHEET_TITLE]
+    sheets = [(t, rows) for t, rows in sheets[:MAX_SHEETS] if t != sl.LEADS_SHEET_TITLE]
+    # Колонки «на глаз» угадываем, только если ни на одном листе нет подписей: иначе лист «Заказы»
+    # или «Расчёты» рядом с прайсом превратился бы в позиции каталога.
+    parsed = [_parse_sheet(t, rows, allow_guess=False) for t, rows in sheets]
+    if not any(p["products"] for p in parsed):
+        parsed = [_parse_sheet(t, rows, allow_guess=True) for t, rows in sheets]
     with_items = [s for s in parsed if s["products"]]
     use_sheet_names = len(with_items) > 1
     products: List[Dict[str, Any]] = []

@@ -276,6 +276,8 @@ check("короткий пароль — отказ", r.status_code == 400)
 
 # — кабинет мастера: команда —
 day = (bs.to_local(bs.now_utc()).date() + timedelta(days=1))
+while day.weekday() == 6:        # у мастеров по умолчанию воскресенье — выходной (тест падал по субботам)
+    day += timedelta(days=1)
 start = datetime.combine(day, datetime.min.time()).replace(hour=11, tzinfo=bs.BISHKEK)
 SENT.clear()
 for rid, hh in ((m2["id"], 11), (m2["id"], 14), (m3["id"], 12)):

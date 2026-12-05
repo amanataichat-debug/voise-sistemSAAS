@@ -59,11 +59,11 @@ class FindProductsFunction(FunctionBase):
                 },
                 "max_price": {
                     "type": "number",
-                    "description": "Максимальная цена, если клиент назвал бюджет",
+                    "description": "Максимальная цена, ТОЛЬКО если клиент назвал бюджет; иначе не передавай",
                 },
                 "min_price": {
                     "type": "number",
-                    "description": "Минимальная цена, если клиент задал нижнюю границу",
+                    "description": "Минимальная цена, только если клиент задал нижнюю границу; иначе не передавай",
                 },
                 "limit": {
                     "type": "integer",
@@ -87,10 +87,12 @@ class FindProductsFunction(FunctionBase):
         assistant_config = context.get("assistant_config")
 
         def _num(value):
+            # 0 = поле не задано: бэкенд делегирования шлёт max_price: 0 (звонок d639b60a, 05.12.2026)
             try:
-                return float(value) if value is not None else None
+                num = float(value) if value is not None and value != "" else None
             except (TypeError, ValueError):
                 return None
+            return num if num is not None and num > 0 else None
 
         from backend.db.session import SessionLocal
         from backend.services import agent_knowledge_service as kb

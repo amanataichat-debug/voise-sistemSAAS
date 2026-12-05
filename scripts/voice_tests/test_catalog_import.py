@@ -139,6 +139,12 @@ check("список одних названий → позиции", [p["title"]
       names["products"])
 check("без цен — предупреждение", any("ценой не нашли" in w for w in ci.summary(names)["warnings"]))
 
+# Лист «Заказы» без подписей рядом с прайсом — не позиции (угадывание только когда подписей нет нигде)
+mixed = ci.parse_sheets([("Прайс", [["Название", "Цена"], ["Стрижка", "800"]]),
+                         ("Заказы", [["Айбек", "1200"], ["Нурлан", "800"], ["Айгерим", "500"]])])
+check("лист без подписей рядом с прайсом — пропущен", [p["title"] for p in mixed["products"]] == ["Стрижка"],
+      [p["title"] for p in mixed["products"]])
+
 check("старый .xls — понятная просьба", "xlsx" in err(ci.read_file, "old.xls", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"0" * 100))
 check("пустой файл", "пустой" in err(ci.read_file, "a.csv", b""))
 check("битый .xlsx", "Excel" in err(ci.read_file, "a.xlsx", b"PK\x03\x04garbage"))
@@ -164,9 +170,21 @@ def fake_get(body, status=200):
 
 ID = "1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-xy"
 ci._http_get = fake_get(shop)
-title, gs = ci.fetch_google(f"https://docs.google.com/spreadsheets/d/{ID}/edit#gid=0")
-check("ссылка открыта всем: скачали как xlsx со всеми листами", calls[-1].endswith(f"/d/{ID}/export?format=xlsx")
+title, gs = ci.fetch_google(f"https://docs.google.com/spreadsheets/d/{ID}/edit?usp=sharing")
+check("ссылка без листа: вся таблица файлом xlsx, все листы", calls[-1].endswith(f"/d/{ID}/export?format=xlsx")
       and len(gs) == 2, calls[-1])
+_real_fetch = sl.fetch_public_sheet
+sl.fetch_public_sheet = lambda u: (calls.append("csv:" + u) or [["Название", "Цена", "Стоп-лист"], ["Филадельфия", "450", ""],
+                                                                 ["Калифорния", "390", "да"]])
+title, gs = ci.fetch_google(f"https://docs.google.com/spreadsheets/d/{ID}/edit#gid=123")
+pp1 = ci.parse_sheets(gs)["products"]
+check("ссылка с #gid: только этот лист — тем же путём, что загрузка меню (fetch_public_sheet)",
+      calls[-1].endswith("#gid=123") and calls[-1].startswith("csv:") and [p["title"] for p in pp1] == ["Филадельфия", "Калифорния"],
+      calls[-1])
+sl.fetch_public_sheet = _real_fetch
+check("«Стоп-лист»: отметка — нет в наличии, и наличие обновится при повторе",
+      pp1[0]["in_stock"] is True and pp1[1]["in_stock"] is False and "in_stock" in pp1[1]["fields"], pp1[1])
+ci._http_get = fake_get(shop)
 ci.fetch_google("https://docs.google.com/spreadsheets/d/e/2PACX-1vAbCdEfGhIjKlMnOpQrStUv/pubhtml")
 check("опубликованная таблица → pub?output=xlsx", calls[-1].endswith("/d/e/2PACX-1vAbCdEfGhIjKlMnOpQrStUv/pub?output=xlsx"), calls[-1])
 ci._http_get = fake_get(b"<!doctype html><html>Sign in</html>")
@@ -278,11 +296,32 @@ else:
 
     # Ссылка (без файла)
     ci._http_get = fake_get(xlsx([("Лист1", [["Название", "Цена"], ["Шарф норка", 3500]])]))
-    r = cl.post("/api/agent/knowledge/import", data={"url": f"https://docs.google.com/spreadsheets/d/{ID}/edit"})
+    r = cl.post("/api/agent/knowledge/import", data={"url": f"https://docs.google.com/spreadsheets/d/{ID}/edit",
+                                                     "auto_sync": "true"})
     db.expire_all()
     s_ = db.query(E).filter(E.agent_config_id == ag.id, E.title == "Шарф норка").first()
     check("ссылка: позиция загрузилась, источник google_sheet", r.status_code == 200 and s_
           and s_.attributes.get("_source") == "google_sheet", r.text[:200])
+    db.refresh(ag)
+    check("ссылка + «обновлять само»: ссылка запомнена для автообновления меню",
+          (ag.catalog_sync or {}).get("on") is True and "spreadsheets" in (ag.catalog_sync or {}).get("url", ""), ag.catalog_sync)
+    # автообновление тем же разбором: позиция из ссылки не задваивается
+    from backend.services import catalog_sync
+    res_sync = catalog_sync.sync_one(db, ag)
+    db.expire_all()
+    check("автообновление меню: тем же разбором, без дублей", not res_sync.get("error")
+          and db.query(E).filter(E.agent_config_id == ag.id, E.title == "Шарф норка").count() == 1, res_sync)
+    # прежние адреса окна (старые вкладки браузера) — тем же разбором
+    r = cl.post("/api/agent/knowledge/products/import-table",
+                json={"text": "Название\tЦена\nРоллы\nФиладельфия\t450\nЗапечённая\t520\n"})
+    db.expire_all()
+    f_ = db.query(E).filter(E.agent_config_id == ag.id, E.title == "Филадельфия").first()
+    check("вставка листа: строка «Роллы» стала разделом, а не позицией", r.status_code == 200 and f_
+          and f_.collection == "Роллы" and not db.query(E).filter(E.agent_config_id == ag.id, E.title == "Роллы").count(),
+          r.text[:200])
+    r = cl.post("/api/agent/knowledge/products/import-file",
+                files={"file": ("m.csv", "Название;Цена\nГёдза;300\n".encode("utf-8"), "text/csv")})
+    check("import-file (прежний адрес) работает", r.status_code == 200 and r.json().get("created") == 1, r.text[:200])
     ci._http_get = fake_get(b"<html>login</html>")
     r = cl.post("/api/agent/knowledge/import/preview", data={"url": f"https://docs.google.com/spreadsheets/d/{ID}/edit"})
     check("закрытая ссылка — 400 с подсказкой", r.status_code == 400 and "Все, у кого есть ссылка" in r.text, r.text[:200])

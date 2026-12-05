@@ -4,6 +4,7 @@
   create_order  — оформить заказ клиента (позиции из каталога, размер/цвет, доставка или самовывоз)
   list_orders   — заказы клиента (в переписке) или открытые / за сегодня (владельцу)
   update_order  — клиент меняет адрес/время или отменяет; владелец ещё и меняет статус
+  check_order_receipt — клиент прислал чек оплаты по QR: сверка кодом (order_payment)
 
 Даются агенту, только если у владельца включён модуль «Заказы» (профиль бизнеса). В разборе
 переписки бот работает ТОЛЬКО с заказами клиента, чьё обращение разбирает, и не меняет статус
@@ -22,7 +23,7 @@ from backend.services import order_service as osvc
 
 logger = logging.getLogger(__name__)
 
-TOOL_NAMES = {"create_order", "list_orders", "update_order"}
+TOOL_NAMES = {"create_order", "list_orders", "update_order", "check_order_receipt"}
 
 TOOLS = [
     {
@@ -57,8 +58,13 @@ TOOLS = [
                 "payment_method": {"type": "string", "enum": ["cash", "card", "transfer", "qr"], "description": "Как клиент будет платить, если сказал"},
                 "client_name": {"type": "string", "description": "Имя клиента, если карточки нет"},
                 "client_phone": {"type": "string", "description": "Телефон клиента для курьера, если клиент дал"},
-                "note": {"type": "string", "description": "Комментарий к заказу (пожелания клиента)"},
+                "note": {"type": "string", "description": "Пожелания клиента к заказу словами клиента: без соуса, не острое, "
+                                                          "без лука, соус отдельно, приборы на сколько человек, домофон, "
+                                                          "подъезд — всё, что важно кухне и курьеру"},
                 "agent_contact_id": {"type": "string", "description": "Клиент (карточка CRM). В переписке — текущий клиент"},
+                "repeat_last": {"type": "boolean", "description": "Клиент хочет «как в прошлый раз»: позиции, адрес, оплата и "
+                                                                  "пожелания возьмутся из его последнего заказа; items — только "
+                                                                  "добавки (можно пусто)"},
             },
             "required": ["items"],
         },
@@ -103,13 +109,24 @@ TOOLS = [
     },
 ]
 
+from backend.services import order_payment as _order_payment  # noqa: E402
+
+TOOLS.append(_order_payment.TOOL)
+
 PROMPT_BLOCK = (
     "\n\n## Заказы\n"
     "Клиент хочет купить: найди позицию (find_products), уточни размер/цвет и количество, если они есть у позиции, "
     "спроси доставку или самовывоз (адрес и удобное время). Повтори заказ одной строкой с суммой и после «да» клиента "
     "оформи create_order, затем назови номер заказа и сумму одной фразой. Не оформляй без согласия и не продавай то, "
     "чего нет в наличии, — предложи похожее. «Где мой заказ?» — list_orders. Клиент меняет адрес, время или отменяет — "
-    "update_order. Подтверждает, собирает и отправляет заказ магазин; клиенту об этом придёт сообщение."
+    "update_order. Подтверждает, собирает и отправляет заказ магазин; клиенту об этом придёт сообщение. "
+    "Всё, что клиент попросил к заказу (без соуса, не острое, без лука, приборы, домофон), запиши в note — "
+    "владелец и кухня видят это в заказе. «Как в прошлый раз» / «то же самое» — create_order с repeat_last=true "
+    "(перед этим назови, что было в прошлом заказе, — list_orders).\n"
+    "Оплата по QR или переводом: create_order с payment_method qr (или transfer) вернёт pay — сразу отправь QR "
+    "файлом с подписью pay.caption (подпись и есть сообщение об оплате). Клиент прислал чек — check_order_receipt "
+    "(file_id чека): получателя, сумму и дату сверит код; ok — поблагодари и скажи, что заказ передан в работу, "
+    "не сошлось — мягко назови причину и попроси верный чек. Реквизиты не придумывай — только QR и текст из pay."
 )
 
 
@@ -160,10 +177,21 @@ def _find_order(db: Session, user, args: Dict[str, Any], context: Dict[str, Any]
     return rows[0]
 
 
+def _lang(db: Session, contact_id) -> str:
+    if not contact_id:
+        return "ru"
+    try:
+        from backend.services.automations import client_lang
+        return client_lang(db, contact_id)
+    except Exception:
+        db.rollback()
+        return "ru"
+
+
 def _short(o, titles) -> Dict[str, Any]:
     d = osvc.order_to_dict(o, titles)
     return {k: d[k] for k in ("number", "label", "status", "status_title", "items_text", "total", "delivery_type",
-                              "address", "delivery_when", "created_label", "client_name", "paid")}
+                              "address", "delivery_when", "created_label", "client_name", "paid", "payment_title")}
 
 
 async def execute(tool_name: str, args: Dict[str, Any], context: Dict[str, Any], db: Session) -> str:
@@ -187,6 +215,17 @@ async def execute(tool_name: str, args: Dict[str, Any], context: Dict[str, Any],
                 if not it.get("entry_id") and len(t) == 36 and t.count("-") == 4:
                     it["entry_id"], it["title"] = t, None
             channel = (context.get("call_direction") or "").replace("_inbound", "").replace("_outbound", "") or None
+            if args.get("repeat_last"):
+                from backend.models.agent_contact import AgentContact
+                cid = _contact_for(context, args)
+                import uuid as _uuid
+                try:
+                    contact = (db.query(AgentContact).filter(AgentContact.id == _uuid.UUID(str(cid)),
+                                                             AgentContact.user_id == user.id).first() if cid else None)
+                except (ValueError, TypeError):
+                    contact = None
+                items, args, _last = osvc.apply_repeat(db, user.id, args, items, contact=contact,
+                                                       phone=args.get("client_phone"))
             o = osvc.create_order(db, user, items=items, contact_id=_contact_for(context, args),
                                   client_name=args.get("client_name"), client_phone=args.get("client_phone"),
                                   delivery_type=args.get("delivery_type") or "delivery", address=args.get("address"),
@@ -196,9 +235,15 @@ async def execute(tool_name: str, args: Dict[str, Any], context: Dict[str, Any],
             if postcall:
                 osvc.schedule(osvc.notify_owner_new_order(user.id, o.id))
             d = _short(o, titles)
-            return json.dumps({"ok": True, "order": d,
-                               "say": f"Заказ {d['label']} оформлен: {d['items_text']}, сумма {osvc.money(o.total)}"},
-                              ensure_ascii=False)
+            out = {"ok": True, "order": d,
+                   "say": f"Заказ {d['label']} оформлен: {d['items_text']}, сумма {osvc.money(o.total)}"}
+            pay = _order_payment.pay_block(db, user.id, o, _lang(db, o.contact_id))
+            if pay:
+                out["pay"] = pay
+                if pay.get("waits_payment"):
+                    out["say"] = (f"Заказ {d['label']} на {osvc.money(o.total)} ждёт оплату — на кухню и в доставку "
+                                  "уйдёт после проверки чека")
+            return json.dumps(out, ensure_ascii=False)
         if tool_name == "list_orders":
             cid = _contact_for(context, args) if (postcall or args.get("agent_contact_id")) else None
             since = until = None
@@ -207,7 +252,17 @@ async def execute(tool_name: str, args: Dict[str, Any], context: Dict[str, Any],
                 since, until = _period(args.get("period"))
             rows, total = osvc.list_orders(db, user.id, status=args.get("status") or (None if cid or since else "open"),
                                            contact_id=cid, since=since, until=until, limit=10)
-            return json.dumps({"ok": True, "total": total, "orders": [_short(o, titles) for o in rows]}, ensure_ascii=False)
+            out_rows = []
+            for o in rows:
+                d = _short(o, titles)
+                if cid:
+                    pay = _order_payment.pay_block(db, user.id, o, _lang(db, o.contact_id))
+                    if pay:
+                        d["pay"] = pay   # заказ ждёт оплату по QR: QR и подпись — если клиент ещё не платил
+                out_rows.append(d)
+            return json.dumps({"ok": True, "total": total, "orders": out_rows}, ensure_ascii=False)
+        if tool_name == "check_order_receipt":
+            return _order_payment.run(db, user, args, context)
         if tool_name == "update_order":
             o = _find_order(db, user, args, context)
             if args.get("status"):

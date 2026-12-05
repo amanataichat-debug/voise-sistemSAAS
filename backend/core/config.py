@@ -316,9 +316,10 @@ class Settings(BaseSettings):
     ELEVEN_TEXT_LLM_PROVIDER: str = os.getenv("ELEVEN_TEXT_LLM_PROVIDER", "openrouter").strip().lower()
     ELEVEN_TEXT_LLM_ROUTE: str = os.getenv("ELEVEN_TEXT_LLM_ROUTE", "together")
 
-    # Google Gemini Live — голосовой транспорт Gemini-ассистентов (backend/websockets/gemini_client.py).
-    # Ключ — у владельца ассистента (user.google_api_key / gemini). Только быстрая модель без thinking.
-    GEMINI_LIVE_MODEL: str = os.getenv("GEMINI_LIVE_MODEL", "gemini-3.8-live")
+    # Google Gemini Live — голосовой транспорт (backend/websockets/gemini_client.py): движок Voksy Live Go карточек,
+    # голосовой помощник владельца, демо-бот. С 03.12.2026 — Gemini 4 Live (не открылась на ключе → gemini-3.8-live).
+    # Старые Gemini-ассистенты (не карточки) остаются на gemini-3.8-live. Рассуждения 4 Live — GEMINI_4_THINKING_LEVEL.
+    GEMINI_LIVE_MODEL: str = os.getenv("GEMINI_LIVE_MODEL", "gemini-4-live")
     # Серверный ключ Google AI Studio: карточки ElevenLabs с движком «Gemini Live» говорят на нём
     # (если ключа нет — берётся gemini_api_key владельца)
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")

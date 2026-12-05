@@ -478,16 +478,23 @@
 .st-imp-modes .select-native { max-width: 220px; }
 .st-imp-modes .input { max-width: 240px; }
 .st-imp-table { border: 1px solid var(--vf-border); border-radius: var(--vf-r-md); overflow: hidden; }
-.st-imp-row { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.2fr); gap: 10px; padding: 8px 12px; font-size: 13px; border-top: 1px solid var(--vf-border); }
-.st-imp-row.head { border-top: 0; background: var(--vf-surface-2); font-weight: 600; color: var(--vf-text-3); font-size: 12px; }
-.st-imp-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.st-imp-row small { display: block; color: var(--vf-text-3); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.st-imp-row s { color: var(--vf-text-4); font-size: 11.5px; }
+.st-impt-row { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.2fr); gap: 10px; padding: 8px 12px; font-size: 13px; border-top: 1px solid var(--vf-border); }
+.st-impt-row.head { border-top: 0; background: var(--vf-surface-2); font-weight: 600; color: var(--vf-text-3); font-size: 12px; }
+.st-impt-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.st-impt-row small { display: block; color: var(--vf-text-3); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.st-impt-row s { color: var(--vf-text-4); font-size: 11.5px; }
 .st-imp-hide { margin-top: 14px; font-size: 13px; color: var(--vf-text-2); }
+.st-imp-paste { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; padding: 10px 14px; border: 1px solid var(--vf-border); border-radius: var(--vf-r-md); font-size: 13px; color: var(--vf-text-2); }
+.st-imp-paste .ic { width: 16px; height: 16px; color: var(--vf-accent); vertical-align: -3px; margin-right: 6px; }
+.st-imp-link .st-imp-sync { margin-top: 2px; }
+.st-imp-syncstate .err { color: #b42318; flex-basis: 100%; }
+.st-imp-syncstate .acts { display: inline-flex; gap: 6px; }
+.st-imp-sec + .st-note, .st-imp-table + .st-note { margin-top: 12px; }
+.st-note .ic { width: 14px; height: 14px; vertical-align: -2px; }
 @media (max-width: 760px) {
   .st-imp-ways { grid-template-columns: 1fr; }
-  .st-imp-row { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); }
-  .st-imp-row > span:nth-child(3), .st-imp-row > span:nth-child(4) { display: none; }
+  .st-impt-row { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); }
+  .st-impt-row > span:nth-child(3), .st-impt-row > span:nth-child(4) { display: none; }
   .st-imp-modes .select-native, .st-imp-modes .input { max-width: none; width: 100%; }
 }
 
@@ -699,3 +706,17 @@
 .cs-debtrow > b { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .cs-debtrow .btn { flex: none; }
 @media (max-width: 760px) { .cs-debtrow { flex-wrap: wrap; } .cs-debtrow .btn { width: 100%; justify-content: center; } }
+
+/* Загрузка каталога / меню из таблицы (05.12.2026): файл, ссылка на Google Таблицу, вставка */
+/* Окно загрузки из таблицы — стили выше (.st-imp-ways, .st-imp-drop…); здесь — пустой каталог и автообновление */
+.st-catempty .btn .ic, .st-catempty .btn svg { width: 16px; height: 16px; color: currentColor; }
+/* Меню по ссылке обновляется само (05.12.2026) */
+.st-imp-sync { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; cursor: pointer; }
+.st-imp-sync input { width: 16px; height: 16px; }
+.st-imp-synchint { font-size: 12px; color: var(--vf-text-3); }
+.st-imp-syncstate { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12.5px; }
+.st-imp-syncstate:empty { display: none; }
+.st-imp-syncstate .ok { display: inline-flex; align-items: center; gap: 4px; color: #15803d; }
+.st-imp-syncstate .ok svg { width: 14px; height: 14px; }
+.st-imp-syncstate .err { color: #b91c1c; flex-basis: 100%; }
+.st-imp-syncstate .acts { display: inline-flex; gap: 4px; }
