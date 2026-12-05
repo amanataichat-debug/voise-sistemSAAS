@@ -101,6 +101,10 @@ class SettingsIn(BaseModel):
     free_delivery_from: Optional[float] = None
     pickup_address: Optional[str] = Field(None, max_length=400)
     payment_note: Optional[str] = Field(None, max_length=400)
+    # 05.12.2026: «Условия доставки» в окне были, а сервер поле не принимал — оно молча не сохранялось
+    delivery_note: Optional[str] = Field(None, max_length=400)
+    min_order: Optional[float] = None
+    delivery_zones: Optional[List[Dict[str, Any]]] = None
 
 
 def _out(db: Session, user: User, o) -> Dict[str, Any]:

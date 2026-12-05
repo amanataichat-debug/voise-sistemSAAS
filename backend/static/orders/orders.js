@@ -26,6 +26,25 @@
   function isPhone() { return window.matchMedia && window.matchMedia('(max-width: 760px)').matches; }
   function todayKey() { return new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Bishkek' }).format(new Date()); }
   function dayKey(iso) { return iso ? new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Bishkek' }).format(new Date(iso)) : ''; }
+  // Зона доставки по адресу — как на сервере (order_service.zone_for): слово зоны с начала слова в адресе
+  function zoneFor(addr) {
+    var a = String(addr || '').toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim();
+    if (!a) return null;
+    var zones = (st.settings && st.settings.delivery_zones) || [];
+    for (var i = 0; i < zones.length; i++) {
+      var ws = zones[i].words || [];
+      for (var j = 0; j < ws.length; j++) {
+        var w = String(ws[j] || '').toLowerCase().replace(/ё/g, 'е').replace(/\s+/g, ' ').trim();
+        if (!w) continue;
+        var k = a.indexOf(w);
+        while (k >= 0) {
+          if (k === 0 || !/[0-9a-zа-яңөү]/.test(a.charAt(k - 1))) return zones[i];
+          k = a.indexOf(w, k + 1);
+        }
+      }
+    }
+    return null;
+  }
   function nextLabel(o) {
     var n = o.next_status;
     if (!n) return '';
@@ -717,12 +736,17 @@
       var sub = form.lines.reduce(function (a, l) { return a + (Number(l.price) || 0) * (Number(l.qty) || 1); }, 0);
       var fee = 0;
       if (form.delivery_type === 'delivery') {
-        fee = Number(st.settings.delivery_fee) || 0;
+        var zn = zoneFor((S.$('#od-faddr', el) || {}).value);
+        fee = zn ? (Number(zn.fee) || 0) : (Number(st.settings.delivery_fee) || 0);
         var free = Number(st.settings.free_delivery_from) || 0;
         if (free && sub >= free) fee = 0;
         if (!isNew) fee = o.delivery_type === 'delivery' ? (o.delivery_fee || 0) : fee;
       }
-      S.$('#od-tsub', el).textContent = form.lines.length ? 'Товары ' + money(sub) + (fee ? ' + доставка ' + money(fee) : '') : 'Добавьте позиции';
+      var minOrder = Number(st.settings.min_order) || 0;
+      S.$('#od-tsub', el).textContent = form.lines.length ? 'Товары ' + money(sub) + (fee ? ' + доставка ' + money(fee) : '') +
+        (zn ? ' · зона «' + zn.name + '»' + (zn.eta ? ', ' + zn.eta : '') : '') +
+        (form.delivery_type === 'delivery' && minOrder && sub < minOrder ? ' · до минимального заказа не хватает ' + money(minOrder - sub) : '')
+        : 'Добавьте позиции';
       S.$('#od-ttotal', el).textContent = money(sub + fee);
       var save = S.$('#od-save', el);
       if (isNew) save.textContent = form.lines.length ? 'Оформить заказ · ' + money(sub + fee) : 'Оформить заказ';
@@ -776,6 +800,8 @@
     S.$$('[data-fdt]', el).forEach(function (b) { b.addEventListener('click', function () { form.delivery_type = b.dataset.fdt; syncChips(); }); });
     S.$$('[data-fpm]', el).forEach(function (b) { b.addEventListener('click', function () { form.payment_method = form.payment_method === b.dataset.fpm ? null : b.dataset.fpm; syncChips(); }); });
     S.$$('[data-when]', el).forEach(function (b) { b.addEventListener('click', function () { S.$('#od-fwhen', el).value = b.dataset.when; }); });
+    var faddr = S.$('#od-faddr', el);
+    if (faddr) faddr.addEventListener('input', S.debounce(totals, 250));
     if (isNew) syncChips();
     drawLines();
 
@@ -816,23 +842,51 @@
   }
 
   // ── настройки (владелец) ──────────────────────────────────────────────────
+  function zoneRow(z) {
+    z = z || {};
+    return '<div class="od-zone">' +
+      '<input class="input" data-z="name" placeholder="Зона: Джал" value="' + esc(z.name || '') + '">' +
+      '<input class="input" data-z="words" placeholder="Районы и улицы через запятую: Джал, Асанбай, 12 мкр" value="' + esc((z.words || []).join(', ')) + '">' +
+      '<input class="input" data-z="fee" inputmode="decimal" placeholder="Цена, сом" value="' + esc(z.fee != null && z.name ? z.fee : '') + '">' +
+      '<input class="input" data-z="eta" placeholder="Время: 40–60 мин" value="' + esc(z.eta || '') + '">' +
+      '<button type="button" class="btn btn-ghost btn-icon btn-sm" data-zdel aria-label="Убрать зону">' + icon('x') + '</button></div>';
+  }
   function settingsDialog() {
     var c = st.settings || {};
-    var d = S.dialog({ title: 'Настройки заказов',
+    var zones = (c.delivery_zones || []);
+    var d = S.dialog({ title: 'Настройки заказов', size: 'lg',
       body: '<label class="st-switch-row" style="display:flex;gap:12px;align-items:flex-start;justify-content:space-between;margin-bottom:14px">' +
-        '<span><b>Сообщать клиенту о заказе</b><br><span class="hint">«Заказ № … принят», «готов, можно забирать», «передан курьеру» — в мессенджер, где клиент писал</span></span>' +
+        '<span><b>Сообщать клиенту о заказе</b><br><span class="hint">Чек «заказ принят», «уже в пути», «готов — можно забирать», «приятного аппетита» — в мессенджер, где клиент писал</span></span>' +
         '<span class="switch"><input type="checkbox" id="os-notify"' + (c.notify_client !== false ? ' checked' : '') + '><span class="track"></span></span></label>' +
-        '<div class="grid2" style="display:grid;grid-template-columns:1fr 1fr;gap:0 12px">' +
+        '<div class="od-set-grid">' +
         '<div class="field"><label class="label" for="os-fee">Доставка, сом</label><input class="input" id="os-fee" inputmode="decimal" value="' + esc(c.delivery_fee || '') + '" placeholder="0 — бесплатно"></div>' +
-        '<div class="field"><label class="label" for="os-free">Бесплатно от суммы, сом</label><input class="input" id="os-free" inputmode="decimal" value="' + esc(c.free_delivery_from || '') + '" placeholder="Не нужно — пусто"></div></div>' +
+        '<div class="field"><label class="label" for="os-free">Бесплатно от суммы, сом</label><input class="input" id="os-free" inputmode="decimal" value="' + esc(c.free_delivery_from || '') + '" placeholder="Не нужно — пусто"></div>' +
+        '<div class="field"><label class="label" for="os-min">Минимальный заказ на доставку</label><input class="input" id="os-min" inputmode="decimal" value="' + esc(c.min_order || '') + '" placeholder="Нет — пусто"></div></div>' +
+        '<div class="field"><label class="label">Зоны доставки — своя цена и время по району</label>' +
+        '<div class="od-zones" id="os-zones">' + zones.map(zoneRow).join('') + '</div>' +
+        '<button type="button" class="btn btn-sm" id="os-zadd">' + icon('plus') + '<span>Добавить зону</span></button>' +
+        '<div class="hint">Агент узнаёт район по адресу клиента и сам называет цену и время доставки. Адрес не попал ни в одну зону — цена «Доставка, сом» выше.</div></div>' +
         '<div class="field"><label class="label" for="os-dnote">Условия доставки (если цену доставки считает не кафе)</label><input class="input" id="os-dnote" value="' + esc(c.delivery_note || '') + '" placeholder="Яндекс Доставка, оплачивается курьеру отдельно"><div class="hint">Агент назовёт это клиенту вместо «доставка бесплатно». Оставьте пустым, если доставка бесплатная или с ценой выше.</div></div>' +
         '<div class="field"><label class="label" for="os-pickup">Адрес самовывоза</label><input class="input" id="os-pickup" value="' + esc(c.pickup_address || '') + '" placeholder="Бишкек, ул. Киевская 95, ТЦ «Ала-Тоо», 2 этаж"></div>' +
         '<div class="field"><label class="label" for="os-pay">Как оплатить (уйдёт клиенту в сообщении «заказ принят»)</label><textarea class="textarea" id="os-pay" rows="2" placeholder="Перевод на Mbank +996 700 …, получатель Айгерим Т.">' + esc(c.payment_note || '') + '</textarea></div>',
       foot: '<button class="btn" type="button" data-c>Отмена</button><button class="btn btn-primary" type="button" data-ok>Сохранить</button>' });
+    var box = S.$('#os-zones', d.el);
+    function bindDel() { S.$$('[data-zdel]', box).forEach(function (b) { b.onclick = function () { b.parentNode.remove(); }; }); }
+    bindDel();
+    S.$('#os-zadd', d.el).addEventListener('click', function () {
+      box.insertAdjacentHTML('beforeend', zoneRow(null)); bindDel();
+      var last = box.lastElementChild; if (last) last.querySelector('input').focus();
+    });
     S.$('[data-c]', d.el).addEventListener('click', d.close);
     S.$('[data-ok]', d.el).addEventListener('click', function () {
       var num = function (id) { var v = parseFloat(String(S.$(id, d.el).value).replace(',', '.')); return isNaN(v) ? 0 : v; };
+      var zs = S.$$('.od-zone', box).map(function (row) {
+        var g = function (k) { return (row.querySelector('[data-z="' + k + '"]') || {}).value || ''; };
+        var fee = parseFloat(g('fee').replace(',', '.'));
+        return { name: g('name').trim(), words: g('words'), fee: isNaN(fee) ? 0 : fee, eta: g('eta').trim() };
+      }).filter(function (z) { return z.name || z.words.trim(); });
       api('/settings', { method: 'PUT', body: { notify_client: S.$('#os-notify', d.el).checked, delivery_fee: num('#os-fee'), free_delivery_from: num('#os-free'),
+        min_order: num('#os-min'), delivery_zones: zs,
         pickup_address: S.$('#os-pickup', d.el).value, payment_note: S.$('#os-pay', d.el).value,
         delivery_note: S.$('#os-dnote', d.el).value } }).then(function (r) {
         if (!r.ok) { S.toast(S.apiError(r), 'error'); return; }

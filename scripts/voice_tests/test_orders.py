@@ -49,6 +49,30 @@ check("доставка до порога бесплатной", osvc.totals(ite
 check("самовывоз без доставки", osvc.totals(items, "pickup", cfg)[1] == 0)
 check("скидка вычитается", osvc.totals(items, "pickup", cfg, discount=1000)[2] == 49000.0)
 
+# зоны доставки и минимальный заказ (05.12.2026)
+zones = osvc.clean_zones([{"name": "Джал", "words": "Джал, Асанбай, 12 мкр", "fee": "200", "eta": "40–60 мин"},
+                          {"name": "Центр", "words": ["Токтогула", "Киевская"], "fee": 150},
+                          {"name": "", "words": ""}, "мусор"])
+check("зоны: чистятся, пустые и мусор выброшены", len(zones) == 2 and zones[0]["words"] == ["Джал", "Асанбай", "12 мкр"]
+      and zones[0]["fee"] == 200.0 and zones[1]["eta"] == "", zones)
+zcfg = dict(osvc.DEFAULT_SETTINGS, delivery_fee=300, free_delivery_from=5000, min_order=1000, delivery_zones=zones)
+check("зона по адресу: «мкр Джал-23» → Джал, «ул. Токтогула 120» → Центр, «12 мкр, дом 5» → Джал",
+      osvc.zone_for(zcfg, "мкр Джал-23, кв 5")["name"] == "Джал" and osvc.zone_for(zcfg, "ул. Токтогула 120")["name"] == "Центр"
+      and osvc.zone_for(zcfg, "12 мкр, дом 5")["name"] == "Джал")
+check("слово зоны — с начала слова («Асанбай» не ловит «Карасанбай»)", osvc.zone_for(zcfg, "Карасанбай 7") is None)
+check("цена доставки по зоне, остальные — общая, бесплатно от суммы",
+      osvc.totals(items[:1], "delivery", zcfg, address="Джал 23")[1] == 0.0
+      and osvc.totals([{"price": 1200, "qty": 1}], "delivery", zcfg, address="Джал 23")[1] == 200.0
+      and osvc.totals([{"price": 1200, "qty": 1}], "delivery", zcfg, address="Ахунбаева 98")[1] == 300.0)
+check("минимальный заказ: доставка меньше — подсказка, самовывоз — можно",
+      "не хватает 400 сом" in (osvc.min_order_error(600, "delivery", zcfg) or "")
+      and osvc.min_order_error(600, "pickup", zcfg) is None and osvc.min_order_error(1000, "delivery", zcfg) is None)
+dt = osvc.delivery_text(dict(zcfg, pickup_address="Чуй 100"))
+check("условия доставки словами: зоны с ценой и временем, остальные, бесплатно от, минимум, самовывоз",
+      "- Джал (Асанбай, 12 мкр): 200 сом, обычно 40–60 мин" in dt and "- Остальные адреса: 300 сом" in dt
+      and "Бесплатная доставка от 5 000 сом" in dt and "Минимальный заказ на доставку: 1 000 сом" in dt and "Самовывоз: Чуй 100" in dt, dt)
+check("ничего не задано — блока нет", osvc.delivery_text(osvc.DEFAULT_SETTINGS) == "")
+
 
 class _O:
     def __init__(self, **kw):
@@ -447,6 +471,28 @@ check("переписка: повтор заказа — та же позици�
       and [i["title"] for i in last.items] == ["Шапка-кубанка"] and last.address == "Исанова 40"
       and last.payment_method == "transfer" and last.note == "позвонить за 10 минут", (res, last.address, last.note))
 check("в правилах заказов бота — «как в прошлый раз»", "repeat_last" in otools.PROMPT_BLOCK)
+
+# ── настройки: зоны и минимальный заказ через API; бот не оформляет доставку меньше минимума
+r = cl.put("/api/orders/settings", headers=HO, json={"delivery_note": "Яндекс, оплата курьеру", "min_order": 3000,
+                                                     "delivery_zones": [{"name": "Джал", "words": "Джал, Асанбай", "fee": 180, "eta": "1 час"}]})
+check("настройки: условия доставки, минимум и зоны сохраняются", r.status_code == 200 and r.json().get("delivery_note") == "Яндекс, оплата курьеру"
+      and r.json().get("min_order") == 3000 and r.json()["delivery_zones"][0]["words"] == ["Джал", "Асанбай"], r.text[:300])
+try:
+    osvc.create_order(db, owner, items=[{"entry_id": str(hat.id), "qty": 1}], contact_id=str(c2.id), delivery_type="delivery",
+                      address="Асанбай 10", source="bot")
+    check("бот: доставка меньше минимума — отказ", False)
+except osvc.OrderError as e:
+    db.rollback()
+    check("бот: доставка меньше минимума — отказ с подсказкой", "Минимальный заказ" in str(e), str(e))
+oz = osvc.create_order(db, owner, items=[{"entry_id": str(hat.id), "qty": 2}], contact_id=str(c2.id), delivery_type="delivery",
+                       address="Асанбай 10", source="owner")
+db.commit()
+check("владелец может оформить меньше минимума; доставка по зоне Джал — 180", float(oz.delivery_fee) == 180, oz.delivery_fee)
+oz = osvc.update_order(db, owner, str(oz.id), {"address": "Ахунбаева 5"})
+db.commit()
+check("смена адреса — цена доставки по новой зоне (вне зон — общая 250)", float(oz.delivery_fee) == 250, oz.delivery_fee)
+from backend.services.agent_prompts import build_business_block as _bbb  # noqa: E402
+check("в промпте бота — условия доставки по зонам", "## Доставка" in _bbb(agent, db) and "Джал (Асанбай): 180 сом" in _bbb(agent, db))
 
 db.close()
 print(f"ПРОВАЛОВ: {failures}")

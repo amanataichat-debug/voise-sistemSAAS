@@ -313,7 +313,11 @@ class PlaceOrderFunction(FunctionBase):
                 db.rollback()
                 return {"ok": False, "error": "Для доставки нужен адрес — спроси улицу, дом и квартиру"}
             cfg = osvc.get_settings(db, user.id)
-            _sub, fee, total = osvc.totals(clean, dtype, cfg)
+            _sub, fee, total = osvc.totals(clean, dtype, cfg, address=args.get("address"))
+            short = osvc.min_order_error(_sub, dtype, cfg)
+            if short:
+                db.rollback()
+                return {"ok": False, "error": short}
             key = (_call_key(context), _fingerprint(clean, dtype))
             now = _time.time()
             for k in [k for k, v in _PENDING.items() if now - v["at"] > PENDING_TTL]:
@@ -329,6 +333,9 @@ class PlaceOrderFunction(FunctionBase):
                                                                    "payment_method", "note")},
                                  "phone": phone, "dtype": dtype, "channel": _call_channel(db, context)}
                 summary = _summary(osvc, clean, dtype, fee, total, args, cfg)
+                zone = osvc.zone_for(cfg, args.get("address")) if dtype == "delivery" else None
+                if zone and zone.get("eta"):
+                    summary["delivery_time"] = f"{zone['name']}: доставка обычно {zone['eta']}"
                 if last is not None:
                     summary["repeated_from"] = f"как заказ № {last.number} ({osvc.fmt_local(osvc._aware(last.created_at))})"
                     if args.get("note"):

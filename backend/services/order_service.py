@@ -47,7 +47,10 @@ DEFAULT_SETTINGS = {
     "pickup_address": "",        # откуда забирать при самовывозе
     "delivery_note": "",         # условия доставки словами, когда её цену считает не магазин (такси, Яндекс)
     "payment_note": "",          # как оплатить (номер карты / QR) — в сообщение «принят»
+    "min_order": 0,              # минимальный заказ на доставку, сом (0 — нет)
+    "delivery_zones": [],        # [{name, words: [районы, улицы], fee, eta}] — цена и время доставки по району
 }
+ZONES_MAX = 20
 STATUS_TITLES = {"new": "Новый", "confirmed": "Подтверждён", "packed": "Собран", "delivering": "В пути",
                  "done": "Выдан", "cancelled": "Отменён"}
 # Еда (05.12.2026, владелец: «кухня видит заказ, принимает, готовит, отправляет на доставку»): «Принять» на кухне =
@@ -126,6 +129,81 @@ def get_settings(db: Session, user_id) -> Dict[str, Any]:
     return out
 
 
+def clean_zones(raw) -> List[Dict[str, Any]]:
+    """Зоны доставки (05.12.2026, суши-доставка: «Джал — 200 сом, 40–60 мин; Асанбай — 300»): название, слова,
+    по которым узнаём район в адресе (районы, микрорайоны, улицы), цена доставки и примерное время."""
+    out = []
+    for z in (raw if isinstance(raw, list) else [])[:ZONES_MAX]:
+        if not isinstance(z, dict):
+            continue
+        name = " ".join(str(z.get("name") or "").split())[:60]
+        words = z.get("words")
+        if isinstance(words, str):
+            words = re.split(r"[,;\n]+", words)
+        words = [" ".join(str(w).split())[:40] for w in (words or []) if str(w).strip()][:30]
+        if not words and name:
+            words = [name]
+        if not words:
+            continue
+        try:
+            fee = max(0.0, min(float(str(z.get("fee") or 0).replace(",", ".")), 1_000_000.0))
+        except (TypeError, ValueError):
+            raise OrderError(f"Цена доставки в зоне «{name or words[0]}» — числом")
+        out.append({"name": name or words[0], "words": words, "fee": fee,
+                    "eta": " ".join(str(z.get("eta") or "").split())[:40]})
+    return out
+
+
+def _norm_place(text: str) -> str:
+    return " ".join(str(text or "").lower().replace("ё", "е").split())
+
+
+def zone_for(cfg: Dict[str, Any], address: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Зона доставки по адресу: слово зоны — с начала слова в адресе («Джал» → «мкр Джал-23», «7 мкр» → «7 мкр, 15»)."""
+    addr = _norm_place(address)
+    if not addr:
+        return None
+    for z in (cfg or {}).get("delivery_zones") or []:
+        for w in z.get("words") or []:
+            w = _norm_place(w)
+            if w and re.search(r"(?<![0-9a-zа-яңөү])" + re.escape(w), addr):
+                return z
+    return None
+
+
+def delivery_text(cfg: Dict[str, Any]) -> str:
+    """Условия доставки словами — для знаний агента на звонке и в переписке. Пусто, если ничего не задано."""
+    cfg = cfg or {}
+    lines = []
+    fee, free = float(cfg.get("delivery_fee") or 0), float(cfg.get("free_delivery_from") or 0)
+    zones = cfg.get("delivery_zones") or []
+    if zones:
+        for z in zones[:ZONES_MAX]:
+            words = [w for w in (z.get("words") or []) if _norm_place(w) != _norm_place(z.get("name"))]
+            lines.append(f"- {z.get('name')}" + (f" ({', '.join(words[:8])})" if words else "") + f": {money(z.get('fee') or 0)}"
+                         + (f", обычно {z['eta']}" if z.get("eta") else ""))
+        lines.append(f"- Остальные адреса: {money(fee)}" if fee else "- Остальные адреса: уточняет администратор")
+    elif fee:
+        lines.append(f"- Доставка: {money(fee)}")
+    elif cfg.get("delivery_note"):
+        lines.append(f"- Доставка: {str(cfg['delivery_note']).strip()[:200]}")
+    if free:
+        lines.append(f"- Бесплатная доставка от {money(free)}")
+    if float(cfg.get("min_order") or 0):
+        lines.append(f"- Минимальный заказ на доставку: {money(cfg['min_order'])}")
+    if cfg.get("pickup_address"):
+        lines.append(f"- Самовывоз: {str(cfg['pickup_address']).strip()[:200]}")
+    return ("\n\n## Доставка\n" + "\n".join(lines)) if lines else ""
+
+
+def min_order_error(sub: float, delivery_type: str, cfg: Dict[str, Any]) -> Optional[str]:
+    need = float((cfg or {}).get("min_order") or 0)
+    if delivery_type == "delivery" and need and sub < need:
+        return (f"Минимальный заказ на доставку — {money(need)}, сейчас {money(sub)}: не хватает {money(need - sub)}. "
+                "Предложи клиенту что-нибудь добавить или самовывоз")
+    return None
+
+
 def save_settings(db: Session, user_id, patch: Dict[str, Any]) -> Dict[str, Any]:
     cur = get_settings(db, user_id)
     for k, v in (patch or {}).items():
@@ -133,11 +211,13 @@ def save_settings(db: Session, user_id, patch: Dict[str, Any]) -> Dict[str, Any]
             continue
         if k == "notify_client":
             cur[k] = bool(v)
-        elif k in ("delivery_fee", "free_delivery_from"):
+        elif k in ("delivery_fee", "free_delivery_from", "min_order"):
             try:
                 cur[k] = max(0.0, min(float(v), 1_000_000.0))
             except (TypeError, ValueError):
                 raise OrderError("Укажите сумму числом")
+        elif k == "delivery_zones":
+            cur[k] = clean_zones(v)
         else:
             cur[k] = str(v).strip()[:400]
     row = db.query(OrderSettings).filter(OrderSettings.user_id == user_id).first()
@@ -341,14 +421,15 @@ def _first_agent(db: Session, user_id):
 # ───────────────────────────── суммы и номер ─────────────────────────────
 
 def totals(items: List[Dict[str, Any]], delivery_type: str, cfg: Dict[str, Any],
-           delivery_fee: Optional[float] = None, discount: float = 0) -> Tuple[float, float, float]:
+           delivery_fee: Optional[float] = None, discount: float = 0, address: Optional[str] = None) -> Tuple[float, float, float]:
     sub = round(sum(float(i.get("price") or 0) * int(i.get("qty") or 1) for i in items), 2)
     if delivery_type != "delivery":
         fee = 0.0
     elif delivery_fee is not None:
         fee = max(0.0, float(delivery_fee))
     else:
-        fee = float(cfg.get("delivery_fee") or 0)
+        zone = zone_for(cfg, address)
+        fee = float(zone["fee"]) if zone is not None else float(cfg.get("delivery_fee") or 0)
         free_from = float(cfg.get("free_delivery_from") or 0)
         if free_from and sub >= free_from:
             fee = 0.0
@@ -400,7 +481,9 @@ def create_order(db: Session, user, *, items, contact_id=None, client_name: Opti
     contact = bs.resolve_contact(db, user.id, contact_id, client_name, phone)
     client_name = remember_order_name(contact, client_name)
     cfg = get_settings(db, user.id)
-    sub, fee, total = totals(clean, delivery_type, cfg, delivery_fee, discount)
+    sub, fee, total = totals(clean, delivery_type, cfg, delivery_fee, discount, address)
+    if strict and min_order_error(sub, delivery_type, cfg):
+        raise OrderError(min_order_error(sub, delivery_type, cfg))
     number = _next_number(db, user.id)
     real_phone = phone or (contact.phone if contact is not None and str(contact.phone or "").startswith("+") else None)
     o = Order(user_id=user.id, number=number, contact_id=contact.id if contact else None,
@@ -517,11 +600,13 @@ def update_order(db: Session, user, order_id, data: Dict[str, Any]) -> Order:
     # Доставка: задали руками — как задали; была доставка и осталась — прежняя сумма; иначе — по настройкам
     if "delivery_fee" in data and data["delivery_fee"] is not None:
         fee_arg = o.delivery_fee
+    elif "address" in data and (cfg.get("delivery_zones") or []):
+        fee_arg = None                      # новый адрес — цена доставки по его зоне
     elif o.delivery_type == "delivery" and prev_type == "delivery":
         fee_arg = o.delivery_fee
     else:
         fee_arg = None
-    o.subtotal, o.delivery_fee, o.total = totals(o.items or [], o.delivery_type, cfg, fee_arg, o.discount or 0)
+    o.subtotal, o.delivery_fee, o.total = totals(o.items or [], o.delivery_type, cfg, fee_arg, o.discount or 0, o.address)
     db.flush()
     _notify_stock(db, user.id, events)
     return o

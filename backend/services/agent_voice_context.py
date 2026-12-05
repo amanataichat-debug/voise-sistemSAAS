@@ -499,6 +499,25 @@ def _salon_hours_block(db, agent) -> str:
         return ""
 
 
+def _delivery_block(db, agent) -> str:
+    """Доставка (заказы, 05.12.2026): цена, бесплатно от, минимальный заказ, зоны по районам, самовывоз — клиенты
+    спрашивают «сколько доставка в Джал?» до заказа. Только при включённых заказах и только то, что задано."""
+    try:
+        from backend.models.user import User
+        from backend.services import order_service as osvc
+        user = db.query(User).filter(User.id == agent.user_id).first()
+        if user is None or not osvc.orders_enabled(user):
+            return ""
+        return osvc.delivery_text(osvc.get_settings(db, user.id))
+    except Exception as e:
+        logger.warning(f"[VOICE-KB] доставка не добавлена: {e}")
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        return ""
+
+
 def build_voice_knowledge_block(db, agent, budget: int = VOICE_KNOWLEDGE_BUDGET
                                 ) -> Tuple[str, Dict[str, int]]:
     """
@@ -527,6 +546,12 @@ def build_voice_knowledge_block(db, agent, budget: int = VOICE_KNOWLEDGE_BUDGET
         parts.append(hours)
         bud.spend(hours)
         stats["hours"] = len(hours)
+
+    delivery = _delivery_block(db, agent)
+    if delivery:
+        parts.append(delivery)
+        bud.spend(delivery)
+        stats["delivery"] = len(delivery)
 
     if agent_id is not None:
         try:

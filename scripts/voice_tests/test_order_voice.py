@@ -380,6 +380,20 @@ r = run({"items": [], "delivery_type": "delivery", "repeat_last": True},
         {"assistant_config": agent, "websocket": Sock(ncall.id, CallTranscript())})
 check("повтор без прошлых заказов — спросить, что заказать", not r["ok"] and "Прошлых заказов" in r.get("error", ""), r)
 
+# ── зоны доставки и минимальный заказ на звонке
+osvc.save_settings(db, owner.id, {"min_order": 1500, "delivery_zones": [
+    {"name": "Джал", "words": "Джал, Асанбай", "fee": 150, "eta": "40–60 мин"}]})
+db.commit()
+r = run({"items": ITEMS, "delivery_type": "delivery", "address": "мкр Джал 23"}, RCTX)
+check("звонок: меньше минимального заказа — подсказка «не хватает»", not r["ok"] and "не хватает 440 сом" in r.get("error", ""), r)
+r = run({"items": ITEMS + [{"product": "Филадельфия лайт", "qty": 1}], "delivery_type": "delivery", "address": "мкр Джал 23"}, RCTX)
+s = r.get("summary") or {}
+check("звонок: доставка по зоне и время", s.get("delivery") == "доставка 150 сом" and "40–60 мин" in (s.get("delivery_time") or ""), s)
+from backend.services import agent_voice_context as avc  # noqa: E402
+kb, stats = avc.build_voice_knowledge_block(db, agent)
+check("знания звонка: блок «Доставка» с зонами и минимумом", "## Доставка" in kb and "Джал (Асанбай): 150 сом" in kb
+      and "Минимальный заказ на доставку: 1 500 сом" in kb and stats.get("delivery"), (stats, kb[:200]))
+
 from backend.services.agent_orchestrator import PostCallOrchestrator  # noqa: E402
 
 
