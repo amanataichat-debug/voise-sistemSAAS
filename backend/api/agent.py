@@ -2499,6 +2499,7 @@ async def import_catalog_from_file(
 
 class CatalogUrlRequest(BaseModel):
     url: str = Field(..., min_length=10, max_length=2000)
+    auto_sync: Optional[bool] = None      # «Обновлять меню само по этой ссылке» (services/catalog_sync.py)
 
 
 @router.post("/knowledge/products/import-url")
@@ -2512,10 +2513,16 @@ async def import_catalog_from_url(
     Google Таблица по ссылке (05.12.2026): лист «Все, у кого есть ссылка» читается без ключа на сервере.
     Закрытая таблица — через служебный аккаунт, если он настроен и ему дан доступ; иначе подсказка.
     """
-    from backend.services import sheets_leads
+    from backend.services import sheets_leads, catalog_sync
     agent = _resolve_agent(db, current_user, agent_id)
     if not agent:
         raise HTTPException(status_code=404, detail="not_found")
+    if body.auto_sync is not None:
+        catalog_sync.save(agent, body.url, bool(body.auto_sync))
+        if body.auto_sync:
+            s = catalog_sync.state(agent)
+            s["last_at"] = datetime.now(timezone.utc).isoformat()
+            agent.catalog_sync = s
     try:
         rows = await asyncio.to_thread(sheets_leads.fetch_public_sheet, body.url)
     except sheets_leads.SheetError as e:
@@ -2534,6 +2541,47 @@ async def import_catalog_from_url(
         kb_vectors.schedule_sync(agent.id)
         return {"success": True, **result, "total": len(products)}
     return _import_catalog_rows(db, agent, current_user, rows)
+
+
+@router.get("/knowledge/products/sync")
+def catalog_sync_state(agent_id: Optional[str] = Query(None), current_user: User = Depends(get_current_user),
+                       db: Session = Depends(get_db)):
+    """Меню по ссылке: обновляется ли само, когда обновлялось, что изменилось, ошибка."""
+    from backend.services import catalog_sync
+    agent = _resolve_agent(db, current_user, agent_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail="not_found")
+    return catalog_sync.public_state(agent)
+
+
+class CatalogSyncRequest(BaseModel):
+    on: Optional[bool] = None
+    now: Optional[bool] = None            # обновить сейчас
+
+
+@router.post("/knowledge/products/sync")
+async def catalog_sync_set(body: CatalogSyncRequest, agent_id: Optional[str] = Query(None),
+                           current_user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Выключить / включить автообновление меню или обновить сейчас."""
+    from backend.services import catalog_sync
+    agent = _resolve_agent(db, current_user, agent_id)
+    if not agent:
+        raise HTTPException(status_code=404, detail="not_found")
+    if body.on is not None:
+        catalog_sync.save(agent, None, bool(body.on))
+        db.commit()
+    res = None
+    if body.now:
+        if not catalog_sync.state(agent).get("url"):
+            raise HTTPException(status_code=400, detail="Сначала загрузите меню по ссылке на Google Таблицу")
+        res = await asyncio.to_thread(catalog_sync._sync_by_id, agent.id)
+        db.expire_all()
+        agent = _resolve_agent(db, current_user, agent_id)
+        if res.get("error"):
+            raise HTTPException(status_code=400, detail=res["error"])
+        _voice_sync_kb_functions(db, agent)
+        db.commit()
+    return {**catalog_sync.public_state(agent), "result": res}
 
 
 @router.post("/knowledge/reindex")

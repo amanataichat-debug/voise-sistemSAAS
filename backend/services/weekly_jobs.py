@@ -304,6 +304,13 @@ async def _tick() -> None:
         except Exception as e:
             logger.warning(f"[SILENCE-CALL] run failed: {e}")
             db.rollback()
+        # Меню по ссылке на Google Таблицу обновляется само (05.12.2026), раз в CATALOG_SYNC_MINUTES
+        try:
+            from backend.services import catalog_sync
+            await catalog_sync.tick(db)
+        except Exception as e:
+            db.rollback()
+            logger.warning(f"[CATALOG-SYNC] tick failed: {e}")
         # ИИ-управляющий салона (Voksy Beauty 1.6б): утренний/недельный отчёт, сценарии, исполнение одобренного
         try:
             from backend.services import salon_manager

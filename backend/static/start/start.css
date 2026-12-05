@@ -665,3 +665,13 @@
 .st-catempty .btn .ic, .st-catempty .btn svg { width: 16px; height: 16px; color: currentColor; }
 .st-imp-foot { margin-top: 12px; }
 @media (max-width: 860px) { .st-imp { grid-template-columns: 1fr; } .st-imp-row .input { font-size: 16px; } }
+/* Меню по ссылке обновляется само (05.12.2026) */
+.st-imp-sync { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; cursor: pointer; }
+.st-imp-sync input { width: 16px; height: 16px; }
+.st-imp-synchint { font-size: 12px; color: var(--vf-text-3); }
+.st-imp-syncstate { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12.5px; }
+.st-imp-syncstate:empty { display: none; }
+.st-imp-syncstate .ok { display: inline-flex; align-items: center; gap: 4px; color: #15803d; }
+.st-imp-syncstate .ok svg { width: 14px; height: 14px; }
+.st-imp-syncstate .err { color: #b91c1c; flex-basis: 100%; }
+.st-imp-syncstate .acts { display: inline-flex; gap: 4px; }

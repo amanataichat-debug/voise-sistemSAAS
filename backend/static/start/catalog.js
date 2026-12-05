@@ -569,7 +569,10 @@
         '<button class="btn btn-primary btn-sm" type="button" id="imp-file">Выбрать файл</button></div>' +
         '<div class="st-imp-tile"><b>' + icon('link') + 'Ссылка на Google Таблицу</b><span>В таблице: «Настройки доступа» → «Все, у кого есть ссылка» → «Читатель»</span>' +
         '<div class="st-imp-row"><input class="input" id="imp-url" placeholder="https://docs.google.com/spreadsheets/d/…">' +
-        '<button class="btn btn-primary btn-sm" type="button" id="imp-url-go">Загрузить</button></div></div>' +
+        '<button class="btn btn-primary btn-sm" type="button" id="imp-url-go">Загрузить</button></div>' +
+        '<label class="st-imp-sync"><input type="checkbox" id="imp-sync" checked> Обновлять меню само каждый час</label>' +
+        '<span class="st-imp-synchint">Поменяли цену или поставили отметку в колонке «Стоп-лист» — агент узнает сам. Строку убрали — позиция выключится.</span>' +
+        '<div class="st-imp-syncstate" id="imp-syncstate"></div></div>' +
         '<div class="st-imp-tile"><b>' + icon('list') + 'Вставить из таблицы</b><span>Выделите лист целиком (Ctrl+A), скопируйте и вставьте. Или списком: «Название; цена»</span>' +
         '<button class="btn btn-sm" type="button" id="imp-paste">Вставить</button></div>' +
         '</div>' +
@@ -598,13 +601,42 @@
       var u = ui.value.trim();
       if (!/docs\.google\.com\/spreadsheets\/d\//.test(u)) { S.toast('Вставьте ссылку на Google Таблицу: docs.google.com/spreadsheets/d/…', 'error'); return; }
       ub.disabled = true; ub.textContent = 'Загружаю…';
-      S.api('/knowledge/products/import-url', { method: 'POST', body: { url: u } }).then(function (r) {
+      S.api('/knowledge/products/import-url', { method: 'POST', body: { url: u, auto_sync: !!S.$('#imp-sync', d.el).checked } }).then(function (r) {
         ub.disabled = false; ub.textContent = 'Загрузить';
         importDone(r, d);
       });
     };
     ub.addEventListener('click', goUrl);
     ui.addEventListener('keydown', function (e) { if (e.key === 'Enter') goUrl(); });
+    // меню по ссылке обновляется само (05.12.2026): состояние, «Обновить сейчас», «Выключить»
+    var box = S.$('#imp-syncstate', d.el);
+    function drawSync(st0) {
+      if (!st0 || !st0.url) { box.innerHTML = ''; return; }
+      if (!ui.value) ui.value = st0.url;
+      var when = st0.last_at ? new Date(st0.last_at).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : '';
+      var res = st0.last_result ? ' · позиций ' + (st0.last_result.total || 0) + (st0.last_result.hidden ? ', выключено ' + st0.last_result.hidden : '') : '';
+      box.innerHTML = (st0.on ? '<span class="ok">' + icon('check') + 'Обновляется само' + (when ? ' · последний раз ' + esc(when) : '') + esc(res) + '</span>'
+        : '<span class="muted">Автообновление выключено</span>') +
+        (st0.error ? '<span class="err">' + esc(st0.error) + '</span>' : '') +
+        '<span class="acts"><button type="button" class="btn btn-sm" data-snow>Обновить сейчас</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-son>' + (st0.on ? 'Выключить' : 'Включить') + '</button></span>';
+      S.$('[data-snow]', box).onclick = function (e) {
+        var b = e.currentTarget; b.disabled = true; b.textContent = 'Обновляю…';
+        S.api('/knowledge/products/sync', { method: 'POST', body: { now: true } }).then(function (r) {
+          if (!r.ok) { b.disabled = false; b.textContent = 'Обновить сейчас'; S.toast(S.apiError(r), 'error'); return; }
+          S.toast('Меню обновлено', 'success');
+          drawSync(r.data);
+          loadKb();
+        });
+      };
+      S.$('[data-son]', box).onclick = function () {
+        S.api('/knowledge/products/sync', { method: 'POST', body: { on: !st0.on } }).then(function (r) {
+          if (!r.ok) { S.toast(S.apiError(r), 'error'); return; }
+          drawSync(r.data);
+        });
+      };
+    }
+    S.api('/knowledge/products/sync').then(function (r) { if (r.ok) drawSync(r.data); });
   }
   function pasteDialog(col) {
     var d = S.dialog({

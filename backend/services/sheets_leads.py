@@ -41,6 +41,8 @@ COLUMN_ALIASES = {
     "title": ("название", "наименование", "товар", "услуга", "позиция", "name", "title", "аталышы"),
     "price": ("цена", "стоимость", "price", "баасы", "баа", "сом"),
     "body": ("описание", "характеристики", "description", "сүрөттөмө"),
+    # «Стоп-лист» (05.12.2026, общепит): отметка в колонке — позиции сегодня нет, агент её не продаёт
+    "stop": ("стоп-лист", "стоп лист", "стоплист", "стоп", "stop list", "stop"),
     "in_stock": ("наличие", "в наличии", "остаток", "stock", "бар"),
     "keywords": ("ключевые слова", "синонимы", "keywords", "теги"),
     "photo": ("фото", "фотография", "photo", "image", "картинка", "изображение", "сүрөт"),
@@ -187,6 +189,12 @@ def parse_in_stock(value: Any) -> bool:
         return True
 
 
+def stopped(value: Any) -> bool:
+    """Отметка в колонке «Стоп-лист»: да, +, x, стоп, 1 — позиции нет. Пусто, «нет», 0 — есть."""
+    text = _norm(value)
+    return bool(text) and text not in ("нет", "no", "0", "false", "-", "жок")
+
+
 def rows_to_products(values: List[List[Any]]) -> List[Dict[str, Any]]:
     if not values:
         raise SheetError("Таблица пустая.")
@@ -220,7 +228,7 @@ def rows_to_products(values: List[List[Any]]) -> List[Dict[str, Any]]:
             "title": title,
             "price": parse_price(get(row, "price")),
             "body": str(get(row, "body") or "").strip(),
-            "in_stock": parse_in_stock(get(row, "in_stock")),
+            "in_stock": parse_in_stock(get(row, "in_stock")) and not stopped(get(row, "stop")),
             "keywords": str(get(row, "keywords") or "").strip() or None,
             "attributes": extras,
             "photo_url": photo if photo.startswith(("http://", "https://")) else None,
