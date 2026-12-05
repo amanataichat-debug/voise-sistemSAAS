@@ -600,6 +600,7 @@ def order_to_dict(o: Order, titles: Optional[Dict[str, str]] = None) -> Dict[str
         "note": o.note, "cancel_reason": o.cancel_reason,
         "created_at": created.isoformat() if created else None, "created_label": fmt_local(created),
         "done_at": _aware(o.done_at).isoformat() if o.done_at else None,
+        "confirmed_at": _aware(o.confirmed_at).isoformat() if getattr(o, "confirmed_at", None) else None,
         "client_notified": o.client_notified or [],
     }
 

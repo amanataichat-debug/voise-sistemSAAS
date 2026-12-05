@@ -12,8 +12,13 @@
   var BOARD = ['new', 'confirmed', 'packed', 'delivering', 'done'];
   var PAY = [['cash', 'Наличными'], ['card', 'Картой'], ['transfer', 'Переводом'], ['qr', 'По QR']];
   var PHONE_TABS = [['new', 'Новые'], ['work', 'В работе'], ['delivering', 'В пути'], ['done', 'Выданы'], ['all', 'Все']];
-  var st = { orders: [], counts: {}, titles: {}, food: false, settings: {}, enabled: true, view: 'board', period: '', q: '', tab: 'new', loading: false };
-  var root, timer;
+  var st = { orders: [], counts: {}, titles: {}, food: false, settings: {}, enabled: true, view: 'board', period: '', q: '', tab: 'new', loading: false,
+    mode: '', sound: true, known: null, ready: null, pushOn: false };
+  var root, timer, remindTimer, actx;
+  // Экраны для работы (05.12.2026, «кухня видит заказ, принимает, готовит, отдаёт на доставку»):
+  // «Кухня» (у магазина — «Сборка»): Новые → Готовится → Готов; «Курьер»: готовые к доставке → В пути → Доставлен.
+  var KITCHEN_ROLE = /кухн|повар|сушист|кондитер|пицц|бариста|ашкан|сборщ|склад/i;
+  var COURIER_ROLE = /курьер|доставк|водител/i;
 
   function api(path, opts) { return S.api('/api/orders' + path, opts); }
   function title(s) { return st.titles[s] || s; }
@@ -24,8 +29,8 @@
   function nextLabel(o) {
     var n = o.next_status;
     if (!n) return '';
-    if (n === 'confirmed') return st.food ? 'Принять заказ' : 'Подтвердить заказ';
-    if (n === 'packed') return o.delivery_type === 'pickup' ? (st.food ? 'Готов — можно забирать' : 'Собран — можно забирать') : (st.food ? 'Готовится' : 'Собран');
+    if (n === 'confirmed') return st.food ? 'Принять и готовить' : 'Подтвердить заказ';
+    if (n === 'packed') return o.delivery_type === 'pickup' ? (st.food ? 'Готов — можно забирать' : 'Собран — можно забирать') : (st.food ? 'Готово' : 'Собран');
     if (n === 'delivering') return 'Передать курьеру';
     if (n === 'done') return o.delivery_type === 'pickup' ? 'Клиент забрал' : 'Доставлен';
     return title(n);
@@ -41,6 +46,7 @@
       S.ready();
       if (!r.ok) { if (!quiet) root.innerHTML = '<div class="od-empty"><h3>Не удалось загрузить заказы</h3><p>' + esc(S.apiError(r)) + '</p></div>'; return; }
       st.orders = r.data.orders || [];
+      noticeFresh();
       st.counts = r.data.counts || {};
       st.titles = r.data.titles || {};
       st.food = !!r.data.food;
@@ -60,12 +66,13 @@
       html += '<div class="st-note" style="margin:0">Заказы не включены для вашей сферы бизнеса — бот пока не оформляет их сам. ' +
         'Включить: <a href="/static/settings.html#business">Настройки → Мой бизнес → Заказы</a>.</div>';
     }
-    html += '<div class="od-kpis">' +
+    if (!st.mode) html += '<div class="od-kpis">' +
       kpi('new', 'Новые', c.new || 0, c.new ? 'ждут подтверждения' : 'новых нет', 'shopping-cart', !!c.new) +
       kpi('work', 'В работе', inWork, (c.confirmed || 0) + ' подтверждено · ' + (c.packed || 0) + (st.food ? ' готовится' : ' собрано'), 'package', false) +
       kpi('delivering', 'В пути', c.delivering || 0, (c.done_today || 0) + ' выдано сегодня', 'truck', false) +
       kpi('today', 'Сегодня', today.length, today.length ? money(revenue) : 'заказов ещё не было', 'receipt', false) +
       '</div>';
+    if (st.mode) { root.innerHTML = html + modeBar() + (st.mode === 'courier' ? courier() : kitchen()); bindMode(); return; }
     html += '<div class="od-bar">' +
       '<div class="od-search">' + icon('search') + '<input class="input" id="od-q" type="search" placeholder="№ заказа, имя, телефон, адрес, товар" value="' + esc(st.q) + '"></div>' +
       '<div class="od-seg period">' + [['', 'Все'], ['today', 'Сегодня'], ['7d', '7 дней'], ['30d', '30 дней']].map(function (p) {
@@ -73,7 +80,7 @@
       }).join('') + '</div>' +
       '<div class="od-seg view"><button type="button" data-view="board" class="' + (st.view === 'board' ? 'on' : '') + '">' + icon('layout-grid') + 'Доска</button>' +
       '<button type="button" data-view="list" class="' + (st.view === 'list' ? 'on' : '') + '">' + icon('list') + 'Список</button></div>' +
-      '</div>';
+      modeButtons() + '</div>';
     html += '<div class="od-phone-tabs">' + PHONE_TABS.map(function (t) {
       var n = t[0] === 'new' ? c.new : t[0] === 'work' ? inWork : t[0] === 'delivering' ? c.delivering : t[0] === 'done' ? c.done_today : null;
       return '<button type="button" data-tab="' + t[0] + '" class="' + (st.tab === t[0] ? 'on' : '') + '">' + t[1] + (n ? '<span class="c">' + n + '</span>' : '') + '</button>';
@@ -161,6 +168,7 @@
       b.addEventListener('click', function () { st.view = b.dataset.view; try { localStorage.setItem('vf_orders_view', st.view); } catch (e) { /* ignore */ } render(); });
     });
     S.$$('[data-tab]', root).forEach(function (b) { b.addEventListener('click', function () { st.tab = b.dataset.tab; render(); }); });
+    S.$$('[data-mode]', root).forEach(function (b) { b.addEventListener('click', function () { setMode(b.dataset.mode); }); });
     S.$$('[data-kpi]', root).forEach(function (b) {
       b.addEventListener('click', function () {
         var k = b.dataset.kpi;
@@ -188,6 +196,258 @@
         if (o && o.status !== col.dataset.col) setStatus(o, col.dataset.col);
       });
     });
+  }
+
+  // ── «Кухня» и «Курьер» ───────────────────────────────────────────────────
+  function kitchenWord() { return st.food ? 'Кухня' : 'Сборка'; }
+  function modeButtons() {
+    return '<div class="od-seg mode">' +
+      '<button type="button" data-mode="kitchen">' + icon(st.food ? 'chef-hat' : 'package') + kitchenWord() + '</button>' +
+      '<button type="button" data-mode="courier">' + icon('truck') + 'Курьер</button></div>';
+  }
+  function modeBar() {
+    var n = st.orders.filter(function (o) { return o.status === 'new'; }).length;
+    return '<div class="od-bar od-mode-bar">' +
+      '<div class="od-seg mode">' +
+      '<button type="button" data-mode="" >' + icon('layout-grid') + 'Все заказы</button>' +
+      '<button type="button" data-mode="kitchen" class="' + (st.mode === 'kitchen' ? 'on' : '') + '">' + icon(st.food ? 'chef-hat' : 'package') + kitchenWord() +
+        (n ? '<span class="c">' + n + '</span>' : '') + '</button>' +
+      '<button type="button" data-mode="courier" class="' + (st.mode === 'courier' ? 'on' : '') + '">' + icon('truck') + 'Курьер</button></div>' +
+      '<button type="button" class="btn btn-sm od-sound' + (st.sound ? ' on' : '') + '" id="od-sound" title="Звук новых заказов">' +
+        icon(st.sound ? 'bell' : 'bell-off') + '<span>' + (st.sound ? 'Звук включён' : 'Без звука') + '</span></button>' +
+      '</div>';
+  }
+  function minutesSince(iso) { return iso ? Math.max(0, Math.floor((Date.now() - new Date(iso).getTime()) / 60000)) : 0; }
+  function ageText(m) { return m < 1 ? 'только что' : m < 60 ? m + ' мин' : Math.floor(m / 60) + ' ч ' + (m % 60) + ' мин'; }
+  function itemsList(o) {
+    return '<ul class="od-tk-items">' + (o.items || []).map(function (i) {
+      var v = [i.size, i.color].filter(Boolean).join(', ');
+      return '<li><b>' + esc(i.qty || 1) + '×</b><span>' + esc(i.title) + (v ? ' <i>(' + esc(v) + ')</i>' : '') + '</span></li>';
+    }).join('') + '</ul>';
+  }
+  function howLine(o) {
+    return o.delivery_type === 'pickup' ? icon('store') + 'Самовывоз' + (o.delivery_when ? ' · ' + esc(o.delivery_when) : '')
+      : icon('truck') + 'Доставка' + (o.delivery_when ? ' · ' + esc(o.delivery_when) : '');
+  }
+  function goButton(o) {
+    var n = o.next_status;
+    if (!n) return '';
+    // курьер не отмечает кухню: у «Скоро будут готовы» кнопки нет
+    if (st.mode === 'courier' && (o.status === 'new' || o.status === 'confirmed')) return '';
+    var lbl = st.mode === 'courier'
+      ? (n === 'delivering' ? 'Забрал — еду' : n === 'done' ? 'Доставлен' : nextLabel(o))
+      : (n === 'delivering' ? 'Отдал курьеру' : nextLabel(o));
+    return '<button type="button" class="btn btn-primary od-tk-go" data-go="' + esc(n) + '" data-id="' + esc(o.id) + '">' +
+      icon(n === 'delivering' ? 'truck' : n === 'done' ? 'package-check' : 'check') + '<span>' + esc(lbl) + '</span></button>';
+  }
+  function ticket(o) {
+    var since = o.status === 'new' ? o.created_at : (o.confirmed_at || o.created_at);
+    var m = minutesSince(since);
+    var late = o.status === 'new' ? (m >= 10 ? ' late2' : m >= 5 ? ' late1' : '') : o.status === 'confirmed' ? (m >= 35 ? ' late2' : m >= 20 ? ' late1' : '') : '';
+    return '<div class="od-tk' + late + '" data-id="' + esc(o.id) + '">' +
+      '<div class="od-tk-h"><span class="num">' + esc(o.label) + '</span><span class="age">' + icon('clock') + ageText(m) + '</span></div>' +
+      '<div class="od-tk-how">' + howLine(o) + '</div>' + itemsList(o) +
+      (o.note ? '<div class="od-tk-note">' + icon('message-square') + esc(o.note) + '</div>' : '') +
+      goButton(o) + '</div>';
+  }
+  function courierCard(o) {
+    var addr = o.address || '';
+    var map = addr ? 'https://2gis.kg/bishkek/search/' + encodeURIComponent(addr) : '';
+    var phone = o.client_phone || '';
+    var pay = o.paid ? '<span class="od-tag paid">' + icon('check') + 'оплачен</span>'
+      : '<span class="od-tk-pay">К оплате: <b>' + money(o.total) + '</b>' + (o.payment_title ? ' · ' + esc(o.payment_title.charAt(0).toLowerCase() + o.payment_title.slice(1)) : '') + '</span>';
+    if (o.status === 'new' || o.status === 'confirmed') {
+      return '<div class="od-tk od-tk-courier soon" data-id="' + esc(o.id) + '">' +
+        '<div class="od-tk-h"><span class="num">' + esc(o.label) + '</span><span class="age">' + icon('clock') + esc(o.delivery_when || ageText(minutesSince(o.created_at))) + '</span></div>' +
+        (addr ? '<div class="od-tk-addr">' + icon('map-pin') + esc(addr) + '</div>' : '') +
+        '<div class="od-tk-what">' + esc(o.items_text) + ' · ' + esc(o.status_title.toLowerCase()) + '</div></div>';
+    }
+    return '<div class="od-tk od-tk-courier" data-id="' + esc(o.id) + '">' +
+      '<div class="od-tk-h"><span class="num">' + esc(o.label) + '</span><span class="age">' + icon('clock') + esc(o.delivery_when || ageText(minutesSince(o.created_at))) + '</span></div>' +
+      '<div class="od-tk-who"><b>' + esc(o.client_name || 'Клиент') + '</b>' + (phone ? ' · ' + esc(S.fmtPhone(phone)) : '') + '</div>' +
+      (addr ? '<div class="od-tk-addr">' + icon('map-pin') + esc(addr) + '</div>' : '') +
+      '<div class="od-tk-sum">' + pay + '</div>' +
+      '<div class="od-tk-what">' + esc(o.items_text) + '</div>' +
+      (o.note ? '<div class="od-tk-note">' + icon('message-square') + esc(o.note) + '</div>' : '') +
+      '<div class="od-tk-acts">' +
+        (phone ? '<a class="btn btn-sm" href="tel:' + esc(phone) + '" data-stop>' + icon('phone') + 'Позвонить</a>' : '') +
+        (map ? '<a class="btn btn-sm" href="' + esc(map) + '" target="_blank" rel="noopener" data-stop>' + icon('map-pin') + 'Маршрут</a>' : '') +
+        (!o.paid && o.status === 'delivering' ? '<button type="button" class="btn btn-sm" data-paid="' + esc(o.id) + '">' + icon('check') + 'Оплачен</button>' : '') +
+      '</div>' + goButton(o) + '</div>';
+  }
+  function kcol(key, head, hint, list, fn) {
+    return '<section class="od-kcol od-kcol-' + key + '"><h3><span class="od-dot" style="--c:' + (COLORS[key] || '#94a3b8') + '"></span>' + esc(head) +
+      '<span class="n">' + list.length + '</span></h3>' +
+      (list.length ? list.map(fn).join('') : '<div class="od-col-empty">' + esc(hint) + '</div>') + '</section>';
+  }
+  function byTime(a, b) { return String(a.created_at).localeCompare(String(b.created_at)); }
+  function kitchen() {
+    var pick = function (s) { return st.orders.filter(function (o) { return o.status === s; }).sort(byTime); };
+    return '<div class="od-kitchen">' +
+      kcol('new', 'Новые — примите', 'Новых заказов нет', pick('new'), ticket) +
+      kcol('confirmed', title('confirmed'), st.food ? 'Сейчас ничего не готовится' : 'Пусто', pick('confirmed'), ticket) +
+      kcol('packed', title('packed') + ' — ждут выдачи', 'Готовых нет', pick('packed'), ticket) + '</div>';
+  }
+  function courier() {
+    var ready = st.orders.filter(function (o) { return o.status === 'packed' && o.delivery_type !== 'pickup'; }).sort(byTime);
+    var road = st.orders.filter(function (o) { return o.status === 'delivering'; }).sort(byTime);
+    var soon = st.orders.filter(function (o) { return (o.status === 'confirmed' || o.status === 'new') && o.delivery_type !== 'pickup'; }).sort(byTime);
+    return '<div class="od-kitchen od-courier">' +
+      kcol('packed', 'Готовы — забрать', 'Готовых к доставке нет', ready, courierCard) +
+      kcol('delivering', 'В пути', 'Сейчас никто не в пути', road, courierCard) +
+      kcol('confirmed', st.food ? 'Скоро будут готовы' : 'Собираются', 'Пусто', soon, courierCard) + '</div>';
+  }
+  function setMode(m) {
+    st.mode = m || '';
+    try { localStorage.setItem('vf_orders_mode', st.mode || 'none'); } catch (e) { /* ignore */ }
+    document.body.classList.toggle('od-mode', !!st.mode);
+    render();
+  }
+  function bindMode() {
+    S.$$('[data-mode]', root).forEach(function (b) { b.addEventListener('click', function () { setMode(b.dataset.mode); }); });
+    var snd = S.$('#od-sound', root);
+    if (snd) snd.addEventListener('click', function () {
+      st.sound = !st.sound;
+      try { localStorage.setItem('vf_orders_sound', st.sound ? '1' : '0'); } catch (e) { /* ignore */ }
+      if (st.sound) beep();
+      render();
+    });
+    S.$$('[data-stop]', root).forEach(function (a) { a.addEventListener('click', function (e) { e.stopPropagation(); }); });
+    S.$$('[data-go]', root).forEach(function (b) {
+      b.addEventListener('click', function (e) {
+        e.stopPropagation();
+        var o = find(b.dataset.id);
+        if (!o) return;
+        b.disabled = true;
+        setStatus(o, b.dataset.go).then(function (no) { if (!no) b.disabled = false; });
+      });
+    });
+    S.$$('[data-paid]', root).forEach(function (b) {
+      b.addEventListener('click', function (e) {
+        e.stopPropagation();
+        b.disabled = true;
+        api('/' + b.dataset.paid, { method: 'PATCH', body: { paid: true } }).then(function (r) {
+          if (!r.ok) { b.disabled = false; S.toast(S.apiError(r), 'error'); return; }
+          var no = r.data.order || r.data;
+          st.orders = st.orders.map(function (x) { return x.id === no.id ? no : x; });
+          S.toast(no.label + ': оплачен', 'success');
+          render();
+        });
+      });
+    });
+    S.$$('.od-tk', root).forEach(function (el) { el.addEventListener('click', function () { openOrder(el.dataset.id); }); });
+  }
+
+  // ── новые заказы: звук и уведомление ─────────────────────────────────────
+  function unlockAudio() {
+    try {
+      actx = actx || new (window.AudioContext || window.webkitAudioContext)();
+      if (actx.state === 'suspended') actx.resume();
+    } catch (e) { /* ignore */ }
+  }
+  function beep() {
+    if (!st.sound) return;
+    try {
+      unlockAudio();
+      if (!actx) return;
+      [0, 0.24, 0.48].forEach(function (t, i) {
+        var osc = actx.createOscillator(), g = actx.createGain(), at = actx.currentTime + t;
+        osc.type = 'sine'; osc.frequency.value = [784, 988, 1175][i];
+        g.gain.setValueAtTime(0.0001, at);
+        g.gain.exponentialRampToValueAtTime(0.4, at + 0.02);
+        g.gain.exponentialRampToValueAtTime(0.0001, at + 0.22);
+        osc.connect(g); g.connect(actx.destination); osc.start(at); osc.stop(at + 0.24);
+      });
+    } catch (e) { /* ignore */ }
+    try { if (navigator.vibrate) navigator.vibrate([180, 80, 180]); } catch (e) { /* ignore */ }
+  }
+  // Новый заказ (кухне, продавцу) или готовый к доставке (курьеру) — звук и всплывающее сообщение.
+  // Первая загрузка только запоминает, что уже есть.
+  function noticeFresh() {
+    var fresh = [], ready = [];
+    var nowNew = {}, nowReady = {};
+    st.orders.forEach(function (o) {
+      if (o.status === 'new') nowNew[o.id] = 1;
+      if (o.status === 'packed' && o.delivery_type !== 'pickup') nowReady[o.id] = 1;
+    });
+    if (st.known) Object.keys(nowNew).forEach(function (id) { if (!st.known[id]) fresh.push(find(id)); });
+    if (st.ready) Object.keys(nowReady).forEach(function (id) { if (!st.ready[id]) ready.push(find(id)); });
+    st.known = Object.assign(st.known || {}, nowNew);
+    st.ready = nowReady;
+    var courierMode = st.mode === 'courier';
+    var list = courierMode ? ready : fresh;
+    if (!list.length) return;
+    beep();
+    var o = list[0];
+    S.toast((courierMode ? 'Готов к доставке ' : 'Новый заказ ') + o.label + ' · ' + (o.items_text || ''), 'success');
+    if (document.hidden) document.title = '🔔 ' + (courierMode ? 'Готов ' : 'Новый ') + o.label + ' — Заказы';
+  }
+  // Пока на «Кухне» висит непринятый заказ — напоминаем звуком раз в 30 с.
+  function remind() {
+    if (st.mode !== 'kitchen' || document.hidden) return;
+    var waiting = st.orders.some(function (o) { return o.status === 'new' && minutesSince(o.created_at) >= 1; });
+    if (waiting) beep();
+  }
+
+  // ── уведомления на телефон ───────────────────────────────────────────────
+  function b64ToBytes(b64) {
+    var pad = '='.repeat((4 - b64.length % 4) % 4), raw = atob((b64 + pad).replace(/-/g, '+').replace(/_/g, '/'));
+    var out = new Uint8Array(raw.length);
+    for (var i = 0; i < raw.length; i++) out[i] = raw.charCodeAt(i);
+    return out;
+  }
+  function pushSupported() { return 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window; }
+  function enablePush(btn) {
+    if (!pushSupported()) {
+      S.toast(/iphone|ipad/i.test(navigator.userAgent) ? 'На iPhone: «Поделиться» → «На экран Домой», откройте Voksy AI с экрана и включите уведомления'
+        : 'Этот браузер не умеет уведомления', 'error');
+      return;
+    }
+    if (btn) btn.disabled = true;
+    Notification.requestPermission().then(function (perm) {
+      if (perm !== 'granted') throw new Error('Разрешите уведомления для Voksy AI в настройках телефона');
+      return navigator.serviceWorker.register('/static/sw.js', { scope: '/static/' }).then(function () { return navigator.serviceWorker.ready; });
+    }).then(function (reg) {
+      return S.api('/api/push/key').then(function (r) {
+        if (!r.ok) throw new Error(S.apiError(r));
+        return reg.pushManager.getSubscription().then(function (old) {
+          return old || reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(r.data.key) });
+        });
+      });
+    }).then(function (sub) {
+      return S.api('/api/push/subscribe', { method: 'POST', body: { subscription: sub.toJSON() } });
+    }).then(function (r) {
+      if (!r.ok) throw new Error(S.apiError(r));
+      st.pushOn = true;
+      var b = document.getElementById('od-push');
+      if (b) b.remove();
+      S.toast('Готово: новые заказы будут приходить на этот телефон', 'success');
+    }).catch(function (e) {
+      if (btn) btn.disabled = false;
+      S.toast((e && e.message) || 'Не получилось включить уведомления', 'error');
+    });
+  }
+  function checkPush(acts) {
+    var add = function () {
+      if (document.getElementById('od-push')) return;
+      var b = document.createElement('button');
+      b.className = 'btn btn-sm'; b.type = 'button'; b.id = 'od-push'; b.title = 'Новые заказы — сразу на экран телефона';
+      b.innerHTML = icon('bell') + '<span>Уведомления</span>';
+      b.addEventListener('click', function () { enablePush(b); });
+      acts.insertBefore(b, acts.firstChild);
+    };
+    if (!pushSupported()) { if (/iphone|ipad/i.test(navigator.userAgent)) add(); return; }
+    if (Notification.permission === 'denied') return;
+    if (Notification.permission !== 'granted') { add(); return; }
+    navigator.serviceWorker.getRegistration('/static/').then(function (reg) {
+      return reg ? reg.pushManager.getSubscription() : null;
+    }).then(function (sub) {
+      if (sub) {
+        st.pushOn = true;
+        // подписка могла остаться от другого входа на этом телефоне — переписываем на того, кто вошёл
+        S.api('/api/push/subscribe', { method: 'POST', body: { subscription: sub.toJSON() } });
+      } else add();
+    }).catch(function () { /* ignore */ });
   }
 
   // ── статус ──────────────────────────────────────────────────────────────
@@ -573,12 +833,25 @@
     root = document.getElementById('od');
     S.initMobileMenu();
     try { var v = localStorage.getItem('vf_orders_view'); if (v === 'list' || v === 'board') st.view = v; } catch (e) { /* ignore */ }
+    try {
+      var m = localStorage.getItem('vf_orders_mode'), staff = S.staff();
+      var role = staff ? String(staff.role_title || '') : '';
+      if (m === 'kitchen' || m === 'courier') st.mode = m;
+      else if (m !== 'none' && role) st.mode = KITCHEN_ROLE.test(role) ? 'kitchen' : COURIER_ROLE.test(role) ? 'courier' : '';
+      var qm = new URLSearchParams(location.search).get('mode');
+      if (qm === 'kitchen' || qm === 'courier') st.mode = qm;
+      st.sound = localStorage.getItem('vf_orders_sound') !== '0';
+    } catch (e) { /* ignore */ }
+    document.body.classList.toggle('od-mode', !!st.mode);
+    document.addEventListener('pointerdown', unlockAudio, { once: true });
+    document.addEventListener('visibilitychange', function () { if (!document.hidden) document.title = 'Заказы | Voksy AI'; });
     var acts = document.getElementById('od-actions');
     acts.innerHTML = (S.staff() ? '' : '<button class="btn btn-sm btn-icon" type="button" id="od-set" title="Настройки заказов" aria-label="Настройки">' + icon('settings') + '</button>') +
       '<button class="btn btn-primary btn-sm" type="button" id="od-new">' + icon('plus') + '<span>Новый заказ</span></button>';
     document.getElementById('od-new').addEventListener('click', function () { editor(null); });
     var set = document.getElementById('od-set');
     if (set) set.addEventListener('click', settingsDialog);
+    checkPush(acts);
     var fab = document.createElement('button');
     fab.className = 'od-fab'; fab.type = 'button'; fab.innerHTML = icon('plus') + 'Заказ';
     fab.addEventListener('click', function () { editor(null); });
@@ -595,10 +868,15 @@
         }
       });
       // новые заказы от бота появляются сами
+      // новые заказы появляются сами: на «Кухне» и у «Курьера» — каждые 10 с, иначе раз в 20 с
+      var tick = 0;
       timer = setInterval(function () {
+        tick++;
+        if (!st.mode && tick % 2) return;
         var typing = document.activeElement && document.activeElement.id === 'od-q';
         if (!document.hidden && !typing && !document.querySelector('.vf-backdrop') && !document.querySelector('.st-drawer-wrap.open')) load(true);
-      }, 30000);
+      }, 10000);
+      remindTimer = setInterval(remind, 30000);
     });
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init); else init();

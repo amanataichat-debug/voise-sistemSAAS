@@ -391,6 +391,42 @@ check("голос: заказы за сегодня с выручкой и сп�
 brief = ov._brief_orders(db, owner, now)
 check("голос: сводка заказов в промпте (отменённые не считаются)", "Заказов сегодня: 4" in brief, brief[:200])
 
+# ── push о новом заказе: кухне и курьеру (раздел «Заказы») и владельцу, кроме того, кто оформил
+import time  # noqa: E402
+from backend.services import booking_alerts  # noqa: E402
+from backend.models.team import TeamMember  # noqa: E402
+SENT = []
+booking_alerts.SENDER = lambda owner_id, member_id, title, body, url, tag: SENT.append((member_id, title, body, url)) or 1
+booking_alerts.install()
+courier_id = str(db.query(TeamMember).filter(TeamMember.email == "bek.courier@gmail.com").first().id)
+
+
+def wait_sent(n=1):
+    for _ in range(60):
+        if len(SENT) >= n:
+            return
+        time.sleep(0.05)
+
+
+r = cl.post("/api/orders", headers=HO, json={"client_name": "Асель", "delivery_type": "delivery", "address": "Киевская 95",
+                                             "delivery_when": "к 19:00", "note": "без лука",
+                                             "items": [{"title": "Шапка-кубанка"}]})
+wait_sent(1)
+check("заказ владельца → push курьеру: номер, сумма, состав, доставка, пожелание; владельцу — нет",
+      r.status_code == 200 and any(m == courier_id and t.startswith("Новый заказ № ") and "сом" in t and "Шапка-кубанка" in b
+                                   and "доставка к 19:00" in b and "без лука" in b and u.startswith("/static/orders.html?order=")
+                                   for m, t, b, u in SENT) and not any(m is None for m, _, _, _ in SENT), SENT)
+SENT.clear()
+r = cl.post("/api/orders", headers=HS, json={"client_name": "От курьера 2", "delivery_type": "pickup",
+                                             "items": [{"title": "Ремонт подкладки", "price": 500}]})
+wait_sent(1)
+check("заказ курьера → push владельцу, самого курьера не будим",
+      r.status_code == 200 and any(m is None for m, _, _, _ in SENT) and not any(m == courier_id for m, _, _, _ in SENT), SENT)
+SENT.clear()
+plan_rows = booking_alerts.plan_orders(db, [r.json()["order"]["id"]], ("owner", str(owner.id)))
+check("plan_orders: от владельца — только сотрудникам с «Заказами»", [m for _, m, *_ in plan_rows] == [courier_id], plan_rows)
+check("в списке заказа есть время «принят на кухню»", "confirmed_at" in r.json()["order"])
+
 db.close()
 print(f"ПРОВАЛОВ: {failures}")
 sys.exit(1 if failures else 0)
