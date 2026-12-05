@@ -175,7 +175,7 @@ async def run_one(contact_id: str, direction: str) -> bool:
     from backend.models.user import User
     from backend.services import agent_tools, contact_lease
     from backend.services.agent_prompts import build_orchestrator_prompt
-    from backend.services.credit_service import CreditService
+    from backend.services.credit_service import CreditService, usage_cost_usd
     from backend.services.openrouter_client import get_openrouter_client
 
     db = SessionLocal()
@@ -196,6 +196,7 @@ async def run_one(contact_id: str, direction: str) -> bool:
         if not await contact_lease.acquire(db, contact.id, wait_seconds=0):
             return False      # клиент снова пишет — карточку обновим после
         prompt_tokens = completion_tokens = 0
+        cost_usd = 0.0
         tool_log: List[str] = []
         try:
             tools = crm_only(await agent_tools.build_postcall_tools(agent_config, db))
@@ -218,6 +219,7 @@ async def run_one(contact_id: str, direction: str) -> bool:
                 usage = resp.get("usage") or {}
                 prompt_tokens += int(usage.get("prompt_tokens") or 0)
                 completion_tokens += int(usage.get("completion_tokens") or 0)
+                cost_usd += usage_cost_usd(usage)
                 msg = resp["choices"][0]["message"]
                 calls = msg.get("tool_calls") or []
                 if not calls:
@@ -245,7 +247,8 @@ async def run_one(contact_id: str, direction: str) -> bool:
                 try:
                     CreditService.charge(db=db, user_id=user.id, model_slug=agent_config.orchestrator_model,
                                          prompt_tokens=prompt_tokens, completion_tokens=completion_tokens,
-                                         ref_type="postcall", ref_id=None, notes="chat_crm")
+                                         ref_type="postcall", ref_id=None, notes="chat_crm",
+                                         cost_usd=cost_usd)
                 except Exception as ce:
                     logger.error(f"[CHAT-CRM] charge failed: {ce}")
     except Exception as e:

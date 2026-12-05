@@ -1462,7 +1462,7 @@ async def assist(db: Session, user, *, action: str, text: str, language: Optiona
                  contact=None, settings: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Помощник: возвращает {text} — предложение, которое владелец сам отправит или поправит."""
     from backend.models.user import User
-    from backend.services.credit_service import CreditService
+    from backend.services.credit_service import CreditService, usage_cost_usd
     from backend.services.openrouter_client import get_openrouter_client
 
     if action not in ("fix", "translate", "translate_incoming", "draft"):
@@ -1493,7 +1493,7 @@ async def assist(db: Session, user, *, action: str, text: str, language: Optiona
     try:
         CreditService.charge(db, user.id, ASSIST_MODEL, int(usage.get("prompt_tokens") or 0),
                              int(usage.get("completion_tokens") or 0), ref_type="inbox_assist",
-                             notes=action)
+                             notes=action, cost_usd=usage_cost_usd(usage))
     except Exception as e:
         db.rollback()
         logger.warning(f"[INBOX] assist charge failed: {e}")

@@ -55,6 +55,32 @@ def activate_agent_trial(db: Session, user: User) -> bool:
     return True
 
 
+def usage_cost_usd(usage) -> float:
+    """
+    Реальная цена одного ответа OpenRouter в долларах (`usage.cost`, приходит при usage.include=true).
+    Нет поля / мусор → 0: тогда списание останется по таблице цен (calculate_cost берёт большее).
+    """
+    if not isinstance(usage, dict):
+        return 0.0
+    try:
+        cost = float(usage.get("cost") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    return cost if cost > 0 else 0.0
+
+
+def real_cost_credits(cost_usd: Optional[float]) -> float:
+    """Реальная цена в $ → кредиты с той же наценкой, что заложена в таблицу (`_CREDITS_PER_USD`)."""
+    try:
+        cost = float(cost_usd or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    if cost <= 0:
+        return 0.0
+    from backend.services.agent_models import _CREDITS_PER_USD
+    return cost * _CREDITS_PER_USD
+
+
 # ============================================================================
 # EXCEPTIONS
 # ============================================================================
@@ -153,13 +179,15 @@ class CreditService:
 
     @classmethod
     def charge_owner(cls, db: Session, user: User, *, model_slug: str, prompt_tokens: int, completion_tokens: int,
-                     ref_type: str, ref_id=None, notes: Optional[str] = None) -> int:
+                     ref_type: str, ref_id=None, notes: Optional[str] = None,
+                     cost_usd: Optional[float] = None) -> int:
         """Списать запрос владельца: кредиты, а чего не хватило — из кошелька. Возвращает тыйыны кошелька."""
-        cost = cls.calculate_cost(model_slug, prompt_tokens, completion_tokens)
+        cost = cls.calculate_cost(model_slug, prompt_tokens, completion_tokens, cost_usd)
         locked = db.execute(select(User).where(User.id == user.id)).scalar_one_or_none()
         have = max(0, (locked.credits_balance if locked is not None else 0) or 0)
         cls.charge(db=db, user_id=user.id, model_slug=model_slug, prompt_tokens=prompt_tokens,
-                   completion_tokens=completion_tokens, ref_type=ref_type, ref_id=ref_id, notes=notes)
+                   completion_tokens=completion_tokens, ref_type=ref_type, ref_id=ref_id, notes=notes,
+                   cost_usd=cost_usd)
         short = cost - min(cost, have)
         if short <= 0:
             return 0
@@ -174,8 +202,17 @@ class CreditService:
     # ------------------------------------------------------------------
     @classmethod
     def calculate_cost(cls, model_slug: str, prompt_tokens: int,
-                       completion_tokens: int) -> int:
-        """Считает стоимость в кредитах. Минимум 1 кредит за любой вызов."""
+                       completion_tokens: int, cost_usd: Optional[float] = None) -> int:
+        """
+        Считает стоимость в кредитах. Минимум 1 кредит за любой вызов.
+
+        05.12.2026 («ухожу в минус»): таблица цен моделей (`agent_models`) — это цена ПЕРВОГО провайдера
+        модели, а OpenRouter может отдать запрос другому, дороже: GPT-5.6 Luna у OpenAI $0.10/$0.60 за
+        млн токенов, у Amazon Bedrock и Azure — $0.20/$1.20 (+ запись кэша $0.25). Тогда мы платили вдвое
+        больше, чем списывали с клиента. Теперь, если известна реальная цена запросов (`usage.cost` из
+        ответа OpenRouter, `cost_usd` — сумма за прогон), берём БОЛЬШЕЕ из «по таблице» и «реальная цена
+        × наценка»: дороже прайса не продаём себе в убыток, дешевле прайса (кэш) клиенту не снижаем.
+        """
         rates = get_model_rates(model_slug)
         if not rates:
             # Неизвестный slug — берём ставки дефолтной модели как защиту.
@@ -185,10 +222,11 @@ class CreditService:
         prompt_tokens = max(0, prompt_tokens or 0)
         completion_tokens = max(0, completion_tokens or 0)
 
-        cost = math.ceil(
+        by_table = (
             (prompt_tokens / 1000.0) * rates["input_credits_per_1k"] +
             (completion_tokens / 1000.0) * rates["output_credits_per_1k"]
         )
+        cost = math.ceil(max(by_table, real_cost_credits(cost_usd)))
         return max(1, cost)
 
     # ------------------------------------------------------------------
@@ -205,9 +243,11 @@ class CreditService:
         ref_type: str,
         ref_id: Optional[UUID] = None,
         notes: Optional[str] = None,
+        cost_usd: Optional[float] = None,
     ) -> CreditTransaction:
         """
         Атомарное списание. SELECT FOR UPDATE на user.
+        cost_usd — реальная цена запросов у OpenRouter (сумма `usage.cost`), см. calculate_cost.
         Если баланса не хватает — списывает в ноль (НЕ в минус) и помечает
         транзакцию `partial=...`. НЕ бросает исключение — оркестратор уже
         отработал, факт расхода надо зафиксировать.
@@ -218,7 +258,7 @@ class CreditService:
         if not user:
             raise ValueError(f"User {user_id} not found")
 
-        cost = cls.calculate_cost(model_slug, prompt_tokens, completion_tokens)
+        cost = cls.calculate_cost(model_slug, prompt_tokens, completion_tokens, cost_usd)
 
         current = max(0, user.credits_balance or 0)
         actual_charge = min(cost, current)
@@ -230,6 +270,9 @@ class CreditService:
             note_parts.append(f"partial: charged {actual_charge}/{cost}")
         if notes:
             note_parts.append(notes)
+        if cost_usd:
+            # Себестоимость в истории: по ней админка видит реальную наценку (scripts/credits_margin.py).
+            note_parts.append(f"cost ${float(cost_usd):.6f}")
 
         tx = CreditTransaction(
             user_id=user_id,

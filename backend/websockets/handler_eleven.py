@@ -60,6 +60,7 @@ from backend.websockets.handler_fish import LOG_TAG, FishVoiceSession
 from backend.websockets.handler_live import LIVE_AUDIO_RATE, LiveVoiceSession, live_media_options
 from backend.websockets.live_client import LIVE_MODEL, LIVE_VOICES, OpenAILiveClient
 from backend.websockets.wallet_meter import EMPTY_MESSAGE as WALLET_EMPTY_MESSAGE, WalletMeter
+from backend.websockets.widget_guard import WidgetGuard
 
 logger = get_logger(__name__)
 
@@ -181,6 +182,8 @@ async def handle_eleven_websocket_connection(websocket: WebSocket, assistant_id:
     if CallLogRecorder.current() is None:  # виджет; у звонка журнал заводит SIP-роут
         CallLogRecorder(channel="widget").activate()
     client_id = str(uuid.uuid4())
+    guard: Optional[WidgetGuard] = None
+    meter: Optional[WalletMeter] = None
     await websocket.accept()
     _ensure_tables()
 
@@ -225,6 +228,12 @@ async def handle_eleven_websocket_connection(websocket: WebSocket, assistant_id:
         if not await meter.prepare():
             await fail("WALLET_EMPTY", WALLET_EMPTY_MESSAGE)
             return
+        # Виджет (сайт, тест в кабинете): предел длины и тишины — забытая вкладка не тарифицируется часами
+        # (widget_guard.py). У телефона свой сторож в SIP-роуте.
+        if not getattr(assistant, "telephony_mode", False):
+            guard = WidgetGuard(websocket, f"assistant {assistant.id}")
+            websocket = guard
+            guard.start()
         if engine == "gpt_live":
             await run_gpt_live_session(websocket, assistant, db, client_id, fail, meter)
             return
@@ -489,6 +498,17 @@ async def handle_eleven_websocket_connection(websocket: WebSocket, assistant_id:
             await websocket.send_json({"type": "error", "error": {"code": "server_error", "message": "Internal server error"}})
         except Exception:
             pass
+    finally:
+        if guard is not None:
+            guard.stop()
+        # Разговор упал с ошибкой посреди сессии — списание за прошедшие секунды всё равно делаем
+        # (finish идемпотентен: обычный путь уже списал и второй раз ничего не произойдёт).
+        if meter is not None and meter.started_at is not None:
+            log = CallLogRecorder.current()
+            try:
+                await meter.finish(getattr(log, "session_id", None) if log is not None else None)
+            except Exception as exc:
+                _log(f"wallet finish on error failed: {exc}", "ERROR")
 
 
 async def run_gpt_live_session(websocket: WebSocket, assistant: ElevenAssistantConfig, db: Session,
@@ -563,6 +583,29 @@ async def run_gpt_live_session(websocket: WebSocket, assistant: ElevenAssistantC
         if getattr(client, "prompt_style", "full") == "lean":
             call_log.add("session", "Слой платформы: короткий «живой» (LIVE_PROMPT_STYLE / LIVE_LEAN_USERS)")
 
+    try:
+        await _send_live_status(websocket, client, assistant, client_id, telephony)
+    except Exception:
+        # Браузер / мост отвалился в первые секунды: без этого сессия GPT-Live оставалась открытой (пинги
+        # клиента держат её живой) и OpenAI считал минуты, которые никто не оплатит (аудит 05.12.2026).
+        await client._safe_close_ws()
+        raise
+    _log(f"session {client_id} started on GPT-Live in {connect_ms}ms: assistant={assistant.id} '{assistant.name}' "
+         f"voice={client.voice} telephony={telephony} functions={client.enabled_functions}")
+
+    session = LiveVoiceSession(websocket, assistant, client, db, client_id, telephony=telephony,
+                               assistant_type="eleven", call_log=call_log, default_greeting=DEFAULT_ELEVEN_GREETING)
+    if meter is not None:
+        meter.on_low = session.wrap_up_for_wallet if telephony else None
+        meter.start(websocket)
+        session.on_session_end = lambda: meter.finish(client.dialog_session_id)
+    release_connection(db, f"eleven gpt-live {client_id}")  # разговор идёт без открытой транзакции
+    await session.run()
+    if meter is not None:
+        await meter.finish(client.dialog_session_id)
+
+
+async def _send_live_status(websocket, client, assistant, client_id: str, telephony: bool) -> None:
     await websocket.send_json({
         "type": "connection_status",
         "status": "connected",
@@ -583,16 +626,3 @@ async def run_gpt_live_session(websocket: WebSocket, assistant: ElevenAssistantC
         "enable_vision": False,
         "greeting_message": assistant.greeting_message or DEFAULT_ELEVEN_GREETING,
     })
-    _log(f"session {client_id} started on GPT-Live in {connect_ms}ms: assistant={assistant.id} '{assistant.name}' "
-         f"voice={client.voice} telephony={telephony} functions={client.enabled_functions}")
-
-    session = LiveVoiceSession(websocket, assistant, client, db, client_id, telephony=telephony,
-                               assistant_type="eleven", call_log=call_log, default_greeting=DEFAULT_ELEVEN_GREETING)
-    if meter is not None:
-        meter.on_low = session.wrap_up_for_wallet if telephony else None
-        meter.start(websocket)
-        session.on_session_end = lambda: meter.finish(client.dialog_session_id)
-    release_connection(db, f"eleven gpt-live {client_id}")  # разговор идёт без открытой транзакции
-    await session.run()
-    if meter is not None:
-        await meter.finish(client.dialog_session_id)

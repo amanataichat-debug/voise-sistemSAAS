@@ -51,6 +51,7 @@ from backend.services.credit_service import (
     InsufficientCreditsError,
     SubscriptionExpiredError,
     SubscriptionRequiredError,
+    usage_cost_usd,
 )
 
 logger = get_logger(__name__)
@@ -644,6 +645,7 @@ first_phrase — ОДНА короткая фраза до 15 слов: позд
                     model_slug=agent_config.orchestrator_model,
                     prompt_tokens=p_tok, completion_tokens=c_tok,
                     ref_type="precall", ref_id=agent_call.id, notes="precall",
+                    cost_usd=usage_cost_usd(response.get("usage")),
                 )
             except Exception as ce:
                 logger.error(f"[AGENT-PRECALL] (v3) Charge failed: {ce}", exc_info=True)
@@ -2112,6 +2114,7 @@ AGENT_CONTACT_ID: {str(agent_contact.id)}{situation_text}
         # Аккумулятор токенов по всем итерациям цикла tool calls (раздел 5.2, edge case 2)
         total_prompt = 0
         total_completion = 0
+        total_cost = 0.0  # реальная цена у OpenRouter ($), см. CreditService.calculate_cost
 
         # Статичный system + время в user-сообщении: префикс запроса
         # (tools + system) байт-в-байт одинаков между звонками → кэш провайдера.
@@ -2203,6 +2206,7 @@ AGENT_CONTACT_ID: {str(agent_contact.id)}{situation_text}
                 p_tok, c_tok = _extract_usage(response)
                 total_prompt += p_tok
                 total_completion += c_tok
+                total_cost += usage_cost_usd(response.get("usage"))
                 msg = response["choices"][0]["message"]
                 tool_calls = msg.get("tool_calls") or []
 
@@ -2383,7 +2387,7 @@ AGENT_CONTACT_ID: {str(agent_contact.id)}{situation_text}
                     CreditService.charge(
                         db=db, user_id=user.id,
                         model_slug=agent_config.orchestrator_model,
-                        prompt_tokens=total_prompt, completion_tokens=total_completion,
+                        prompt_tokens=total_prompt, completion_tokens=total_completion, cost_usd=total_cost,
                         ref_type="postcall", ref_id=agent_call.id,
                         notes="postcall",
                     )
@@ -2677,6 +2681,7 @@ class ChatOrchestrator:
         CreditService.precheck(db, user)
         total_prompt = 0
         total_completion = 0
+        total_cost = 0.0  # реальная цена у OpenRouter ($), см. CreditService.calculate_cost
 
         system_prompt = build_orchestrator_prompt(agent_config, include_time_block=False, db=db) + TELEGRAM_RICH_FORMAT_HINT
         history = telegram_history_row.history or []
@@ -2718,6 +2723,7 @@ class ChatOrchestrator:
             p_tok, c_tok = _extract_usage(response)
             total_prompt += p_tok
             total_completion += c_tok
+            total_cost += usage_cost_usd(response.get("usage"))
             msg = response["choices"][0]["message"]
             tool_calls = msg.get("tool_calls") or []
 
@@ -2760,7 +2766,7 @@ class ChatOrchestrator:
                 CreditService.charge(
                     db=db, user_id=user.id,
                     model_slug=agent_config.orchestrator_model,
-                    prompt_tokens=total_prompt, completion_tokens=total_completion,
+                    prompt_tokens=total_prompt, completion_tokens=total_completion, cost_usd=total_cost,
                     ref_type="telegram_chat", ref_id=agent_config.id,
                     notes=f"telegram_chat iterations: {iteration}",
                 )
@@ -2792,6 +2798,7 @@ class ChatOrchestrator:
 
         total_prompt = 0
         total_completion = 0
+        total_cost = 0.0  # реальная цена у OpenRouter ($), см. CreditService.calculate_cost
 
         system_prompt = build_orchestrator_prompt(agent_config, include_time_block=False, db=db) + TELEGRAM_RICH_FORMAT_HINT
         history = telegram_history_row.history or []
@@ -2826,6 +2833,7 @@ class ChatOrchestrator:
                 tool_calls_acc: Dict[int, Dict[str, Any]] = {}
                 p_tok = 0
                 c_tok = 0
+                cost_piece = 0.0
 
                 # Ожидание модели — секунды и десятки секунд: читающую транзакцию закрываем, соединение в пул
                 release_connection(db, "orchestrator llm")
@@ -2839,6 +2847,7 @@ class ChatOrchestrator:
                     if usage:
                         p_tok = int(usage.get("prompt_tokens", 0) or 0)
                         c_tok = int(usage.get("completion_tokens", 0) or 0)
+                        cost_piece = usage_cost_usd(usage)
 
                     choices = chunk.get("choices") or []
                     if not choices:
@@ -2866,6 +2875,7 @@ class ChatOrchestrator:
 
                 total_prompt += p_tok
                 total_completion += c_tok
+                total_cost += cost_piece
 
                 # Нет тулколлов → это финальный ответ.
                 if not tool_calls_acc:
@@ -2919,7 +2929,7 @@ class ChatOrchestrator:
                     CreditService.charge(
                         db=db, user_id=user.id,
                         model_slug=agent_config.orchestrator_model,
-                        prompt_tokens=total_prompt, completion_tokens=total_completion,
+                        prompt_tokens=total_prompt, completion_tokens=total_completion, cost_usd=total_cost,
                         ref_type="telegram_chat", ref_id=agent_config.id,
                         notes=f"telegram_chat (stream) iterations: {iteration}",
                     )
@@ -3033,6 +3043,7 @@ class ChatOrchestrator:
         CreditService.precheck_owner(db, user)   # кредиты кончились — платит кошелёк
         total_prompt = 0
         total_completion = 0
+        total_cost = 0.0  # реальная цена у OpenRouter ($), см. CreditService.calculate_cost
 
         debug_log: List[Dict[str, Any]] = []
         debug_log.append({"ts": self._now_ts(), "type": "user_message", "data": message})
@@ -3083,6 +3094,7 @@ class ChatOrchestrator:
             p_tok, c_tok = _extract_usage(response)
             total_prompt += p_tok
             total_completion += c_tok
+            total_cost += usage_cost_usd(response.get("usage"))
             msg = response["choices"][0]["message"]
             tool_calls = msg.get("tool_calls") or []
 
@@ -3134,7 +3146,7 @@ class ChatOrchestrator:
                 CreditService.charge_owner(
                     db, user,
                     model_slug=agent_config.orchestrator_model,
-                    prompt_tokens=total_prompt, completion_tokens=total_completion,
+                    prompt_tokens=total_prompt, completion_tokens=total_completion, cost_usd=total_cost,
                     ref_type="chat", ref_id=agent_config.id,
                     notes=f"chat iterations: {iteration}",
                 )
@@ -3180,6 +3192,7 @@ class ChatOrchestrator:
         CreditService.precheck(db, user)
         total_prompt = 0
         total_completion = 0
+        total_cost = 0.0  # реальная цена у OpenRouter ($), см. CreditService.calculate_cost
 
         message = public_intake.clip_message(message)
         known_contacts = public_intake.find_known_contacts(db, agent_config.id, message)
@@ -3221,6 +3234,7 @@ class ChatOrchestrator:
             p_tok, c_tok = _extract_usage(response)
             total_prompt += p_tok
             total_completion += c_tok
+            total_cost += usage_cost_usd(response.get("usage"))
             msg = response["choices"][0]["message"]
             tool_calls = msg.get("tool_calls") or []
 
@@ -3265,7 +3279,7 @@ class ChatOrchestrator:
                 CreditService.charge(
                     db=db, user_id=user.id,
                     model_slug=agent_config.orchestrator_model,
-                    prompt_tokens=total_prompt, completion_tokens=total_completion,
+                    prompt_tokens=total_prompt, completion_tokens=total_completion, cost_usd=total_cost,
                     ref_type="chat_public", ref_id=agent_config.id,
                     notes=f"public intake iterations: {iteration}",
                 )
@@ -3299,6 +3313,7 @@ class ChatOrchestrator:
 
         total_prompt = 0
         total_completion = 0
+        total_cost = 0.0  # реальная цена у OpenRouter ($), см. CreditService.calculate_cost
 
         debug_log: List[Dict[str, Any]] = []
         debug_log.append({"ts": self._now_ts(), "type": "user_message", "data": message})
@@ -3347,6 +3362,7 @@ class ChatOrchestrator:
                 tool_calls_acc: Dict[int, Dict[str, Any]] = {}
                 p_tok = 0
                 c_tok = 0
+                cost_piece = 0.0
 
                 # Ожидание модели — секунды и десятки секунд: читающую транзакцию закрываем, соединение в пул
                 release_connection(db, "orchestrator llm")
@@ -3362,6 +3378,7 @@ class ChatOrchestrator:
                     if usage:
                         p_tok = int(usage.get("prompt_tokens", 0) or 0)
                         c_tok = int(usage.get("completion_tokens", 0) or 0)
+                        cost_piece = usage_cost_usd(usage)
 
                     choices = chunk.get("choices") or []
                     if not choices:
@@ -3389,6 +3406,7 @@ class ChatOrchestrator:
 
                 total_prompt += p_tok
                 total_completion += c_tok
+                total_cost += cost_piece
 
                 # No tool calls → this iteration produced the final answer.
                 if not tool_calls_acc:
@@ -3461,7 +3479,7 @@ class ChatOrchestrator:
                     CreditService.charge_owner(
                         db, user,
                         model_slug=agent_config.orchestrator_model,
-                        prompt_tokens=total_prompt, completion_tokens=total_completion,
+                        prompt_tokens=total_prompt, completion_tokens=total_completion, cost_usd=total_cost,
                         ref_type="chat", ref_id=agent_config.id,
                         notes=f"chat iterations: {iteration}",
                     )

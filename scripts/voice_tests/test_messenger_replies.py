@@ -86,10 +86,14 @@ c = orc.OpenRouterClient()
 c.api_key = "k"
 asyncio.run(c.chat_completion("deepseek/deepseek-v4-pro", [{"role": "user", "content": "x"}],
                               tools=[{"type": "function", "function": {"name": "f", "parameters": {}}}]))
-check("запрос с инструментами: provider.sort=latency", captured.get("provider") == {"sort": "latency"}, captured.get("provider"))
+# 05.12.2026: самый быстрый сервер — но не дороже прайса модели (provider.max_price, test_credits_cost.py)
+check("запрос с инструментами: provider.sort=latency + потолок цены",
+      captured.get("provider") == {"sort": "latency", "max_price": {"prompt": 0.435, "completion": 0.87}},
+      captured.get("provider"))
 captured.clear()
 asyncio.run(c.chat_completion("deepseek/deepseek-v4-pro", [{"role": "user", "content": "x"}]))
-check("без инструментов провайдер не трогаем", "provider" not in captured)
+check("без инструментов — без сортировки, только потолок цены",
+      captured.get("provider") == {"max_price": {"prompt": 0.435, "completion": 0.87}}, captured.get("provider"))
 
 src = open(os.path.join(ROOT, "backend/services/agent_orchestrator.py"), encoding="utf-8").read()
 check("переписка: сначала ответ клиенту, память — в том же шаге или после", "0. СНАЧАЛА ОТВЕТЬ КЛИЕНТУ" in src)
