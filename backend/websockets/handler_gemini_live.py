@@ -43,9 +43,9 @@ from backend.core.logging import get_logger
 from backend.models.eleven_assistant import (
     DEFAULT_ELEVEN_GREETING,
     GEMINI_LIVE_DEFAULT_VOICE,
-    GEMINI_LIVE_VOICES,
     ElevenConversation,
 )
+from backend.services import gemini_voices
 from backend.models.user import User
 from backend.websockets.call_guard import CallEndGuard
 from backend.websockets.call_log import CallLogRecorder
@@ -57,13 +57,26 @@ from backend.websockets.wallet_meter import WalletMeter
 
 logger = get_logger(__name__)
 
-GEMINI_IN_RATE = 16000        # Gemini Live принимает PCM16 16 кГц
+GEMINI_IN_RATE = 16000        # Gemini Live принимает PCM16 16 кГц (линия оператора на gemini-4-live — 8 кГц, см. ниже)
+PHONE_IN_RATE = 8000
+
+
+def phone_8k_enabled() -> bool:
+    """Gemini 4 Live: звук оператора (8 кГц) уходит в Gemini как есть — `audio/pcm;rate=8000`. Для такого звука у
+    gemini-4-live свой детектор речи, настроенный под шумную линию, короткие «да/нет» и перебивания (документация
+    Live API, best practices). GEMINI_PHONE_8K=0 — по-старому, 16 кГц."""
+    return os.getenv("GEMINI_PHONE_8K", "1").strip().lower() not in ("0", "false", "no", "off")
 WIDGET_IN_RATE = 24000        # микрофон виджета в full-duplex (как у GPT-Live)
 GEMINI_OUT_RATE = 24000
 # Клиент заговорил, пока ответ ещё доигрывается (Google считает ход законченным) → обрываем доигрывание,
 # если осталось больше этого (сек). GEMINI_PLAYBACK_BARGE_IN=0 — выключатель.
 PLAYBACK_BARGE_IN = os.getenv("GEMINI_PLAYBACK_BARGE_IN", "1").strip().lower() not in ("0", "false", "no", "off")
 PLAYBACK_BARGE_MIN_LEFT_S = 0.35
+# Одно прощание и сразу трубка (этап 5 ТЗ голосов, 04.12.2026): hangup_call без прощания — ждём одну фразу
+FAREWELL_TEXT_SETTLE_SEC = 0.5   # текст прощания догоняет звук, прежде чем решать «уже попрощался?»
+FAREWELL_START_WAIT_SEC = 4.0    # после hangup_call звука нет столько — трубка без прощания (было 8 с у адаптера)
+FAREWELL_AUDIO_IDLE_SEC = 0.8    # звук прощания перестал приходить — фраза сгенерирована (Gemini быстрее реального)
+FAREWELL_MAX_SEC = 15.0
 _PLACEHOLDERS = {"[no user input]", "[no response]", "[interrupted]", "[incomplete - disconnected]"}
 
 
@@ -77,12 +90,9 @@ def _log(message: str, level: str = "INFO") -> None:
 
 
 def resolve_voice(live_voice: Optional[str]) -> str:
-    """Имя голоса Gemini с правильным регистром (в колонке оно в нижнем); чужой голос → по умолчанию."""
-    wanted = (live_voice or "").strip().lower()
-    for name in GEMINI_LIVE_VOICES:
-        if name.lower() == wanted:
-            return name
-    return GEMINI_LIVE_DEFAULT_VOICE
+    """Имя голоса Gemini с правильным регистром (в колонке оно в нижнем): классический или из библиотеки
+    Gemini 4 Live (services/gemini_voices.py); чужой голос → по умолчанию."""
+    return gemini_voices.resolve(live_voice) or GEMINI_LIVE_DEFAULT_VOICE
 
 
 def resolve_api_key(db: Session, assistant) -> Optional[str]:
@@ -183,6 +193,10 @@ class _ObserveSocket:
         self._session = session
 
     async def send_json(self, data, mode: str = "text"):
+        if (isinstance(data, dict) and data.get("function") == "hangup_call"
+                and data.get("type") in ("function_call.started", "function_call.executing")):
+            # одно прощание и сразу трубка (этап 5): трубку на телефоне кладёт сессия, а не ожидание адаптера
+            data = await self._session.on_hangup_event(data)
         if isinstance(data, dict) and data.get("type") == "gemini.voice_activity":
             # служебный сигнал детектора речи Google: решает сессия, клиенту (мост/виджет) не нужен
             try:
@@ -251,11 +265,18 @@ class GeminiLiveVoiceSession:
         self._play_until = 0.0
         self.playback_barge_ins = 0
         # АРУ голоса звонящего — для тихой линии оператора; звонок WhatsApp (широкая полоса) идёт как есть
-        self.input_level = PhoneInputLevel() if (telephony and not getattr(assistant, "line_wideband", False)) else None
+        narrowband = bool(telephony) and not getattr(assistant, "line_wideband", False)
+        self.input_level = PhoneInputLevel() if narrowband else None
+        # Линия оператора на gemini-4-live — в Gemini 8 кГц (телефонный детектор речи), см. phone_8k_enabled
+        self.client.phone_8k = narrowband and phone_8k_enabled()
+        self._down_state = None
         # Эхо и шум линии, пока агент доигрывает ответ (07.11.2026, общий с GPT-Live echo_gate.py): на громкой связи
         # детектор речи Google слышал эхо голоса агента и обрывал его же фразу (on_voice_activity → barge-in)
         self.echo_gate = LineEchoGate(enabled=bool(telephony) and bool(getattr(settings, "LIVE_PHONE_ECHO_GATE", True)))
         self._hangup_in_progress = False   # hangup_call сработал — доигрывание прощания больше не перебиваем
+        self._hangup_decided_at: Optional[float] = None   # hangup_call: когда решили, как кладём трубку
+        self._hangup_task: Optional[asyncio.Task] = None
+        self._last_speech_end_at = 0.0     # последний assistant.speech.ended (у Gemini — turnComplete)
         register = getattr(websocket, "set_wrap_up", None)   # SIP-адаптер: предел длительности звонка
         if callable(register):
             register(self.wrap_up_for_time_limit)
@@ -292,6 +313,8 @@ class GeminiLiveVoiceSession:
             self._play_until = max(now, self._play_until) + secs
         elif mtype == "conversation.interrupted" and not self.greeting_protected():
             self._play_until = 0.0
+        elif mtype == "assistant.speech.ended":
+            self._last_speech_end_at = time.time()
         if not self._greet_generated:
             if mtype == "response.audio.delta":
                 if self._greet_first_audio is None:
@@ -392,6 +415,80 @@ class GeminiLiveVoiceSession:
         if self.call_log is not None:
             self.call_log.add("session", "Прощание: hangup_call выполнен, звонок завершается")
 
+    async def on_hangup_event(self, data: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        hangup_call прошёл защиту (call_guard.gate). Этап 5 ТЗ голосов, 04.12.2026: «попрощался и долго не клал
+        трубку», «прощался дважды». Функции у карточек BLOCKING: после ответа функции Gemini начинает НОВУЮ реплику, а
+        адаптер ждал её начала до 8 с. Теперь решает код:
+        - агент уже попрощался в этой реплике (звук прощания пришёл раньше вызова) → ответ функции «молчи», трубка
+          сразу после доигрывания (call.hangup с drain), звук модели после метки «трубка» в линию не идёт;
+        - не попрощался → ответ функции «одна короткая фраза прощания», трубка, как только она доиграет
+          (нет звука за FAREWELL_START_WAIT_SEC — трубка без неё).
+        Адаптеру уходит hangup_by_session: своё ожидание он не запускает.
+
+        Здесь не ждём: этот вызов идёт из цикла чтения сообщений Google, и пауза в нём не дала бы прийти тексту
+        прощания, которого ждём. Решение — в отдельной задаче; ответ функции ждёт его через future
+        (client.farewell_said → контекст hangup_call, backend/functions/hangup_call.py).
+        """
+        if not self.telephony:
+            return data
+        out = dict(data, hangup_by_session=True)
+        if data.get("type") != "function_call.executing" or self._hangup_decided_at is not None:
+            return out
+        self._hangup_decided_at = time.time()
+        decision = asyncio.get_running_loop().create_future()
+        self.client.farewell_said = decision   # handler_gemini кладёт это в контекст функции → текст ответа hangup_call
+        self._note_hangup_started()
+        self._hangup_task = asyncio.create_task(self._decide_hangup(decision))
+        return out
+
+    async def _decide_hangup(self, decision: "asyncio.Future") -> None:
+        """Попрощался ли агент → ответ функции и трубка (сразу после доигрывания или после одной фразы прощания)."""
+        try:
+            said = self.guard.farewell_said()
+            if not said and time.time() - self.guard.last_audio_at < 1.0:
+                # текст прощания (outputTranscription) может прийти чуть позже звука — даём ему догнать
+                await asyncio.sleep(FAREWELL_TEXT_SETTLE_SEC)
+                said = self.guard.farewell_said()
+            if not decision.done():
+                decision.set_result(said)
+            if self.call_log is not None:
+                self.call_log.add("session", "hangup_call: агент уже попрощался — трубка, как только прощание доиграет, "
+                                             "второе прощание не нужно" if said else
+                                  "hangup_call: агент ещё не попрощался — одна короткая фраза прощания, потом трубка")
+            if said:
+                await self._request_hangup("farewell_said")
+            else:
+                await self._hangup_after_farewell(time.time())
+        except asyncio.CancelledError:
+            if not decision.done():
+                decision.cancel()
+
+    async def _hangup_after_farewell(self, since: float) -> None:
+        """Ждём одну фразу прощания после hangup_call: звук пошёл → её конец (turnComplete или пауза в звуке) →
+        трубка после доигрывания. Звука нет FAREWELL_START_WAIT_SEC — трубка без прощания."""
+        try:
+            while True:
+                await asyncio.sleep(0.1)
+                now = time.time()
+                if self.guard.last_audio_at > since:
+                    if (self._last_speech_end_at > self.guard.last_audio_at - 0.05
+                            or now - self.guard.last_audio_at >= FAREWELL_AUDIO_IDLE_SEC
+                            or now - since >= FAREWELL_MAX_SEC):
+                        break
+                elif now - since >= FAREWELL_START_WAIT_SEC:
+                    if self.call_log is not None:
+                        self.call_log.add("session", f"После hangup_call агент молчал {FAREWELL_START_WAIT_SEC:.0f} с — "
+                                                     "кладём трубку без прощания")
+                    break
+            await self._request_hangup("farewell")
+        except asyncio.CancelledError:
+            pass
+
+    async def _request_hangup(self, reason: str) -> None:
+        self.guard.hangup_sent = True
+        await self.websocket.send_json({"type": "call.hangup", "reason": reason, "drain": True})
+
     def playback_left(self, now: Optional[float] = None) -> float:
         """Сколько секунд ответа агента ещё не доиграно у собеседника."""
         return max(0.0, self._play_until - (now or time.time()))
@@ -433,6 +530,10 @@ class GeminiLiveVoiceSession:
             now = time.time()
             data = self.echo_gate.process(data, agent_active=self._play_until + ECHO_TAIL_SEC > now,
                                           dur=len(data) / 2 / GEMINI_IN_RATE, now=now)
+        rate = getattr(self.client, "audio_in_rate", GEMINI_IN_RATE)
+        if rate != GEMINI_IN_RATE:
+            # линия оператора: адаптер поднял 8 кГц до 16, возвращаем родные 8 кГц (полоса та же, до 4 кГц)
+            data, self._down_state = audioop.ratecv(data, 2, 1, GEMINI_IN_RATE, rate, self._down_state)
         if self.greeting_protected():
             data = b"\x00" * len(data)
         await self.client.process_audio(data)
@@ -524,6 +625,8 @@ class GeminiLiveVoiceSession:
             await self._finish(reason)
 
     async def _finish(self, reason: str) -> None:
+        if self._hangup_task is not None and not self._hangup_task.done():
+            self._hangup_task.cancel()
         elapsed = time.time() - self.started_at
         # Реплика, которую Gemini не успел закрыть turnComplete, уже ушла в turn_saver через финальное сохранение
         saved = 0
@@ -572,6 +675,10 @@ class GeminiLiveVoiceSession:
                    ". Gemini не прислал ни одного звука — смотрите предупреждения выше"),
                 level="info" if self.interruption_state["assistant_audio_ever"] else "warning",
             )
+            if self.telephony and self.guard.farewells.count:
+                n = self.guard.farewells.count
+                self.call_log.add("session", f"Прощаний агента за звонок: {n}"
+                                  + (" — должно быть одно" if n >= 2 else ""), level="warning" if n >= 2 else "info")
             if self._owns_call_log:
                 await self.call_log.save()
         await self._send_webhook()
@@ -679,6 +786,13 @@ async def run_gemini_live_session(websocket: WebSocket, assistant, db: Session, 
     client = GeminiLiveClient(api_key, assistant, client_id, db, user_agent,
                               voice_override=voice, record_conversation=False, realtime_text=True,
                               await_setup=True, voice_hints=True, telephony=telephony, blocking_tools=True)
+    # Язык и акцент голоса Gemini 4 Live (speechConfig.languageCode) — по фразе приветствия: с неё агент начинает
+    # разговор («Саламатсызбы» → ky, «Здравствуйте» → ru); нет языка во фразе — язык карточки
+    try:
+        from backend.websockets.voice_hints import greeting_language
+        client.speech_language = greeting_language(greeting, getattr(assistant, "language", None))
+    except Exception as exc:
+        _log(f"speech language skipped: {exc}", "WARNING")
     connect_task = asyncio.create_task(client.connect())
 
     sub = await sub_task
@@ -743,6 +857,7 @@ async def _start_gemini_live(websocket, client, assistant, db, client_id: str, t
                              greeting: str, session_id: str, connect_ms: int) -> None:
     """Запись диалога, журнал звонка и connection_status — до разговора."""
     client.conversation_record_id = await asyncio.to_thread(_create_conversation_record, db, assistant, session_id)
+    voice = client.voice_used or voice   # после отката на gemini-3.8-live голос библиотеки заменён классическим
 
     call_log = CallLogRecorder.current()
     if call_log is not None:
@@ -763,6 +878,19 @@ async def _start_gemini_live(websocket, client, assistant, db, client_id: str, t
         _langs = getattr(client, "sent_transcription_languages", None) or []
         thinking_note += (f"; текст речи клиента: {', '.join(_langs)}" if _langs
                           else "; текст речи клиента: без подсказки языков")
+        if client.sent_speech_language:
+            thinking_note += f"; язык и акцент голоса: {client.sent_speech_language}"
+        if telephony:
+            thinking_note += f"; звук линии в модель {client.audio_in_rate // 1000} кГц"
+        if getattr(client, "ky_speech_rule", False):
+            thinking_note += "; правило кыргызской речи — по-кыргызски"
+        try:
+            from backend.services import gemini_voices as _gv, voice_styles as _vs
+            _style = _vs.title(_gv.style_of(voice))
+            if _style:
+                thinking_note += f"; характер голоса: {_style.lower()}"
+        except Exception:
+            pass
         call_log.add("session", f"Сессия начата: Google {client.model}{thinking_note} (речь в речь), голос {voice}; "
                                 f"подключение {connect_ms} мс; промпт {client.system_prompt_chars} симв. "
                                 f"(карточка + знания агента + правила манеры)",
@@ -788,7 +916,7 @@ async def _start_gemini_live(websocket, client, assistant, db, client_id: str, t
         "full_duplex": True,
         "audio_rate": GEMINI_OUT_RATE,
         "voice": voice,
-        "voices": GEMINI_LIVE_VOICES,
+        "voices": gemini_voices.all_voices(),
         "session_id": client.session_id,
         "client_id": client_id,
         "functions_enabled": len(client.enabled_functions),

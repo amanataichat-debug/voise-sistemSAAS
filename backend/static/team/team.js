@@ -21,6 +21,7 @@
     { id: 'accountant', title: 'Бухгалтер', perms: ['finance', 'analytics'] },
     { id: 'sales', title: 'Менеджер', perms: ['inbox', 'crm', 'orders', 'catalog'] },
     { id: 'seller', title: 'Продавец', perms: ['inbox', 'orders', 'catalog'] },
+    { id: 'kitchen', title: 'Кухня', perms: ['orders'] },
     { id: 'courier', title: 'Курьер', perms: ['orders'] },
     { id: 'operator', title: 'Оператор чатов', perms: ['inbox'] }
   ];
@@ -448,7 +449,8 @@
     var custom = (d.roles || []).map(function (r) { return { id: 'role:' + r.id, roleId: r.id, title: r.title, perms: r.permissions.slice(), custom: true }; });
     var presets = custom.concat(PRESETS.map(function (p) {
       var ok = p.perms.filter(function (k) { return perms.some(function (x) { return x.key === k; }); });
-      var sig = ok.slice().sort().join();
+      // «Кухня» и «Курьер» — один раздел «Заказы», но разные экраны (должность выбирает экран) — обе роли видны
+      var sig = ok.slice().sort().join() + (p.id === 'kitchen' || p.id === 'courier' ? ':' + p.id : '');
       // без нужных разделов роль не показываем; одинаковые наборы (Управляющий без «Финансов») — один раз
       if (!ok.length || seenSets[sig] || (p.id === 'accountant' && ok.indexOf('finance') < 0)) return null;
       seenSets[sig] = true;
@@ -504,6 +506,9 @@
       Array.prototype.forEach.call(el.querySelectorAll('.tm-preset'), function (b) {
         var p = presets.filter(function (x) { return x.id === b.getAttribute('data-preset'); })[0];
         var on = p && (selectedRole ? p.roleId === selectedRole : !p.custom && p.perms.slice().sort().join() === sig());
+        // «Кухня» и «Курьер» с одним набором разделов — горит та, что в должности
+        var rt = ((el.querySelector('#tm-role') || {}).value || '').trim();
+        if (on && (p.id === 'kitchen' || p.id === 'courier') && (rt === 'Кухня' || rt === 'Курьер')) on = rt === p.title;
         b.classList.toggle('on', !!on);
       });
     }

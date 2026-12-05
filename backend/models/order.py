@@ -47,6 +47,10 @@ class Order(Base):
     delivery_when = Column(String(120), nullable=True)                         # «сегодня к 18:00»
     payment_method = Column(String(16), nullable=True)                         # cash | card | transfer | qr
     paid = Column(Boolean, nullable=False, default=False)
+    paid_at = Column(DateTime(timezone=True), nullable=True)
+    # Проверка чека агентом (05.12.2026): {status: ok|failed, by: receipt, file_id, fingerprint, amount, date,
+    # checked_at, problems} — order_payment.run; кабинет показывает «оплачен по чеку» или причину отказа
+    payment_info = Column(JSONB, nullable=True)
     source = Column(String(16), nullable=True)                                 # owner | staff | bot
     channel = Column(String(16), nullable=True)                                # whatsapp | telegram | instagram | call | web
     created_by = Column(String(120), nullable=True)                            # имя сотрудника

@@ -218,5 +218,72 @@ call = types.SimpleNamespace(direction="inbound", caller="996700000000", call_me
 ctx = sgs.SipGatewayService.call_context_text(call)
 check("контекст входящего: позвонил клиент, не представляться снова", "не представляйся снова" in ctx and "Это входящий" in ctx)
 
+# ── звонок d639b60a (05.12.2026): лимит 500 токенов, «Актёрской сможешь общаться», язык — за клиентом ─────────
+check("«Актёрской сможешь общаться?» = просьба о кыргызском", rq("момент, э-э Актёрской сможешь общаться") == "ky")
+check("«актёрский состав» — не просьба о языке", rq("актёрский состав хороший") is None)
+check("«по-киргизски» — просьба о кыргызском", rq("А можно по-киргизски?") == "ky")
+check("кыргызская речь казахскими буквами — кыргызская", ll.is_kyrgyz_speech("Где-то 3 адам, 3 адамға қандай суши алсақ болады"))
+check("одно слово «Доставка» — не русская речь", not ll.is_russian_speech("Доставка"))
+check("ясная русская фраза — русская", ll.is_russian_speech("Можно мне тогда два сета на дом, пожалуйста"))
+check("искажённое «Да, слушай, там далее» — не повод уйти на русский", not ll.is_russian_speech("Да, слушай, там далее"))
+l4 = ll.LanguageLock()
+l4.feed_turn("Бизде кафе бар, канча турат?", 0)
+check("две кыргызские → кыргызский", l4.feed_turn("Мен өзүм жооп берем, убактым жок", 1) == "ky")
+check("короткие русские слова язык не меняют",
+      l4.feed_turn("Запечённые", 2) is None and l4.feed_turn("С лососем", 3) is None and l4.feed_turn("Доставка", 4) is None)
+l4.feed_turn("Скажите, а сколько у вас стоит доставка до дома?", 5)
+check("две ясные русские фразы → русский (язык за клиентом)",
+      l4.feed_turn("Нет, давайте лучше по времени, мне к семи надо", 6) == "ru" and l4.locked == "ru")
+l4.feed_turn("Бизде кафе бар, канча турат?", 7)
+check("снова две кыргызские → снова кыргызский", l4.feed_turn("Мен өзүм жооп берем, убактым жок", 8) == "ky")
+l5 = ll.LanguageLock()
+l5.feed_partial("лучше по-русски", 100.0)
+l5.feed_turn("Бизде кафе бар, канча турат?", 110.0)
+check("просьба о русском держится минуту", l5.feed_turn("Мен өзүм жооп берем, убактым жок", 120.0) is None)
+l5.feed_turn("Бизде кафе бар, канча турат?", 200.0)
+l5.feed_turn("Мен өзүм жооп берем", 210.0)
+check("через минуту кыргызская речь возвращает кыргызский", l5.locked == "ky")
+
+long_turns = [("assistant", "Үч адамга эң туурасын тандап берейин, менюну карап турам, ээ... сетерди карап чыктым, "
+               "бирок үч адамга ылайыктуусун так таппай койдум. Силерге көбүрөөк запечённый роллдор жагабы?")] * 8
+long_turns += [("user", "Где-то 3 адам, 3 адамға қандай суши алсақ болады")] * 6
+for lang in ("ky", "ru"):
+    txt = ll.lock_instruction(lang, long_turns)
+    check(f"инструкция языка ({lang}) с разговором влезает в 500 токенов Live (оценка с запасом)",
+          ll.estimate_tokens(txt) <= ll.APPEND_SAFE_TOKENS < ll.APPEND_MAX_TOKENS, ll.estimate_tokens(txt))
+check("история в инструкции осталась (хвост разговора)", "Кардар:" in ll.lock_instruction("ky", long_turns))
+try:
+    import tiktoken
+    enc = tiktoken.get_encoding("o200k_base")
+    real = len(enc.encode(ll.lock_instruction("ky", long_turns)))
+    check("настоящий счёт токенов (o200k) ≤ 500", real <= 500, real)
+except ImportError:
+    pass
+check("оценка токенов консервативна для кыргызского", ll.estimate_tokens(ll.LOCK_INSTRUCTIONS["ky"]) >= 170)
+check("fit_tokens режет длинный текст под лимит", ll.estimate_tokens(ll.fit_tokens("сөз " * 2000)) <= ll.APPEND_SAFE_TOKENS)
+check("инструкция кыргызского разрешает вернуться на русский за клиентом", "орусчага өт" in ll.LOCK_INSTRUCTIONS["ky"])
+check("инструкция русского разрешает вернуться на кыргызский", "кыргызский" in ll.LOCK_INSTRUCTIONS["ru"].split("канцелярита")[-1])
+
+
+async def _append_cut():
+    c = lc.OpenAILiveClient.__new__(lc.OpenAILiveClient)
+    sent = []
+
+    async def fake_send(payload):
+        sent.append(payload)
+        return True
+    c._send = fake_send
+    await c.append_instructions("сөз " * 3000)
+    first = sent[-1]
+    ok = first["type"] == "session.instructions.append" and ll.estimate_tokens(first["content"]) <= ll.APPEND_SAFE_TOKENS
+    await c._handle_error_event({"error": {"code": "invalid_value", "message": "Context append text must not exceed 500 tokens.",
+                                           "client_event_id": first["event_id"]}})
+    retry = sent[-1]
+    return ok, retry is not first and len(retry["content"]) < len(first["content"])
+
+ok_cut, ok_retry = asyncio.run(_append_cut())
+check("append_instructions сам режет текст под лимит 500 токенов", ok_cut)
+check("отказ «must not exceed 500 tokens» → один повтор короче", ok_retry)
+
 print("\nПРОВАЛОВ:", failures)
 sys.exit(1 if failures else 0)

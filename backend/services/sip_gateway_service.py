@@ -928,6 +928,14 @@ class SipGatewayService:
         bookings = SipGatewayService.contact_bookings_line(db, contact)
         if bookings:
             lines.append(bookings)
+        try:
+            from backend.services.order_service import contact_orders_line
+            orders = contact_orders_line(db, contact)
+        except Exception as e:
+            logger.warning(f"[SIP] contact orders failed: {e}")
+            orders = ""
+        if orders:
+            lines.append(orders)
         return "\n".join(lines) + (timeline or "")
 
     @staticmethod

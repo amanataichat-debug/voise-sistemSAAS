@@ -291,6 +291,23 @@ wmsg(c_time, "inbound", "Позвоните мне через 2 часа", 50)
 wmsg(c_time, "outbound", "Хорошо, позвоню в 16:00", 45)
 check("клиент сам назвал время звонка → «замолчал» не звоним (звонок на его время ставит агент)",
       silence_call.due(db, agent, c_time, now) is None)
+# заказ оформлен — бот пишет последним («заказ принят»), но звонить «замолчал» нельзя (04.12.2026, суши)
+from backend.models.order import Order  # noqa: E402
+c_order = new_client("Айбек", "+996700111006")
+wmsg(c_order, "inbound", "Да, всё верно, наличными", 50)
+wmsg(c_order, "outbound", "Спасибо! Заказ № 1001 передали на кухню", 45)
+check("заказа нет → молчание после ответа бота = звонок", silence_call.due(db, agent, c_order, now) is not None)
+_o = Order(user_id=u.id, number=1001, contact_id=c_order.id, status="new",
+           items=[{"title": "Сет ЮМИ", "qty": 1, "price": 1340}], subtotal=1340, total=1340,
+           created_at=now - timedelta(minutes=46))
+db.add(_o)
+db.commit()
+check("клиент оформил заказ → «замолчал» не звоним", silence_call.due(db, agent, c_order, now) is None)
+_o.status = "cancelled"
+db.commit()
+check("заказ отменён → снова как обычное молчание", silence_call.due(db, agent, c_order, now) is not None)
+db.delete(_o)
+db.commit()
 c_plain = new_client("Сезим", "+996700111005")
 wmsg(c_plain, "inbound", "Сколько стоит массаж спины?", 50)
 wmsg(c_plain, "outbound", "1 500 сом за 40 минут. Записать вас?", 45)

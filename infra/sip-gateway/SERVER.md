@@ -197,7 +197,18 @@ Asterisk, мост и Render, не трогая оператора.
 конвертирует их сам (`to_national()` в `bridge.py`), поэтому в API и в журнале
 звонков везде пишем канонический формат — руками ничего переводить не надо.
 
-Завести номер в системе (нужен JWT администратора):
+Завести номер в системе проще всего из Render Shell (04.12.2026): номер заводится на
+кабинет клиента и сразу привязывается к его агенту. На VPS ничего менять не нужно:
+`[from-operator]` принимает любой номер транка. Но номер должен быть заведён у O! на наш
+транк (IP 178.105.79.237), иначе входящие не дойдут, а исходящие с него получат `403`.
+
+```bash
+python scripts/sip_number.py agents --email client@mail.com
+python scripts/sip_number.py add 0704607607 --email client@mail.com --agent "Имя агента"
+python scripts/sip_number.py list
+```
+
+То же через API (нужен JWT администратора):
 
 ```bash
 curl -X POST https://voksyai.online/api/sip/numbers \

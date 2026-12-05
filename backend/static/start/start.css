@@ -443,6 +443,61 @@
 .st-plprev > div { display: flex; justify-content: space-between; gap: 10px; padding: 6px 10px; border-radius: 8px; background: var(--vf-surface-2); font-size: 13px; }
 .st-plprev > div span { color: var(--vf-text-3); white-space: nowrap; }
 
+/* Импорт каталога из Excel / CSV / Google Таблицы (catalog.js → importDialog, 05.12.2026) */
+.st-catempty .btn .ic { width: 16px; height: 16px; color: inherit; }
+.st-imp-ways { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.st-imp-drop, .st-imp-link { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 16px; border-radius: var(--vf-r-md); border: 1px solid var(--vf-border); background: var(--vf-surface); min-width: 0; }
+.st-imp-drop { border: 2px dashed var(--vf-border-strong); cursor: pointer; align-items: center; text-align: center; justify-content: center; transition: border-color var(--vf-fast), background var(--vf-fast); }
+.st-imp-drop.over { border-color: var(--vf-accent); background: var(--vf-accent-soft); }
+@media (hover: hover) { .st-imp-drop:hover { border-color: var(--vf-accent); background: var(--vf-accent-soft); } }
+.st-imp-link .input { width: 100%; }
+.st-imp-ic { width: 36px; height: 36px; border-radius: 10px; display: inline-flex; align-items: center; justify-content: center; background: var(--vf-accent-soft); color: var(--vf-accent); flex: 0 0 auto; }
+.st-imp-ic .ic { width: 18px; height: 18px; }
+.st-imp-ic.ok { background: #ecfdf3; color: #067647; }
+.st-imp-how { margin-top: 12px; border: 1px solid var(--vf-border); border-radius: var(--vf-r-md); padding: 10px 14px; background: var(--vf-surface-2); font-size: 13px; }
+.st-imp-how summary { cursor: pointer; font-weight: 600; color: var(--vf-text-2); }
+.st-imp-how p { margin: 8px 0; line-height: 1.5; color: var(--vf-text-2); }
+.st-imp-err, .st-imp-warn > div { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; line-height: 1.45; }
+.st-imp-err { margin-bottom: 12px; padding: 10px 12px; border-radius: var(--vf-r-sm); background: #fef2f2; color: #b42318; }
+.st-imp-err .ic, .st-imp-warn .ic { width: 16px; height: 16px; flex: 0 0 auto; margin-top: 1px; }
+.st-imp-warn { display: flex; flex-direction: column; gap: 6px; margin: 12px 0; padding: 10px 12px; border-radius: var(--vf-r-sm); background: #fff7e6; color: #8a5300; }
+.st-imp-wait { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 40px 10px; text-align: center; }
+.st-imp-wait .ic { width: 28px; height: 28px; color: var(--vf-accent); animation: st-imp-spin 1s linear infinite; }
+@keyframes st-imp-spin { to { transform: rotate(360deg); } }
+.st-imp-sum { display: flex; gap: 12px; align-items: center; }
+.st-imp-sum b { display: block; font-size: 16px; }
+.st-imp-sec { margin-top: 16px; }
+.st-imp-sec > b { display: block; font-size: 13px; margin-bottom: 8px; }
+.st-imp-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.st-imp-chip { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: var(--vf-surface-2); border: 1px solid var(--vf-border); font-size: 12.5px; }
+.st-imp-chip i { font-style: normal; font-weight: 700; color: var(--vf-text-3); }
+.st-imp-chip.ok { background: #ecfdf3; border-color: #c6f0d6; color: #067647; }
+.st-imp-chip.ok .ic { width: 13px; height: 13px; }
+.st-imp-modes { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-top: 10px; }
+.st-imp-modes .st-chk { font-size: 13px; color: var(--vf-text-2); }
+.st-imp-modes .select-native { max-width: 220px; }
+.st-imp-modes .input { max-width: 240px; }
+.st-imp-table { border: 1px solid var(--vf-border); border-radius: var(--vf-r-md); overflow: hidden; }
+.st-impt-row { display: grid; grid-template-columns: minmax(0, 2.2fr) minmax(0, 1fr) minmax(0, 1.2fr) minmax(0, 1.2fr); gap: 10px; padding: 8px 12px; font-size: 13px; border-top: 1px solid var(--vf-border); }
+.st-impt-row.head { border-top: 0; background: var(--vf-surface-2); font-weight: 600; color: var(--vf-text-3); font-size: 12px; }
+.st-impt-row > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.st-impt-row small { display: block; color: var(--vf-text-3); font-size: 11.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.st-impt-row s { color: var(--vf-text-4); font-size: 11.5px; }
+.st-imp-hide { margin-top: 14px; font-size: 13px; color: var(--vf-text-2); }
+.st-imp-paste { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; padding: 10px 14px; border: 1px solid var(--vf-border); border-radius: var(--vf-r-md); font-size: 13px; color: var(--vf-text-2); }
+.st-imp-paste .ic { width: 16px; height: 16px; color: var(--vf-accent); vertical-align: -3px; margin-right: 6px; }
+.st-imp-link .st-imp-sync { margin-top: 2px; }
+.st-imp-syncstate .err { color: #b42318; flex-basis: 100%; }
+.st-imp-syncstate .acts { display: inline-flex; gap: 6px; }
+.st-imp-sec + .st-note, .st-imp-table + .st-note { margin-top: 12px; }
+.st-note .ic { width: 14px; height: 14px; vertical-align: -2px; }
+@media (max-width: 760px) {
+  .st-imp-ways { grid-template-columns: 1fr; }
+  .st-impt-row { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); }
+  .st-impt-row > span:nth-child(3), .st-impt-row > span:nth-child(4) { display: none; }
+  .st-imp-modes .select-native, .st-imp-modes .input { max-width: none; width: 100%; }
+}
+
 /* Окно позиции: форма + превью карточки справа */
 .vf-dialog-xl { max-width: 1080px; width: calc(100vw - 32px); }
 .st-pwrap { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 22px; align-items: start; }
@@ -651,3 +706,17 @@
 .cs-debtrow > b { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .cs-debtrow .btn { flex: none; }
 @media (max-width: 760px) { .cs-debtrow { flex-wrap: wrap; } .cs-debtrow .btn { width: 100%; justify-content: center; } }
+
+/* Загрузка каталога / меню из таблицы (05.12.2026): файл, ссылка на Google Таблицу, вставка */
+/* Окно загрузки из таблицы — стили выше (.st-imp-ways, .st-imp-drop…); здесь — пустой каталог и автообновление */
+.st-catempty .btn .ic, .st-catempty .btn svg { width: 16px; height: 16px; color: currentColor; }
+/* Меню по ссылке обновляется само (05.12.2026) */
+.st-imp-sync { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; cursor: pointer; }
+.st-imp-sync input { width: 16px; height: 16px; }
+.st-imp-synchint { font-size: 12px; color: var(--vf-text-3); }
+.st-imp-syncstate { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; font-size: 12.5px; }
+.st-imp-syncstate:empty { display: none; }
+.st-imp-syncstate .ok { display: inline-flex; align-items: center; gap: 4px; color: #15803d; }
+.st-imp-syncstate .ok svg { width: 14px; height: 14px; }
+.st-imp-syncstate .err { color: #b91c1c; flex-basis: 100%; }
+.st-imp-syncstate .acts { display: inline-flex; gap: 4px; }

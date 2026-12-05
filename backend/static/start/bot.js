@@ -41,7 +41,7 @@
 
   var SECTIONS = [
     ['s-main', 'bot', 'Основное'], ['s-instr', 'file-text', 'Инструкции'], ['s-rules', 'shield-check', 'Правила общения'], ['s-kb', 'book-open', 'База знаний'],
-    ['s-channels', 'messages-square', 'Каналы'], ['s-voicemsg', 'mic', 'Голосовые сообщения'], ['s-docs', 'receipt', 'Документы бота'], ['s-calls', 'phone', 'Входящие звонки'], ['s-notify', 'bell', 'Оповещения вам'],
+    ['s-channels', 'messages-square', 'Каналы'], ['s-voicemsg', 'mic', 'Голосовые сообщения'], ['s-docs', 'receipt', 'Документы бота'], ['s-calls', 'phone', 'Входящие звонки'], ['s-widget', 'globe', 'Голос на сайте'], ['s-notify', 'bell', 'Оповещения вам'],
     ['s-sheet', 'layers', 'Google Таблица'], ['s-credits', 'coins', 'Кредиты']
   ];
 
@@ -64,7 +64,7 @@
   });
 
   // Каждый раздел — отдельная вкладка: слева меню, справа один раздел. Адрес #s-kb открывает «База знаний»
-  var TAB_ALIAS = { knowledge: 's-kb', channels: 's-channels', instructions: 's-instr', notify: 's-notify', rules: 's-rules' };
+  var TAB_ALIAS = { knowledge: 's-kb', channels: 's-channels', instructions: 's-instr', notify: 's-notify', rules: 's-rules', widget: 's-widget' };
   function showSection(id, push) {
     if (!document.getElementById(id)) id = 's-main';
     startSection(id);
@@ -173,6 +173,7 @@
       sec('s-voicemsg', 'Голосовые сообщения в переписке', 'Бот может отвечать голосом в WhatsApp и Telegram. Выберите, чем озвучивать и как часто.', '', 'b-voicemsg') +
       sec('s-docs', 'Документы бота', 'Бот сам собирает коммерческие предложения, счета и памятки в PDF и отправляет клиенту. Здесь задаётся, как они выглядят.', '', 'b-docs') +
       sec('s-calls', 'Входящие звонки', 'Номер, на который клиенты звонят боту, и первая фраза.', '', 'b-calls') +
+      sec('s-widget', 'Голос на сайте', 'Вставьте код на свой сайт — посетители смогут поговорить с ботом голосом прямо со страницы.', '', 'b-widget') +
       sec('s-notify', 'Оповещения вам', 'Бот напишет вам в Telegram, когда придёт новый клиент или закончится звонок.', '', 'b-notify') +
       sec('s-sheet', 'Google Таблица', 'Заявки бот записывает на лист «Заявки», а прайс можно загрузить из таблицы в каталог.', '', 'b-sheet') +
       sec('s-credits', 'Кредиты бота', 'Расход на работу бота: ответы, разбор звонков, фото и голосовые клиентов.', '', 'b-credits') +
@@ -190,7 +191,7 @@
     started[id] = true;
     var run = {
       's-kb': loadKb, 's-channels': loadChannels, 's-voicemsg': loadVoiceMsg, 's-docs': loadDocs,
-      's-calls': loadCalls, 's-notify': loadNotify, 's-sheet': loadSheet, 's-credits': loadCredits
+      's-calls': loadCalls, 's-widget': loadWidget, 's-notify': loadNotify, 's-sheet': loadSheet, 's-credits': loadCredits
     }[id];
     if (run) run();
   }
@@ -1340,6 +1341,15 @@
       bindGreeting();
     });
   }
+  // Голос на сайте (04.12.2026): код виджета с карточкой голоса бота — js/site-voice-widget.js
+  function loadWidget() {
+    var b = S.$('#b-widget');
+    if (!b || !window.VoksySiteWidget) return;
+    VoksySiteWidget.mount(b, {
+      assistantId: (A.assistant_type || 'eleven') === 'eleven' ? A.eleven_assistant_id : '',
+      missingText: 'У бота ещё нет голоса. Выберите голос в разделе «Основное» — и здесь появится код для сайта.'
+    });
+  }
   function greetingField() {
     return '<div class="field"><label class="label" for="g-phrase">Первая фраза бота при входящем звонке</label>' +
       '<input class="input" id="g-phrase" maxlength="500" value="' + esc(A.inbound_first_phrase || '') + '" placeholder="' + (isSalon() ? 'Здравствуйте! Салон «Айдана», чем могу помочь?' : 'Здравствуйте! Кофейня «Алатоо», чем могу помочь?') + '">' +
@@ -1498,7 +1508,7 @@
         '<div>Новые клиенты записываются на лист «' + esc(s.leads_sheet || 'Заявки') + '»</div></div>' +
         '<div style="display:flex;gap:8px;flex-wrap:wrap"><a class="btn btn-sm" href="' + esc(s.url) + '" target="_blank" rel="noopener">Открыть</a>' +
         '<button class="btn btn-sm" id="sh-imp" type="button">Загрузить прайс в каталог</button><button class="btn btn-ghost btn-sm" id="sh-off" type="button">Отключить</button></div></div>' +
-        '<div class="st-note">Прайс берётся с первого листа: колонки находятся по названиям («Название», «Цена», «Описание»). Повторная загрузка обновляет только позиции из таблицы.</div>';
+        '<div class="st-note">Прайс берётся со всех листов: колонки находятся по названиям («Название», «Цена», «Описание», «Коллекция»…), лист или строка-заголовок становятся коллекцией. Повторная загрузка обновляет позиции из таблицы, а тех, что из неё убрали, выключает. Файл Excel или CSV можно загрузить прямо в каталоге — кнопка «Из Excel / Google Таблицы».</div>';
       on('sh-imp', function () {
         this.disabled = true;
         S.api('/sheet/import-catalog', { method: 'POST' }).then(function (x) {

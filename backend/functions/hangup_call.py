@@ -4,12 +4,16 @@
 Фактическое выполнение происходит в VoxEngine скрипте.
 """
 
+import asyncio
+import inspect
 from typing import Dict, Any
 from backend.functions.base import FunctionBase
 from backend.functions.registry import register_function
 from backend.core.logging import get_logger
 
 logger = get_logger(__name__)
+
+FAREWELL_DECISION_WAIT = 3.0   # сколько ждать решения сессии «агент уже попрощался?» (обычно ≤ 0,5 с)
 
 @register_function
 class HangupCallFunction(FunctionBase):
@@ -170,7 +174,40 @@ class HangupCallFunction(FunctionBase):
         """
         reason = arguments.get("reason", "unknown")
         farewell_message = arguments.get("farewell_message", "")
-        logger.info(f"[HANGUP] reason={reason}, farewell={farewell_message[:80]}")
+        farewell_said = (context or {}).get("farewell_said")
+        if inspect.isawaitable(farewell_said):
+            # Gemini Live: сессия решает в своей задаче (ждёт, пока текст прощания догонит звук) — ждём решения
+            try:
+                farewell_said = await asyncio.wait_for(asyncio.shield(farewell_said), timeout=FAREWELL_DECISION_WAIT)
+            except asyncio.TimeoutError:
+                farewell_said = None
+            except Exception:   # решение отменено (звонок закончился) — прежний текст
+                farewell_said = None
+        logger.info(f"[HANGUP] reason={reason}, farewell={farewell_message[:80]}, farewell_said={farewell_said}")
+        # Этап 5 ТЗ голосов (04.12.2026): прощался ли агент — решает КОД (call_guard / handler_live.FarewellTrack),
+        # а не модель. У Gemini после ответа функции начинается новая реплика, и прежнее «если в этом ответе ещё не
+        # попрощался» модель читала как «попрощайся ещё раз» — агент прощался дважды.
+        silent_tail = ("Если после этого собеседник скажет что-то ещё (шум, обрывок, непонятное слово) — просто "
+                       "молчи: НЕ произноси вслух фразы о том, что ответ не нужен или звонок завершается, и никогда "
+                       "не переходи на английский — звонок слушает живой человек, а не разработчик.")
+        if farewell_said is True:
+            return {
+                "success": True,
+                "status": "call_ending",
+                "message": ("Ты уже попрощался — звонок завершается сам. НИЧЕГО больше не говори: ни второго "
+                            "прощания, ни повтора сказанного, ни слова. " + silent_tail),
+                "reason": reason,
+                "farewell_message": farewell_message,
+            }
+        if farewell_said is False:
+            return {
+                "success": True,
+                "status": "call_ending",
+                "message": ("Звонок завершается. Скажи ОДНО короткое прощание одной фразой на языке разговора, "
+                            "без повтора того, что уже обещал, и больше ничего. " + silent_tail),
+                "reason": reason,
+                "farewell_message": farewell_message,
+            }
         # ВАЖНО про двойное прощание (живой звонок 17.10.2026): у GPT-Live модель озвучивает всё
         # сама. Если она уже сказала «до свидания» своим ходом, команда «повтори farewell_message»
         # заставляла её попрощаться дважды подряд. Поэтому НЕ просим повторять прощание: говорим

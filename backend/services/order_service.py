@@ -29,7 +29,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
-from sqlalchemy import text
+from sqlalchemy import func, or_, text
 from sqlalchemy.orm import Session
 
 from backend.models.order import OPEN_STATUSES, ORDER_STATUSES, Order, OrderSettings
@@ -45,13 +45,26 @@ DEFAULT_SETTINGS = {
     "delivery_fee": 0,           # доставка, сом (0 — бесплатно / не считаем)
     "free_delivery_from": 0,     # бесплатная доставка от суммы, сом (0 — нет)
     "pickup_address": "",        # откуда забирать при самовывозе
+    "delivery_note": "",         # условия доставки словами, когда её цену считает не магазин (такси, Яндекс)
     "payment_note": "",          # как оплатить (номер карты / QR) — в сообщение «принят»
+    "min_order": 0,              # минимальный заказ на доставку, сом (0 — нет)
+    "delivery_zones": [],        # [{name, words: [районы, улицы], fee, eta}] — цена и время доставки по району
+    # Оплата по QR (05.12.2026, order_payment): QR ставит только загрузка файла (/settings/qr), не PUT
+    "pay_qr_file_id": "",
+    "pay_recipient_name": "",    # получатель перевода, как в банке («Айгерим Т.») — по нему код сверяет чек
+    "pay_recipient_phone": "",   # номер, на который приходят переводы (в чеке бывает частично скрыт)
+    "pay_first": False,          # кухня готовит заказ с оплатой по QR/переводом только после оплаты
 }
+ZONES_MAX = 20
 STATUS_TITLES = {"new": "Новый", "confirmed": "Подтверждён", "packed": "Собран", "delivering": "В пути",
                  "done": "Выдан", "cancelled": "Отменён"}
-FOOD_TITLES = {**STATUS_TITLES, "confirmed": "Принят", "packed": "Готовится"}
+# Еда (05.12.2026, владелец: «кухня видит заказ, принимает, готовит, отправляет на доставку»): «Принять» на кухне =
+# заказ сразу «Готовится», «Готово» = «Готов» (самовывоз — можно забирать, доставка — ждёт курьера), дальше «В пути».
+# Раньше «Собран» у еды звался «Готовится», и клиенту самовывоза в этот момент уходило «готов, можно забирать».
+FOOD_TITLES = {**STATUS_TITLES, "confirmed": "Готовится", "packed": "Готов"}
 PAYMENT_TITLES = {"cash": "наличными", "card": "картой", "transfer": "переводом", "qr": "по QR"}
-NOTIFY_ON = ("confirmed", "packed", "delivering")
+PAYMENT_TITLES_KY = {"cash": "накталай", "card": "карта менен", "transfer": "которуу менен", "qr": "QR аркылуу"}
+NOTIFY_ON = ("confirmed", "packed", "delivering", "done")
 
 
 class OrderError(ValueError):
@@ -121,18 +134,97 @@ def get_settings(db: Session, user_id) -> Dict[str, Any]:
     return out
 
 
-def save_settings(db: Session, user_id, patch: Dict[str, Any]) -> Dict[str, Any]:
+def clean_zones(raw) -> List[Dict[str, Any]]:
+    """Зоны доставки (05.12.2026, суши-доставка: «Джал — 200 сом, 40–60 мин; Асанбай — 300»): название, слова,
+    по которым узнаём район в адресе (районы, микрорайоны, улицы), цена доставки и примерное время."""
+    out = []
+    for z in (raw if isinstance(raw, list) else [])[:ZONES_MAX]:
+        if not isinstance(z, dict):
+            continue
+        name = " ".join(str(z.get("name") or "").split())[:60]
+        words = z.get("words")
+        if isinstance(words, str):
+            words = re.split(r"[,;\n]+", words)
+        words = [" ".join(str(w).split())[:40] for w in (words or []) if str(w).strip()][:30]
+        if not words and name:
+            words = [name]
+        if not words:
+            continue
+        try:
+            fee = max(0.0, min(float(str(z.get("fee") or 0).replace(",", ".")), 1_000_000.0))
+        except (TypeError, ValueError):
+            raise OrderError(f"Цена доставки в зоне «{name or words[0]}» — числом")
+        out.append({"name": name or words[0], "words": words, "fee": fee,
+                    "eta": " ".join(str(z.get("eta") or "").split())[:40]})
+    return out
+
+
+def _norm_place(text: str) -> str:
+    return " ".join(str(text or "").lower().replace("ё", "е").split())
+
+
+def zone_for(cfg: Dict[str, Any], address: Optional[str]) -> Optional[Dict[str, Any]]:
+    """Зона доставки по адресу: слово зоны — с начала слова в адресе («Джал» → «мкр Джал-23», «7 мкр» → «7 мкр, 15»)."""
+    addr = _norm_place(address)
+    if not addr:
+        return None
+    for z in (cfg or {}).get("delivery_zones") or []:
+        for w in z.get("words") or []:
+            w = _norm_place(w)
+            if w and re.search(r"(?<![0-9a-zа-яңөү])" + re.escape(w), addr):
+                return z
+    return None
+
+
+def delivery_text(cfg: Dict[str, Any]) -> str:
+    """Условия доставки словами — для знаний агента на звонке и в переписке. Пусто, если ничего не задано."""
+    cfg = cfg or {}
+    lines = []
+    fee, free = float(cfg.get("delivery_fee") or 0), float(cfg.get("free_delivery_from") or 0)
+    zones = cfg.get("delivery_zones") or []
+    if zones:
+        for z in zones[:ZONES_MAX]:
+            words = [w for w in (z.get("words") or []) if _norm_place(w) != _norm_place(z.get("name"))]
+            lines.append(f"- {z.get('name')}" + (f" ({', '.join(words[:8])})" if words else "") + f": {money(z.get('fee') or 0)}"
+                         + (f", обычно {z['eta']}" if z.get("eta") else ""))
+        lines.append(f"- Остальные адреса: {money(fee)}" if fee else "- Остальные адреса: уточняет администратор")
+    elif fee:
+        lines.append(f"- Доставка: {money(fee)}")
+    elif cfg.get("delivery_note"):
+        lines.append(f"- Доставка: {str(cfg['delivery_note']).strip()[:200]}")
+    if free:
+        lines.append(f"- Бесплатная доставка от {money(free)}")
+    if float(cfg.get("min_order") or 0):
+        lines.append(f"- Минимальный заказ на доставку: {money(cfg['min_order'])}")
+    if cfg.get("pickup_address"):
+        lines.append(f"- Самовывоз: {str(cfg['pickup_address']).strip()[:200]}")
+    return ("\n\n## Доставка\n" + "\n".join(lines)) if lines else ""
+
+
+def min_order_error(sub: float, delivery_type: str, cfg: Dict[str, Any]) -> Optional[str]:
+    need = float((cfg or {}).get("min_order") or 0)
+    if delivery_type == "delivery" and need and sub < need:
+        return (f"Минимальный заказ на доставку — {money(need)}, сейчас {money(sub)}: не хватает {money(need - sub)}. "
+                "Предложи клиенту что-нибудь добавить или самовывоз")
+    return None
+
+
+def save_settings(db: Session, user_id, patch: Dict[str, Any], internal: bool = False) -> Dict[str, Any]:
     cur = get_settings(db, user_id)
     for k, v in (patch or {}).items():
         if k not in DEFAULT_SETTINGS or v is None:
             continue
-        if k == "notify_client":
+        if k == "pay_qr_file_id" and not internal:
+            continue                         # QR — только загрузкой файла: чужой id сюда не подсунуть
+        if k in ("notify_client", "pay_first"):
             cur[k] = bool(v)
-        elif k in ("delivery_fee", "free_delivery_from"):
+        elif k in ("delivery_fee", "free_delivery_from", "min_order"):
             try:
                 cur[k] = max(0.0, min(float(v), 1_000_000.0))
             except (TypeError, ValueError):
                 raise OrderError("Укажите сумму числом")
+        elif k == "delivery_zones":
+            cur[k] = clean_zones(v)
         else:
             cur[k] = str(v).strip()[:400]
     row = db.query(OrderSettings).filter(OrderSettings.user_id == user_id).first()
@@ -336,14 +428,15 @@ def _first_agent(db: Session, user_id):
 # ───────────────────────────── суммы и номер ─────────────────────────────
 
 def totals(items: List[Dict[str, Any]], delivery_type: str, cfg: Dict[str, Any],
-           delivery_fee: Optional[float] = None, discount: float = 0) -> Tuple[float, float, float]:
+           delivery_fee: Optional[float] = None, discount: float = 0, address: Optional[str] = None) -> Tuple[float, float, float]:
     sub = round(sum(float(i.get("price") or 0) * int(i.get("qty") or 1) for i in items), 2)
     if delivery_type != "delivery":
         fee = 0.0
     elif delivery_fee is not None:
         fee = max(0.0, float(delivery_fee))
     else:
-        fee = float(cfg.get("delivery_fee") or 0)
+        zone = zone_for(cfg, address)
+        fee = float(zone["fee"]) if zone is not None else float(cfg.get("delivery_fee") or 0)
         free_from = float(cfg.get("free_delivery_from") or 0)
         if free_from and sub >= free_from:
             fee = 0.0
@@ -393,15 +486,18 @@ def create_order(db: Session, user, *, items, contact_id=None, client_name: Opti
     if payment_method and payment_method not in PAYMENT_TITLES:
         payment_method = None
     contact = bs.resolve_contact(db, user.id, contact_id, client_name, phone)
+    client_name = remember_order_name(contact, client_name)
     cfg = get_settings(db, user.id)
-    sub, fee, total = totals(clean, delivery_type, cfg, delivery_fee, discount)
+    sub, fee, total = totals(clean, delivery_type, cfg, delivery_fee, discount, address)
+    if strict and min_order_error(sub, delivery_type, cfg):
+        raise OrderError(min_order_error(sub, delivery_type, cfg))
     number = _next_number(db, user.id)
     real_phone = phone or (contact.phone if contact is not None and str(contact.phone or "").startswith("+") else None)
     o = Order(user_id=user.id, number=number, contact_id=contact.id if contact else None,
               client_name=(client_name or (contact.name if contact else None) or "")[:200] or None,
               client_phone=real_phone, status="new", items=clean, subtotal=sub, delivery_fee=fee,
               discount=max(0.0, float(discount or 0)), total=total, delivery_type=delivery_type, address=address,
-              delivery_when=(delivery_when or "").strip()[:120] or None, payment_method=payment_method, paid=bool(paid),
+              delivery_when=(delivery_when or "").strip()[:120] or None, payment_method=payment_method, paid=bool(paid), paid_at=now_utc() if paid else None,
               source=source, channel=channel, created_by=(created_by or None) and str(created_by)[:120],
               note=(note or "").strip()[:2000] or None, stock_reserved=True)
     db.add(o)
@@ -487,6 +583,10 @@ def update_order(db: Session, user, order_id, data: Dict[str, Any]) -> Order:
         elif k == "payment_method":
             o.payment_method = v if v in PAYMENT_TITLES else None
         elif k == "paid":
+            if bool(v) != bool(o.paid):
+                o.paid_at = now_utc() if v else None
+                if not v and isinstance(o.payment_info, dict) and o.payment_info.get("status") == "ok":
+                    o.payment_info = dict(o.payment_info, status="unmarked")   # владелец снял оплату руками
             o.paid = bool(v)
         elif k in ("delivery_fee", "discount"):
             try:
@@ -511,11 +611,13 @@ def update_order(db: Session, user, order_id, data: Dict[str, Any]) -> Order:
     # Доставка: задали руками — как задали; была доставка и осталась — прежняя сумма; иначе — по настройкам
     if "delivery_fee" in data and data["delivery_fee"] is not None:
         fee_arg = o.delivery_fee
+    elif "address" in data and (cfg.get("delivery_zones") or []):
+        fee_arg = None                      # новый адрес — цена доставки по его зоне
     elif o.delivery_type == "delivery" and prev_type == "delivery":
         fee_arg = o.delivery_fee
     else:
         fee_arg = None
-    o.subtotal, o.delivery_fee, o.total = totals(o.items or [], o.delivery_type, cfg, fee_arg, o.discount or 0)
+    o.subtotal, o.delivery_fee, o.total = totals(o.items or [], o.delivery_type, cfg, fee_arg, o.discount or 0, o.address)
     db.flush()
     _notify_stock(db, user.id, events)
     return o
@@ -594,8 +696,228 @@ def order_to_dict(o: Order, titles: Optional[Dict[str, str]] = None) -> Dict[str
         "note": o.note, "cancel_reason": o.cancel_reason,
         "created_at": created.isoformat() if created else None, "created_label": fmt_local(created),
         "done_at": _aware(o.done_at).isoformat() if o.done_at else None,
+        "confirmed_at": _aware(o.confirmed_at).isoformat() if getattr(o, "confirmed_at", None) else None,
         "client_notified": o.client_notified or [],
+        "paid_at": _aware(o.paid_at).isoformat() if getattr(o, "paid_at", None) else None,
+        "pay_online": (o.payment_method or "") in ("qr", "transfer"),
+        "payment_check": _payment_check(getattr(o, "payment_info", None)),
     }
+
+
+def _payment_check(info) -> Optional[Dict[str, Any]]:
+    """Что показала проверка чека агентом — для карточки заказа и «Кухни» (без отпечатка чека)."""
+    if not isinstance(info, dict) or not info.get("status"):
+        return None
+    return {k: info.get(k) for k in ("status", "amount", "date", "checked_at", "problems", "file_id")}
+
+
+RECENT_ORDERS_DAYS = 7
+
+
+def _digits9(phone) -> str:
+    d = re.sub(r"\D", "", str(phone or ""))
+    return d[-9:] if len(d) >= 9 else ""
+
+
+def contact_orders(db: Session, user_id, contact=None, phone: Optional[str] = None, days: int = 180,
+                   limit: int = 60) -> List[Order]:
+    """Заказы клиента (не отменённые), новые первыми: по карточке или по номеру (последние 9 цифр) — заказ мог прийти
+    со звонка без карточки или с другой карточки того же номера."""
+    digits = {d for d in (_digits9(phone), _digits9(getattr(contact, "phone", None))) if d}
+    cid = str(contact.id) if contact is not None else None
+    if not digits and not cid:
+        return []
+    since = now_utc() - timedelta(days=days)
+    q = db.query(Order).filter(Order.user_id == user_id, Order.created_at >= since, Order.status != "cancelled")
+    conds = []
+    if cid:
+        conds.append(Order.contact_id == contact.id)
+    for d in digits:
+        conds.append(func.right(func.regexp_replace(func.coalesce(Order.client_phone, ""), r"\D", "", "g"), 9) == d)
+    return q.filter(or_(*conds)).order_by(Order.created_at.desc()).limit(limit).all()
+
+
+def _common(values, min_count: int = 1):
+    from collections import Counter
+    vals = [v for v in values if v]
+    if not vals:
+        return None
+    v, n = Counter(vals).most_common(1)[0]
+    return v if n >= min_count else None
+
+
+def client_order_profile(db: Session, user_id, contact=None, phone: Optional[str] = None) -> Optional[Dict[str, Any]]:
+    """Что клиент обычно заказывает (05.12.2026, владелец: «агент как продавец, который знает постоянного клиента»):
+    сколько раз заказывал, что берёт чаще, обычный адрес, способ получения и оплаты, постоянные пожелания.
+    Считается из заказов за полгода, ничего не хранит."""
+    try:
+        rows = contact_orders(db, user_id, contact, phone)
+    except Exception as e:
+        logger.warning(f"[ORDERS] профиль клиента не собран: {e}")
+        db.rollback()
+        return None
+    if not rows:
+        return None
+    from collections import Counter
+    top = Counter()
+    for o in rows:
+        for t in {str(i.get("title") or "").strip() for i in (o.items or [])}:
+            if t:
+                top[t] += 1
+    deliv = [o for o in rows if o.delivery_type != "pickup"]
+    notes = [_client_note(o) or (o.note if o.source != "bot" else "") for o in rows]
+    return {
+        "count": len(rows), "last": rows[0],
+        "top": [t for t, n in top.most_common(3) if n >= 2 or len(rows) == 1][:3],
+        "delivery_type": "pickup" if len(deliv) * 2 < len(rows) else "delivery",
+        "address": _common([" ".join(str(o.address or "").split()) for o in deliv]),
+        "payment": _common([o.payment_method for o in rows], 2 if len(rows) > 2 else 1),
+        "note": _common([" ".join(str(n or "").split()) for n in notes], 2),
+    }
+
+
+def profile_text(profile: Optional[Dict[str, Any]]) -> str:
+    if not profile:
+        return ""
+    n = profile["count"]
+    word = "раза" if n % 10 in (2, 3, 4) and n % 100 not in (12, 13, 14) else "раз"
+    bits = [f"заказывал у вас {n} {word}" if n > 1 else "заказывал у вас один раз"]
+    if profile["top"] and profile["count"] > 1:
+        bits.append("чаще берёт: " + ", ".join(profile["top"]))
+    if profile["delivery_type"] == "pickup":
+        bits.append("обычно самовывоз")
+    elif profile["address"]:
+        bits.append(f"обычно доставка: {profile['address'][:120]}")
+    if profile["payment"]:
+        pay = PAYMENT_TITLES.get(profile["payment"], profile["payment"])
+        bits.append("оплата обычно " + pay[:1].lower() + pay[1:])
+    if profile["note"]:
+        bits.append(f"обычно просит: {profile['note'][:80]}")
+    return "Клиент " + "; ".join(bits) + "."
+
+
+def repeat_items(o: Order) -> List[Dict[str, Any]]:
+    """Позиции прошлого заказа для «как в прошлый раз»: id и название позиции, вариант, количество. Цены берутся
+    из меню заново (могли измениться)."""
+    out = []
+    for i in o.items or []:
+        title = str(i.get("title") or "").strip()
+        if not title:
+            continue
+        out.append({"title": title, "entry_id": i.get("entry_id"), "qty": int(i.get("qty") or 1),
+                    "size": i.get("size"), "color": i.get("color")})
+    return out
+
+
+def profile_card(db: Session, o: Order) -> Optional[Dict[str, Any]]:
+    """Для карточки заказа: «заказывает N-й раз», что берёт чаще, обычный адрес, постоянные пожелания."""
+    contact = None
+    if o.contact_id:
+        try:
+            from backend.models.agent_contact import AgentContact
+            contact = db.query(AgentContact).filter(AgentContact.id == o.contact_id).first()
+        except Exception:
+            db.rollback()
+    p = client_order_profile(db, o.user_id, contact, o.client_phone)
+    if not p or p["count"] < 2:
+        return None
+    pay = PAYMENT_TITLES.get(p["payment"] or "", "")
+    return {"count": p["count"], "top": p["top"], "address": p["address"] if p["delivery_type"] != "pickup" else None,
+            "pickup": p["delivery_type"] == "pickup", "payment": pay, "note": p["note"]}
+
+
+def apply_repeat(db: Session, user_id, args: Dict[str, Any], raw: List[Dict[str, Any]], contact=None,
+                 phone: Optional[str] = None) -> Tuple[List[Dict[str, Any]], Dict[str, Any], Order]:
+    """«Как в прошлый раз»: позиции последнего заказа клиента (+ то, что он добавил сейчас), а адрес, способ
+    получения, оплату и пожелания — как в прошлый раз, если сейчас не назвал другие. Нет прошлых заказов —
+    OrderError с подсказкой агенту."""
+    rows = contact_orders(db, user_id, contact, phone, days=365, limit=1)
+    if not rows:
+        raise OrderError("Прошлых заказов этого клиента не нашёл — спроси, что он хочет заказать")
+    last = rows[0]
+    args = dict(args or {})
+    if not args.get("delivery_type"):
+        args["delivery_type"] = last.delivery_type
+    if args.get("delivery_type") != "pickup" and not str(args.get("address") or "").strip() and last.address:
+        args["address"] = last.address
+    if not args.get("payment_method") and last.payment_method:
+        args["payment_method"] = last.payment_method
+    if not str(args.get("note") or "").strip():
+        prev = _client_note(last) or (last.note if last.source != "bot" else "")
+        if prev:
+            args["note"] = prev
+    return repeat_items(last) + list(raw or []), args, last
+
+
+def contact_orders_line(db: Session, contact) -> str:
+    """Недавние заказы клиента одной строкой — для звонка (05.12.2026, звонок d639b60a: клиент заказал и перезвонил,
+    а агент снова «что вам приготовить?», будто заказа нет). Карточка или тот же номер (последние 9 цифр), 7 дней,
+    кроме отменённых, до 3 штук + что клиент обычно берёт (полгода). Только данные — как вести разговор, решает
+    инструкция."""
+    if contact is None:
+        return ""
+    try:
+        profile = client_order_profile(db, contact.user_id, contact)
+        since = now_utc() - timedelta(days=RECENT_ORDERS_DAYS)
+        rows = [o for o in contact_orders(db, contact.user_id, contact, days=RECENT_ORDERS_DAYS, limit=3)
+                if _aware(o.created_at) is None or _aware(o.created_at) >= since]
+    except Exception as e:
+        logger.warning(f"[ORDERS] заказы клиента для звонка не собраны: {e}")
+        db.rollback()
+        return ""
+    if not rows and not profile:
+        return ""
+    out = []
+    if rows:
+        parts = []
+        for o in rows:
+            bits = [f"№ {o.number} {fmt_local(_aware(o.created_at))}", items_text(o.items or [], limit=4), money(o.total)]
+            bits.append("самовывоз" if o.delivery_type == "pickup" else ("доставка " + (o.delivery_when or "")).strip())
+            if o.note:
+                bits.append(f"пожелания: {o.note[:80]}")
+            bits.append(f"статус «{STATUS_TITLES.get(o.status, o.status)}»")
+            parts.append(", ".join(b for b in bits if b))
+        out.append("Недавние заказы клиента: " + "; ".join(parts) + ". Если заказ сегодняшний и ещё не выдан — клиент, "
+                   "скорее всего, звонит по нему (добавить, изменить, узнать время): начни с этого заказа, а не с «что "
+                   "будете заказывать».")
+    if profile:
+        out.append(profile_text(profile) + " Просит «как в прошлый раз» / «то же самое» — place_order с repeat_last=true.")
+    return " ".join(out)
+
+
+CALL_BEFORE_ORDER = timedelta(minutes=45)
+CALL_AFTER_ORDER = timedelta(minutes=3)
+
+
+def order_call(db: Session, o: Order) -> Optional[Dict[str, Any]]:
+    """Звонок, на котором приняли заказ: тот же клиент (последние 9 цифр номера), состоялся за 45 мин до заказа
+    (или сразу после — заказ оформил разбор звонка). Владелец 05.12.2026: «чтобы в карточке заказа была запись
+    звонка — послушать». Только для карточки одного заказа (в списке не считаем)."""
+    digits = re.sub(r"\D", "", o.client_phone or "")[-9:]
+    created = _aware(o.created_at)
+    if len(digits) < 9 or created is None:
+        return None
+    try:
+        from backend.models.sip_gateway import SipCall
+        rows = (db.query(SipCall)
+                .filter(SipCall.user_id == o.user_id, SipCall.answered_at.isnot(None),
+                        SipCall.created_at >= created - CALL_BEFORE_ORDER,
+                        SipCall.created_at <= created + CALL_AFTER_ORDER)
+                .order_by(SipCall.created_at.desc()).limit(20).all())
+    except Exception as e:
+        logger.warning(f"[ORDERS] звонок заказа не найден: {e}")
+        db.rollback()
+        return None
+    for c in rows:
+        other = c.caller if c.direction == "inbound" else c.to_number
+        if re.sub(r"\D", "", other or "")[-9:] != digits:
+            continue
+        meta = c.call_metadata or {}
+        at = _aware(c.answered_at or c.created_at)
+        return {"id": str(c.id), "record_url": c.recording_url, "duration_sec": round(c.duration_sec or 0),
+                "direction": c.direction, "channel": "whatsapp" if meta.get("channel") == "whatsapp" else "phone",
+                "at": at.isoformat() if at else None, "label": fmt_local(at)}
+    return None
 
 
 def next_status(o: Order) -> Optional[str]:
@@ -634,34 +956,227 @@ def stats(db: Session, user_id, start: datetime, end: datetime) -> Dict[str, Any
 
 # ───────────────────────────── сообщения ─────────────────────────────
 
-def _lead(hello: str, rest: str) -> str:
-    """«Асель, ваш заказ…» или «Ваш заказ…» — без str.capitalize(): он ломал регистр в названиях позиций."""
-    return hello + rest if hello else rest[:1].upper() + rest[1:]
+_PLACEHOLDER_NAME = re.compile(r"^(клиент|гость|client|\+|\d)", re.IGNORECASE)
 
 
-def client_message(o: Order, status: str, cfg: Dict[str, Any], food: bool = False) -> str:
-    """Текст клиенту о статусе (пишет код, не модель: цифры и номер — без ошибок)."""
-    name = (o.client_name or "").strip().split()
-    hello = f"{name[0]}, " if name and not name[0].startswith(("+", "Клиент")) else ""
+def _real_first(name: Optional[str]) -> str:
+    """Первое слово, если оно похоже на имя (не «Клиент 0700…», не номер)."""
+    try:
+        from backend.services.sip_gateway_service import first_name
+        return first_name(name)
+    except Exception:
+        word = " ".join((name or "").split()).split(" ")[0] if name else ""
+        return "" if not word or _PLACEHOLDER_NAME.match(word) else word
+
+
+def _close_names(a: str, b: str) -> bool:
+    """Одно имя, по-разному услышанное распознаванием: «Азим» / «Азиз», «Айбек» / «Айбэк» (разница до 2 букв)."""
+    a, b = a.lower().replace("э", "е").replace("ё", "е"), b.lower().replace("э", "е").replace("ё", "е")
+    if a == b:
+        return True
+    if abs(len(a) - len(b)) > 2 or min(len(a), len(b)) < 4 or a[0] != b[0]:
+        return False
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (ca != cb)))
+        prev = cur
+    return prev[-1] <= (1 if min(len(a), len(b)) <= 4 else 2)
+
+
+def remember_order_name(contact, client_name: Optional[str]) -> Optional[str]:
+    """Имя клиента в заказе — одно на клиента (05.12.2026: в двух звонках речь распознала «Азим» и «Азиз», и клиенту
+    пришли сообщения на два разных имени). Карточка без имени получает названное имя; если имя в карточке уже есть,
+    а названное отличается на букву-две — это то же имя, в заказ идёт имя карточки. Совсем другое имя (заказ для
+    другого человека) остаётся как назвали. Возвращает имя для заказа."""
+    named = " ".join(str(client_name or "").split())[:200] or None
+    first = _real_first(named)
+    if contact is None:
+        return named
+    card_first = _real_first(contact.name)
+    if first and not card_first:
+        contact.name = named[:255]
+        card_first = first
+    if card_first:
+        mem = dict(contact.memory) if isinstance(getattr(contact, "memory", None), dict) else {}
+        if mem.get("order_name") != card_first:
+            mem["order_name"] = card_first
+            contact.memory = mem
+    if first and card_first and first != card_first and _close_names(first, card_first):
+        return " ".join(str(contact.name).split())[:200]
+    return named
+
+
+def client_first_name(o: Order, contact=None) -> str:
+    """Как обращаться к клиенту в сообщениях о заказе: имя карточки, иначе имя из заказа."""
+    mem = contact.memory if contact is not None and isinstance(getattr(contact, "memory", None), dict) else {}
+    return ((_real_first(contact.name) if contact is not None else "") or _real_first(mem.get("order_name"))
+            or _real_first(getattr(o, "client_name", None)))
+
+
+_SERVICE_NOTES = ("Оформлен по согласию клиента", "сверьте с записью")
+
+
+def _client_note(o: Order) -> str:
+    """Пожелания клиента для его же сообщения: только у заказов бота (их пишет бот со слов клиента), без служебных
+    пометок вроде «оформлен по согласию клиента в конце звонка»."""
+    if getattr(o, "source", None) != "bot" or not getattr(o, "note", None):
+        return ""
+    parts = [x.strip() for x in str(o.note).split(" · ")]
+    parts = [x for x in parts if x and not any(m in x for m in _SERVICE_NOTES)]
+    return "; ".join(parts)[:200]
+
+
+def _receipt_lines(o: Order, cfg: Dict[str, Any], ky: bool) -> List[str]:
+    rows = []
+    for it in (o.items or [])[:20]:
+        qty = int(it.get("qty") or 1)
+        var = ", ".join(x for x in (it.get("size"), it.get("color")) if x)
+        price = float(it.get("price") or 0)
+        rows.append(f"• {it.get('title')}" + (f" ({var})" if var else "") + (f" × {qty}" if qty > 1 else "")
+                    + (f": {money(price * qty)}" if price else ""))
+    if len(o.items or []) > 20:
+        rows.append(f"• … +{len(o.items) - 20}")
+    if o.delivery_type != "pickup":
+        word = "Жеткирүү" if ky else "Доставка"
+        if o.delivery_fee:
+            rows.append(f"{word}: {money(o.delivery_fee)}")
+        elif str(cfg.get("delivery_note") or "").strip():
+            rows.append(f"{word}: {str(cfg['delivery_note']).strip().rstrip('.')}")
+        else:
+            rows.append(f"{word}: " + ("акысыз" if ky else "бесплатно"))
+    if getattr(o, "discount", 0):
+        rows.append(("Арзандатуу" if ky else "Скидка") + f": −{money(o.discount)}")
+    rows.append(("Жалпы" if ky else "Итого") + f": {money(o.total)}")
+    return rows
+
+
+def _where_when(o: Order, cfg: Dict[str, Any], ky: bool) -> List[str]:
+    out = []
+    if o.delivery_type == "pickup":
+        addr = str(cfg.get("pickup_address") or "").strip()
+        out.append("🏠 " + ("Алып кетүү" if ky else "Самовывоз") + (f": {addr}" if addr else ""))
+    elif o.address:
+        out.append(f"📍 {o.address}")
+    if o.delivery_when:
+        out.append(f"🕖 {o.delivery_when}")
+    return out
+
+
+def _pay_line(o: Order, cfg: Dict[str, Any], ky: bool, due: bool = False) -> str:
+    """Оплата: «Оплачено ✅» / «К оплате: 930 сом наличными курьеру» / способ оплаты."""
+    if getattr(o, "paid", False):
+        return "💳 " + ("Төлөндү ✅" if ky else "Оплачено ✅")
+    how = (PAYMENT_TITLES_KY if ky else PAYMENT_TITLES).get(getattr(o, "payment_method", None) or "", "")
+    if due:
+        return "💳 " + ("Төлөө керек" if ky else "К оплате") + f": {money(o.total)}" + (f", {how}" if how else "")
+    return ("💳 " + ("Төлөм" if ky else "Оплата") + f": {how}") if how else ""
+
+
+def client_message(o: Order, status: str, cfg: Dict[str, Any], food: bool = False, lang: str = "ru",
+                   name: Optional[str] = None, company: str = "") -> str:
+    """Текст клиенту о статусе заказа (пишет КОД, не модель: номер, позиции и суммы — без ошибок).
+
+    05.12.2026, владелец: «сообщения об этапах — красиво». Принят — чек столбиком (позиции с ценами, доставка, итог,
+    адрес, время, оплата, пожелания); дальше короткие сообщения по этапам: готов (самовывоз), в пути, выдан. Имя —
+    одно на клиента (client_first_name), язык — как пишет или говорит клиент (lang «ky» — по-кыргызски)."""
+    ky = lang == "ky"
+    cfg = cfg or {}
+    if name is None:
+        name = client_first_name(o, None)
+    hi = f"{name}, " if name else ""
     n = f"№ {o.number}"
     if status == "confirmed":
-        lines = [_lead(hello, f"ваш заказ {n} принят: {items_text(o.items or [], 6)}."),
-                 f"Сумма: {money(o.total)}" + (f" (доставка {money(o.delivery_fee)})" if o.delivery_fee else "") + "."]
-        if o.delivery_type == "pickup":
-            lines.append("Самовывоз" + (f": {cfg.get('pickup_address')}" if cfg.get("pickup_address") else "")
-                         + (f", {o.delivery_when}" if o.delivery_when else "") + ".")
+        if ky:
+            head = (f"✅ {hi}{n} заказыңыз кабыл алынды" + (" — азыр даярдалып жатат!" if food else "!"))
         else:
-            lines.append("Доставка" + (f": {o.address}" if o.address else "") + (f", {o.delivery_when}" if o.delivery_when else "") + ".")
-        if cfg.get("payment_note") and not o.paid:
-            lines.append(str(cfg["payment_note"]))
-        return "\n".join(lines)
+            head = (f"✅ {hi}" + (f"заказ {n} принят и уже готовится!" if food else f"заказ {n} подтверждён!"))
+        lines = [head[:2] + head[2:3].upper() + head[3:] if not name else head, ""] + _receipt_lines(o, cfg, ky)
+        extra = _where_when(o, cfg, ky)
+        pay = _pay_line(o, cfg, ky)
+        if pay:
+            extra.append(pay)
+        note = _client_note(o)
+        if note:
+            extra.append(("📝 Каалоо" if ky else "📝 Пожелания") + f": {note}")
+        if extra:
+            lines += [""] + extra
+        if cfg.get("payment_note") and not getattr(o, "paid", False):
+            lines += ["", str(cfg["payment_note"]).strip()]
+        return "\n".join(lines).strip()
     if status == "packed" and o.delivery_type == "pickup":
-        return (_lead(hello, f"заказ {n} готов, можно забирать")
-                + (f": {cfg.get('pickup_address')}" if cfg.get("pickup_address") else "") + ".")
+        addr = str(cfg.get("pickup_address") or "").strip()
+        if ky:
+            lines = [f"🥡 {hi}{n} заказыңыз даяр — алып кетсеңиз болот!"]
+        else:
+            lines = [f"🥡 {hi}" + ("з" if name else "З") + f"аказ {n} " + ("готов" if food else "собран")
+                     + " — можно забирать!"]
+        if addr:
+            lines.append(f"📍 {addr}")
+        pay = _pay_line(o, cfg, ky, due=True)
+        if pay:
+            lines.append(pay)
+        return "\n".join(lines)
     if status == "delivering":
-        return (_lead(hello, f"заказ {n} передан курьеру")
-                + (f", ждите {o.delivery_when}" if o.delivery_when else "") + ". Если планы изменились — напишите.")
+        if ky:
+            lines = [f"🛵 {hi}{n} заказыңыз жолдо!"]
+            if o.delivery_when:
+                lines.append(f"Курьер алып барат: {o.delivery_when}")
+        else:
+            lines = [f"🛵 {hi}" + ("з" if name else "З") + f"аказ {n} уже в пути!"]
+            if o.delivery_when:
+                lines.append(f"Курьер привезёт {o.delivery_when}" if o.delivery_when.lower().startswith(("к ", "в ", "через", "до ", "после"))
+                             else f"Курьер привезёт: {o.delivery_when}")
+        pay = _pay_line(o, cfg, ky, due=True)
+        if pay:
+            lines.append(pay)
+        lines.append("Бир нерсе өзгөрсө — ушул жерге жазыңыз." if ky else "Если что-то изменилось — напишите сюда.")
+        return "\n".join(lines)
+    if status == "done":
+        where = f" «{company}»" if company else ""
+        if food:
+            return (f"🍽 Аш болсун{', ' + name if name else ''}! {where.strip()} тандаганыңыз үчүн рахмат, дагы күтөбүз 🙏".replace("!  ", "! ")
+                    if ky else f"🍽 Приятного аппетита{', ' + name if name else ''}! Спасибо, что выбрали нас{where}. Будем рады видеть снова 🙏")
+        return (f"🙏 {hi}сатып алганыңыз үчүн рахмат! Суроо болсо — жазыңыз." if ky
+                else f"🙏 {hi}" + ("с" if name else "С") + f"пасибо за покупку{where}! Если будут вопросы — пишите.")
     return ""
+
+
+def _order_lang(db: Session, o: Order, contact, cfg: Dict[str, Any]) -> str:
+    """Язык сообщения: как клиент пишет в мессенджере; заказ со звонка — как он говорил на звонке."""
+    mode = str(cfg.get("lang") or "auto")
+    if mode in ("ru", "ky"):
+        return mode
+    if o.channel in ("call", "wa_call"):
+        try:
+            from backend.models.sip_gateway import SipCall
+            from backend.websockets.live_language import is_kyrgyz_speech
+            call = order_call(db, o)
+            row = db.query(SipCall).filter(SipCall.id == call["id"]).first() if call else None
+            turns = [t for t in ((row.transcript if row is not None else None) or [])
+                     if isinstance(t, dict) and t.get("role") == "user"]
+            if turns:
+                ky = sum(1 for t in turns if is_kyrgyz_speech(t.get("text") or ""))
+                return "ky" if ky >= max(2, len(turns) // 3) else "ru"
+        except Exception as e:
+            logger.info(f"[ORDERS] язык по звонку не определён: {e}")
+            db.rollback()
+    try:
+        from backend.services.automations import client_lang
+        return client_lang(db, contact.id) if contact is not None else "ru"
+    except Exception:
+        return "ru"
+
+
+def _company_name(db: Session, user) -> str:
+    try:
+        from backend.models.agent_config import AgentConfig
+        ag = db.query(AgentConfig).filter(AgentConfig.user_id == user.id).order_by(AgentConfig.created_at.asc()).first()
+        name = (getattr(ag, "brand_company_name", None) or "").strip() if ag is not None else ""
+        return (name or (getattr(user, "company_name", None) or "")).strip()[:60]
+    except Exception:
+        return (getattr(user, "company_name", None) or "").strip()[:60]
 
 
 def _claim_notified(db: Session, order_id, status: str) -> bool:
@@ -675,7 +1190,7 @@ def _claim_notified(db: Session, order_id, status: str) -> bool:
 
 
 async def notify_client_status(owner_id, order_id, status: str) -> bool:
-    """Клиенту в его последний мессенджер: принят / готов к выдаче / передан курьеру. Своя сессия БД."""
+    """Клиенту в его последний мессенджер: принят / готов к выдаче / в пути / выдан. Своя сессия БД."""
     if status not in NOTIFY_ON:
         return False
     from backend.db.session import SessionLocal
@@ -691,11 +1206,12 @@ async def notify_client_status(owner_id, order_id, status: str) -> bool:
         cfg = get_settings(db, user.id)
         if not cfg.get("notify_client"):
             return False
-        msg = client_message(o, status, cfg, is_food(user))
-        if not msg:
-            return False
         contact = db.query(AgentContact).filter(AgentContact.id == o.contact_id).first()
-        if contact is None or not _claim_notified(db, o.id, status):
+        if contact is None:
+            return False
+        msg = client_message(o, status, cfg, is_food(user), lang=_order_lang(db, o, contact, cfg),
+                             name=client_first_name(o, contact), company=_company_name(db, user))
+        if not msg or not _claim_notified(db, o.id, status):
             return False
         return await send_to_client(db, user, contact, msg)
     except Exception as e:
@@ -704,6 +1220,49 @@ async def notify_client_status(owner_id, order_id, status: str) -> bool:
         return False
     finally:
         db.close()
+
+
+OWNER_ITEMS_MAX = 15
+
+
+def owner_order_text(o: Order, pay_first: bool = False) -> str:
+    """Заказ бота владельцу в Telegram: позиции столбиком с суммой, итог, доставка, оплата (04.12.2026 — раньше
+    позиции шли одной строкой «а; б; в и ещё 2», без цен и без способа оплаты)."""
+    items = list(o.items or [])
+    rows = []
+    for it in items[:OWNER_ITEMS_MAX]:
+        qty = int(it.get("qty") or 1)
+        var = ", ".join(x for x in (it.get("size"), it.get("color")) if x)
+        line = f"• {it.get('title')}" + (f" ({var})" if var else "") + (f" × {qty}" if qty > 1 else "")
+        price = float(it.get("price") or 0)
+        rows.append(line + (f": {money(price * qty)}" if price else ""))
+    if len(items) > OWNER_ITEMS_MAX:
+        rows.append(f"• и ещё {len(items) - OWNER_ITEMS_MAX}")
+    total = f"Итого: {money(o.total)}"
+    if o.delivery_fee:
+        total += f" (доставка {money(o.delivery_fee)})"
+    if o.delivery_type == "pickup":
+        how = "Самовывоз"
+    else:
+        how = "Доставка" + (f": {o.address}" if o.address else "")
+    if o.delivery_when:
+        how += f", {o.delivery_when}"
+    pay = PAYMENT_TITLES.get(o.payment_method or "")
+    head = "📞 Заказ со звонка" if (getattr(o, "channel", None) or "") in ("call", "wa_call") else "🛍 Бот оформил заказ"
+    lines = [f"**{head} № {o.number}**",
+             f"{o.client_name or 'Клиент'}" + (f" · {o.client_phone}" if o.client_phone else ""),
+             "", *rows, total, how]
+    online_unpaid = (o.payment_method or "") in ("qr", "transfer") and not o.paid
+    if pay:
+        lines.append(f"Оплата: {pay}" + (" (оплачен)" if o.paid else (" — ждём чек, агент проверит сам" if online_unpaid else "")))
+    if o.note:
+        lines.append(f"Комментарий: {o.note[:300]}")
+    if online_unpaid and pay_first:
+        # 05.12.2026, Суши Юми: «сначала оплата, потом заказ уходит» — кухня увидит заказ после проверки чека
+        lines += ["", "Кухня увидит заказ после оплаты — придёт сообщение «оплачен по чеку»."]
+    else:
+        lines += ["", "Подтвердите заказ в кабинете → «Заказы»."]
+    return "\n".join(lines)
 
 
 async def notify_owner_new_order(owner_id, order_id) -> bool:
@@ -716,15 +1275,7 @@ async def notify_owner_new_order(owner_id, order_id) -> bool:
         agent = _first_agent(db, owner_id)
         if o is None or agent is None:
             return False
-        how = "самовывоз" if o.delivery_type == "pickup" else ("доставка" + (f": {o.address}" if o.address else ""))
-        lines = [f"**🛍 Бот оформил заказ № {o.number}**",
-                 f"{o.client_name or 'Клиент'}" + (f" · {o.client_phone}" if o.client_phone else ""),
-                 items_text(o.items or [], 6), f"Сумма: {money(o.total)} · {how}"
-                 + (f", {o.delivery_when}" if o.delivery_when else ""),
-                 "Подтвердите заказ в кабинете → «Заказы»."]
-        if o.note:
-            lines.insert(3, f"Комментарий: {o.note[:200]}")
-        return await _send(agent, db, "\n".join(lines))
+        return await _send(agent, db, owner_order_text(o, bool(get_settings(db, owner_id).get("pay_first"))))
     except Exception as e:
         logger.warning(f"[ORDERS] owner notify failed: {e}")
         return False

@@ -139,7 +139,7 @@ STAFF_RULES = [
     # — каталог (вид записи проверяет сам эндпоинт: сотрудник меняет только позиции каталога) —
     _rule("GET POST", r"^/api/agent/knowledge/?$", "catalog"),
     _rule("PUT DELETE", r"^/api/agent/knowledge/[^/]+/?$", "catalog"),
-    _rule("POST", r"^/api/agent/knowledge/(bulk|products/batch|collections/set|collections/rename)/?$", "catalog"),
+    _rule("POST", r"^/api/agent/knowledge/(bulk|products/batch|products/import-table|products/import-file|products/import-url|collections/set|collections/rename|import|import/preview)/?$", "catalog"),
     _rule("DELETE", r"^/api/agent/knowledge/gaps/[^/]+/?$", "catalog"),
     # — онлайн-запись —
     _rule("GET", r"^/api/booking/(overview|slots|resources)/?$", "booking", "booking_setup"),

@@ -474,6 +474,8 @@ def build_business_block(agent_config, db=None) -> str:
         if mods.get("orders"):
             from backend.services.order_tools import PROMPT_BLOCK as ORDERS_BLOCK
             block += ORDERS_BLOCK
+            from backend.services import order_service as _osvc
+            block += _osvc.delivery_text(_osvc.get_settings(db, user.id))   # цена доставки по районам, минимум
         return block
     except Exception as e:
         logger.warning(f"[PROMPT] business block skipped: {e}")
