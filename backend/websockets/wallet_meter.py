@@ -23,6 +23,14 @@ from backend.websockets.call_log import CallLogRecorder
 logger = get_logger(__name__)
 
 WATCH_SEC = 10
+# Разговоры, идущие сейчас в этом воркере, по владельцу (аудит 05.12.2026): каждый сторож сравнивал стоимость
+# ТОЛЬКО своего разговора с балансом на своём старте — пять параллельных исходящих по 3 минуты при балансе на
+# 3 минуты уводили кошелёк в −4× баланса, а OpenAI/Google и оператору платформа уже заплатила. Теперь сторож
+# вычитает текущую стоимость остальных разговоров владельца, а законченный разговор уменьшает стартовый баланс
+# остальных на своё списание. Только в пределах воркера (разговоры в других воркерах не видны).
+_LIVE: "dict" = {}
+CHARGE_RETRIES = (1.0, 3.0)
+STALE_SEC = 2 * 3600
 # За столько секунд до конца баланса агенту велят вежливо закончить разговор (звонок e5e932f4: трубку
 # положили посреди «Сейчас посмотрю», клиент не понял, что случилось).
 WRAP_UP_SEC = 35
@@ -80,10 +88,38 @@ class WalletMeter:
     def start(self, websocket) -> None:
         self.started_at = time.monotonic()
         if not self.free:
+            _LIVE.setdefault(str(self.user_id), set()).add(self)
             self._task = asyncio.create_task(self._watch(websocket))
 
     def elapsed(self) -> float:
         return 0.0 if self.started_at is None else time.monotonic() - self.started_at
+
+    def running_cost(self) -> int:
+        """Стоимость этого разговора на сейчас, тыйын."""
+        from backend.services.wallet_service import cost_tyiyn
+        return cost_tyiyn(self.engine, self.elapsed(), self.outbound) if self.started_at is not None else 0
+
+    def others_cost(self) -> int:
+        """Текущая стоимость остальных разговоров этого владельца в воркере."""
+        peers = _LIVE.get(str(self.user_id), set())
+        for m in list(peers):
+            if m.elapsed() > STALE_SEC:  # разговор, который так и не закончился корректно, — не учитываем
+                peers.discard(m)
+        return sum(m.running_cost() for m in list(peers) if m is not self)
+
+    def available(self) -> int:
+        """Сколько из стартового баланса осталось на этот разговор."""
+        return self.balance - self.others_cost()
+
+    def _leave(self, charged: int) -> None:
+        peers = _LIVE.get(str(self.user_id))
+        if peers is None:
+            return
+        peers.discard(self)
+        for m in peers:
+            m.balance -= max(0, charged)  # их баланс прочитан до этого списания
+        if not peers:
+            _LIVE.pop(str(self.user_id), None)
 
     async def _watch(self, websocket) -> None:
         from backend.services.wallet_service import cost_tyiyn
@@ -91,7 +127,7 @@ class WalletMeter:
             while True:
                 await asyncio.sleep(WATCH_SEC)
                 if (not self._warned and self.on_low is not None
-                        and cost_tyiyn(self.engine, self.elapsed() + WRAP_UP_SEC, self.outbound) >= self.balance):
+                        and cost_tyiyn(self.engine, self.elapsed() + WRAP_UP_SEC, self.outbound) >= self.available()):
                     self._warned = True
                     log = CallLogRecorder.current()
                     if log is not None:
@@ -101,14 +137,15 @@ class WalletMeter:
                         await self.on_low()
                     except Exception as exc:
                         logger.warning(f"[WALLET] wrap-up hint failed: {exc}")
-                if cost_tyiyn(self.engine, self.elapsed() + WATCH_SEC / 2, self.outbound) < self.balance:
+                if cost_tyiyn(self.engine, self.elapsed() + WATCH_SEC / 2, self.outbound) < self.available():
                     continue
                 self.stopped_by_wallet = True
                 log = CallLogRecorder.current()
                 if log is not None:
                     log.add("wallet", f"Баланс кошелька исчерпан через {self.elapsed():.0f} с — разговор завершён",
                             level="warning")
-                logger.warning(f"[WALLET] user {self.user_id}: balance exhausted after {self.elapsed():.0f}s, closing")
+                logger.warning(f"[WALLET] user {self.user_id}: balance exhausted after {self.elapsed():.0f}s, closing"
+                               f" (other live calls cost {self.others_cost() / 100:.2f} KGS)")
                 try:
                     await websocket.send_json({"type": "error", "error": {
                         "code": "WALLET_EMPTY", "message": EMPTY_MESSAGE, "requires_payment": True}})
@@ -130,6 +167,7 @@ class WalletMeter:
         if self._task is not None:
             self._task.cancel()
         if self.started_at is None or not self.user_id:
+            self._leave(0)
             return
         seconds = self.elapsed()
 
@@ -144,11 +182,21 @@ class WalletMeter:
             finally:
                 db.close()
 
-        try:
-            self.charged, balance_after = await asyncio.to_thread(run)
-        except Exception as exc:
-            logger.error(f"[WALLET] charge failed for user {self.user_id} ({seconds:.0f}s, {self.engine}): {exc}")
-            return
+        # Сбой базы при списании раньше молча терял деньги за разговор — повторяем (аудит 05.12.2026)
+        balance_after = 0
+        for attempt in range(len(CHARGE_RETRIES) + 1):
+            try:
+                self.charged, balance_after = await asyncio.to_thread(run)
+                break
+            except Exception as exc:
+                if attempt < len(CHARGE_RETRIES):
+                    logger.warning(f"[WALLET] charge failed for user {self.user_id}, retry: {exc}")
+                    await asyncio.sleep(CHARGE_RETRIES[attempt])
+                    continue
+                logger.error(f"[WALLET] charge failed for user {self.user_id} ({seconds:.0f}s, {self.engine}): {exc}")
+                self._leave(self.running_cost())
+                return
+        self._leave(self.charged)
         log = CallLogRecorder.current()
         if log is not None and self.charged:
             log.add("wallet", f"Списано с кошелька {self.charged / 100:.2f} сом за {seconds:.0f} с "

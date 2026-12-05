@@ -831,6 +831,31 @@ async def run_gemini_live_session(websocket: WebSocket, assistant, db: Session, 
     connect_ms = int((time.monotonic() - t_start) * 1000)
 
     session_id = getattr(assistant, "sip_session_id", None) or client.session_id
+    try:
+        await _start_gemini_live(websocket, client, assistant, db, client_id, telephony, voice, greeting,
+                                 session_id, connect_ms)
+    except Exception:
+        # Сбой до разговора (база, браузер отвалился): иначе сессия Google оставалась открытой и
+        # тарифицировалась, а платить за неё было некому (аудит 05.12.2026).
+        try:
+            await client.close()
+        except Exception:
+            pass
+        raise
+    call_log = CallLogRecorder.current()
+    session = GeminiLiveVoiceSession(websocket, assistant, client, db, client_id, telephony, call_log)
+    release_connection(db, f"gemini-live {client_id}")  # разговор идёт без открытой транзакции
+    if meter is not None:
+        meter.start(websocket)
+        session.on_session_end = lambda: meter.finish(session_id)
+    await session.run()
+    if meter is not None:
+        await meter.finish(session_id)
+
+
+async def _start_gemini_live(websocket, client, assistant, db, client_id: str, telephony: bool, voice: str,
+                             greeting: str, session_id: str, connect_ms: int) -> None:
+    """Запись диалога, журнал звонка и connection_status — до разговора."""
     client.conversation_record_id = await asyncio.to_thread(_create_conversation_record, db, assistant, session_id)
     voice = client.voice_used or voice   # после отката на gemini-3.8-live голос библиотеки заменён классическим
 
@@ -901,12 +926,3 @@ async def run_gemini_live_session(websocket: WebSocket, assistant, db: Session, 
     })
     _log(f"session {client_id} started on Gemini Live in {connect_ms}ms: assistant={assistant.id} '{assistant.name}' "
          f"voice={voice} telephony={telephony} functions={client.enabled_functions}")
-
-    session = GeminiLiveVoiceSession(websocket, assistant, client, db, client_id, telephony, call_log)
-    release_connection(db, f"gemini-live {client_id}")  # разговор идёт без открытой транзакции
-    if meter is not None:
-        meter.start(websocket)
-        session.on_session_end = lambda: meter.finish(session_id)
-    await session.run()
-    if meter is not None:
-        await meter.finish(session_id)

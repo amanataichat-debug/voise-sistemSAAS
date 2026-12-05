@@ -346,12 +346,17 @@ def _affordable_seconds(user, limit: int) -> int:
     from backend.services.wallet_service import is_free_user, tyiyn_per_minute
 
     try:
-        if is_free_user(user) or (user.credits_balance or 0) >= CreditService.MIN_PRECHECK_BALANCE * 5:
+        if is_free_user(user):
             return limit
         per_min = tyiyn_per_minute("gemini_live")
         if per_min <= 0:
             return limit
-        return int(max(60, min(limit, ov.wallet_tyiyn(user) / per_min * 60)))
+        # Тот баланс, которого хватит на дольше (charge_voice_minutes платит тем, которого хватает целиком)
+        wallet_sec = ov.wallet_tyiyn(user) / per_min * 60
+        credit_sec = (user.credits_balance or 0) / max(1, ov.voice_credits(60)) * 60
+        if (user.credits_balance or 0) < CreditService.MIN_PRECHECK_BALANCE:
+            credit_sec = 0
+        return int(max(60, min(limit, max(wallet_sec, credit_sec))))
     except Exception:
         return limit
 

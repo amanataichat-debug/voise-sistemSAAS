@@ -273,7 +273,7 @@ def split_refined(raw: str) -> Tuple[str, List[str]]:
 
 async def _complete(db, user, messages: List[Dict[str, str]], *, temperature: float, note: str) -> str:
     from backend.models.user import User
-    from backend.services.credit_service import CreditService
+    from backend.services.credit_service import CreditService, usage_cost_usd
     from backend.services.openrouter_client import get_openrouter_client
 
     fresh = db.query(User).filter(User.id == user.id).first()
@@ -290,7 +290,8 @@ async def _complete(db, user, messages: List[Dict[str, str]], *, temperature: fl
     usage = resp.get("usage") or {}
     try:
         CreditService.charge(db, user.id, MODEL, int(usage.get("prompt_tokens") or 0),
-                             int(usage.get("completion_tokens") or 0), ref_type="instruction_builder", notes=note)
+                             int(usage.get("completion_tokens") or 0), ref_type="instruction_builder", notes=note,
+                             cost_usd=usage_cost_usd(usage))
     except Exception as e:
         db.rollback()
         logger.warning(f"[INSTR-BUILDER] charge failed: {e}")

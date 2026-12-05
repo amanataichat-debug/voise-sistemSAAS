@@ -192,6 +192,17 @@ class WalletService:
             db.rollback()
             return 0, 0
         amount = cost_tyiyn(engine, seconds, outbound)
+        if is_free_user(user) and amount > 0:
+            # Аудит 05.12.2026: разговоры бесплатных аккаунтов (админ, свой агент платформы) нигде не
+            # записывались — платформа платила OpenAI/Google и оператору, а сколько, никто не видел. Пишем
+            # строку на 0 сом с секундами и ценой по тарифу: баланс не меняется, расход виден в истории.
+            cls._add(db, user, WalletTransactionType.CHARGE, 0, engine=engine, seconds=int(round(seconds)),
+                     session_id=(session_id or None) and str(session_id)[:100],
+                     assistant_id=assistant_id and str(assistant_id), channel=channel,
+                     note=f"Бесплатный аккаунт: по тарифу {amount / 100:.2f} сом"
+                          + (" (исходящий: голос + оператор)" if outbound else ""))
+            db.commit()
+            return 0, int(user.wallet_balance or 0)
         if is_free_user(user) or amount <= 0:
             balance = int(user.wallet_balance or 0)
             db.rollback()

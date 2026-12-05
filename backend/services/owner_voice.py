@@ -1828,7 +1828,7 @@ async def run_orchestrator_task(kind: str, request: str, agent, user, db,
     from backend.services.agent_orchestrator import _extract_usage
     from backend.services.agent_prompts import build_orchestrator_prompt, build_time_block
     from backend.services.agent_tools import build_chat_tools, execute_tool
-    from backend.services.credit_service import CreditService
+    from backend.services.credit_service import CreditService, usage_cost_usd
     from backend.services.openrouter_client import get_openrouter_client
 
     request = (request or "").strip()
@@ -1860,6 +1860,7 @@ async def run_orchestrator_task(kind: str, request: str, agent, user, db,
         except Exception:
             pass
     total_prompt = total_completion = 0
+    total_cost = 0.0  # реальная цена у OpenRouter ($)
     used: List[str] = []
     final_text = ""
     iteration = 0
@@ -1871,6 +1872,7 @@ async def run_orchestrator_task(kind: str, request: str, agent, user, db,
             p_tok, c_tok = _extract_usage(response)
             total_prompt += p_tok
             total_completion += c_tok
+            total_cost += usage_cost_usd(response.get("usage"))
             msg = response["choices"][0]["message"]
             tool_calls = msg.get("tool_calls") or []
             if not tool_calls:
@@ -1907,7 +1909,8 @@ async def run_orchestrator_task(kind: str, request: str, agent, user, db,
             try:
                 CreditService.charge_owner(db, user, model_slug=model, prompt_tokens=total_prompt,
                                            completion_tokens=total_completion, ref_type="voice_chat",
-                                           ref_id=agent.id, notes=f"voice {kind}: iterations {iteration}")
+                                           ref_id=agent.id, notes=f"voice {kind}: iterations {iteration}",
+                                           cost_usd=total_cost)
             except Exception as exc:
                 logger.error(f"[OWNER-VOICE] charge failed: {exc}", exc_info=True)
     return {"ok": True, "answer": _clip_answer(final_text), "tools": used}
@@ -1973,8 +1976,16 @@ def charge_voice_minutes(db, user, agent, seconds: float) -> int:
 
     if not seconds or seconds <= 0:
         return 0
+    from backend.services.wallet_service import cost_tyiyn
     try:
-        if wallet_tyiyn(user) > 0:
+        # Аудит 05.12.2026: предел разговора считался по кредитам, а платили кошельком — кошелёк на 1 сом
+        # и много кредитов давали 20 минут, и кошелёк уходил в минус. Теперь платит тот баланс, которого
+        # хватает целиком (кошелёк первым); не хватает ни одного — как раньше, кошелёк, если в нём что-то есть.
+        wallet = wallet_tyiyn(user)
+        credits = int(getattr(user, "credits_balance", 0) or 0)
+        use_wallet = (wallet >= cost_tyiyn("gemini_live", seconds)
+                      or (wallet > 0 and credits < voice_credits(seconds)))
+        if use_wallet:
             amount, _ = WalletService.charge_call(db, user.id, engine="gemini_live", seconds=seconds,
                                                   channel="owner_voice")
             return amount

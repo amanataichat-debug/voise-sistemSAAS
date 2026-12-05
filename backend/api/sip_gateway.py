@@ -323,6 +323,14 @@ def _sweep_stale_calls(db: Session, gateway_id: str) -> None:
 # SIP_IDLE_HANGUP_SECONDS. 0 = выключено.
 SIP_MAX_CALL_SECONDS = int(os.getenv("SIP_MAX_CALL_SECONDS", "1500"))
 SIP_IDLE_HANGUP_SECONDS = int(os.getenv("SIP_IDLE_HANGUP_SECONDS", "150"))
+# Аудит 05.12.2026: сторож тишины считал речью и самого агента — на автоответчике / пустой линии агент
+# говорит сам с собой, и звонок шёл до 150 с тишины, а то и до предела 25 мин (минута голоса + минута
+# оператора, у бесплатных аккаунтов — за счёт платформы). Теперь отдельно по речи КЛИЕНТА:
+#   • исходящий, а собеседник за SIP_OUTBOUND_FIRST_WORDS_SECONDS не сказал ни слова — кладём трубку;
+#   • клиент молчит SIP_CALLER_IDLE_SECONDS подряд (говорит только агент) — кладём трубку.
+# 0 = выключено.
+SIP_OUTBOUND_FIRST_WORDS_SECONDS = int(os.getenv("SIP_OUTBOUND_FIRST_WORDS_SECONDS", "45"))
+SIP_CALLER_IDLE_SECONDS = int(os.getenv("SIP_CALLER_IDLE_SECONDS", "90"))
 
 
 async def _safe_wrap_up(fn, call_id: str) -> None:
@@ -332,8 +340,28 @@ async def _safe_wrap_up(fn, call_id: str) -> None:
         logger.warning(f"[SIP-MEDIA] call {call_id}: wrap-up failed: {exc}")
 
 
+def watchdog_reason(transcript: CallTranscript, started: float, now: float, outbound: bool = False):
+    """Причина положить трубку по тишине / длительности: (код, текст для журнала) или None."""
+    user_spoke = bool(getattr(transcript, "user_spoke", False))
+    last_user_at = getattr(transcript, "last_user_at", None) or now
+    if SIP_MAX_CALL_SECONDS and now - started > SIP_MAX_CALL_SECONDS:
+        return "max_duration", f"Звонок длится дольше {SIP_MAX_CALL_SECONDS // 60} мин — бэкенд завершает его"
+    if SIP_IDLE_HANGUP_SECONDS and now - transcript.last_activity_at > SIP_IDLE_HANGUP_SECONDS:
+        return "idle_silence", f"На линии {SIP_IDLE_HANGUP_SECONDS} с никто не говорит — бэкенд завершает звонок"
+    if (outbound and SIP_OUTBOUND_FIRST_WORDS_SECONDS and not user_spoke
+            and now - started > SIP_OUTBOUND_FIRST_WORDS_SECONDS):
+        return ("no_caller_speech",
+                f"Исходящий: собеседник {SIP_OUTBOUND_FIRST_WORDS_SECONDS} с не сказал ни слова (автоответчик, "
+                "пустая линия) — бэкенд завершает звонок")
+    if (SIP_CALLER_IDLE_SECONDS and user_spoke
+            and now - last_user_at > SIP_CALLER_IDLE_SECONDS):
+        return ("caller_silent",
+                f"Клиент молчит {SIP_CALLER_IDLE_SECONDS} с, говорит только агент — бэкенд завершает звонок")
+    return None
+
+
 async def _call_watchdog(socket: HandlerSocket, transcript: CallTranscript, call_id: str,
-                         limit_sec: int = 0) -> None:
+                         limit_sec: int = 0, outbound: bool = False) -> None:
     """limit_sec — длительность звонка из настроек агента (services/call_limits.py): за WRAP_UP_BEFORE_SEC агент
     закругляется сам, через HARD_GRACE_SEC после предела трубку кладёт код."""
     from backend.services import call_limits
@@ -357,12 +385,10 @@ async def _call_watchdog(socket: HandlerSocket, transcript: CallTranscript, call
             reason = "time_limit"
             text = (f"Предел длительности звонка {limit_sec // 60} мин: агент не завершил разговор сам — "
                     f"бэкенд кладёт трубку")
-        elif SIP_MAX_CALL_SECONDS and now - started > SIP_MAX_CALL_SECONDS:
-            reason = "max_duration"
-            text = f"Звонок длится дольше {SIP_MAX_CALL_SECONDS // 60} мин — бэкенд завершает его"
-        elif SIP_IDLE_HANGUP_SECONDS and now - transcript.last_activity_at > SIP_IDLE_HANGUP_SECONDS:
-            reason = "idle_silence"
-            text = f"На линии {SIP_IDLE_HANGUP_SECONDS} с никто не говорит — бэкенд завершает звонок"
+        else:
+            found = watchdog_reason(transcript, started, now, outbound)
+            if found:
+                reason, text = found
         if reason is None:
             continue
         logger.warning(f"[SIP-MEDIA] call {call_id}: watchdog {reason}")
@@ -738,7 +764,8 @@ async def sip_media(
     if limit_sec:
         call_log.add("session", f"Предел длительности звонка: {limit_sec // 60} мин "
                                 f"({'WhatsApp' if channel == 'whatsapp' else 'обычный звонок'}, настройки агента)")
-    watchdog = asyncio.create_task(_call_watchdog(socket, transcript, call_id, limit_sec))
+    watchdog = asyncio.create_task(_call_watchdog(socket, transcript, call_id, limit_sec,
+                                                  outbound=direction == "outbound"))
     # Подготовка звонка (номер, ассистент, знания, клиент) закончена — соединение БД обратно в пул
     # (иначе оно «idle in transaction» весь звонок). Хендлер возьмёт его снова, если понадобится.
     release_connection(db, f"sip call {call_id}")

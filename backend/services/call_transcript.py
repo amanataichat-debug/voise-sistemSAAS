@@ -28,6 +28,10 @@ class CallTranscript:
         # Последняя речь любой стороны (текст стенограммы): сторож тишины звонка
         # кладёт трубку, если на линии давно никто не говорит (api/sip_gateway.py).
         self.last_activity_at = self.started
+        # Последняя речь КЛИЕНТА: агент, который говорит сам с собой (автоответчик, пустая линия), сторож
+        # тишины не обманывает (аудит 05.12.2026). user_spoke — сказал ли собеседник хоть слово.
+        self.last_user_at = self.started
+        self.user_spoke = False
 
     # ------------------------------------------------------------------ input
     def add(self, role: str, text: Optional[str], merge: bool = False) -> None:
@@ -35,6 +39,8 @@ class CallTranscript:
         text = text or ""
         if text.strip():
             self.last_activity_at = time.time()
+            if role == "user":
+                self._caller_spoke()
         if merge and self.turns and self.turns[-1]["role"] == role:
             self.turns[-1]["text"] += text
             return
@@ -48,6 +54,10 @@ class CallTranscript:
         if text and text.strip():
             self.turns.append({"role": "assistant", "text": text.strip(), "t": 0.0})
 
+    def _caller_spoke(self) -> None:
+        self.last_user_at = time.time()
+        self.user_spoke = True
+
     def _flush_assistant(self) -> None:
         if self._pending_assistant.strip():
             self.add("assistant", self._pending_assistant)
@@ -58,6 +68,8 @@ class CallTranscript:
         if mtype in ("input.transcription", "output.transcription") and any(
                 isinstance(data.get(k), str) and data.get(k).strip() for k in ("transcript", "text", "delta")):
             self.last_activity_at = time.time()
+            if mtype == "input.transcription":
+                self._caller_spoke()
         if mtype == "input.transcription":
             # Fish/Eleven шлют готовую фразу; Gemini — промежуточные куски (у него есть *.complete)
             if "transcript" in data:
