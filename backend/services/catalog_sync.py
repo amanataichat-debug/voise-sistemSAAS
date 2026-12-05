@@ -74,14 +74,11 @@ def sync_one(db, agent) -> Dict[str, Any]:
     if not url:
         return {"error": "Ссылка на таблицу не сохранена"}
     try:
-        try:
-            rows = sheets_leads.fetch_public_sheet(url)
-            products = sheets_leads.rows_to_products(rows)
-        except sheets_leads.SheetError:
-            sheet_id = sheets_leads.parse_sheet_id(url)
-            if not (sheet_id and sheets_leads.service_account_email()):
-                raise
-            products = sheets_leads.read_catalog(sheet_id)
+        # Тот же разбор, что ручная загрузка в каталоге (services/catalog_import.py): лист из ссылки (gid)
+        # или вся таблица, строка подписей, разделы-заголовки → коллекции; закрытая таблица — служебный аккаунт.
+        from backend.services import catalog_import
+        _title, sheets = catalog_import.fetch_google(url)
+        products = catalog_import.parse_sheets(sheets)["products"]
         result = sheets_leads.import_catalog(db, agent, agent.user_id, products, hide_missing=True)
         _remember_collections(agent, products)
         s.update({"last_at": _now().isoformat(), "last_result": {**result, "total": len(products)}})
