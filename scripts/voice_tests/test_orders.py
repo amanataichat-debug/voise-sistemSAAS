@@ -67,15 +67,64 @@ check("самовывоз: собран → выдан (без «в пути»)"
 o.status = "done"
 check("выдан — дальше шагов нет", osvc.next_status(o) is None)
 msg = osvc.client_message(_O(), "confirmed", dict(osvc.DEFAULT_SETTINGS, payment_note="Mbank +996 700 000 000"))
-check("клиенту: «принят», номер, состав с регистром, сумма, адрес, оплата",
-      msg.startswith("Асель, ваш заказ № 1024 принят: Шуба норковая (L, чёрный)") and "45 300 сом" in msg
-      and "ул. Киевская 95" in msg and "Mbank" in msg, msg)
+check("клиенту: «принят», номер, состав столбиком с ценой, итог, адрес, оплата",
+      msg.startswith("✅ Асель, заказ № 1024 подтверждён!") and "• Шуба норковая (L, чёрный): 45 000 сом" in msg
+      and "Доставка: 300 сом" in msg and "Итого: 45 300 сом" in msg
+      and "📍 ул. Киевская 95" in msg and "Mbank" in msg, msg)
+msg = osvc.client_message(_O(), "confirmed", osvc.DEFAULT_SETTINGS, name="Азиз")
+check("имя — то, что передали (одно на все сообщения), а не из заказа",
+      msg.startswith("✅ Азиз, заказ № 1024") and "Асель" not in msg, msg)
+msg = osvc.client_message(_O(), "confirmed", osvc.DEFAULT_SETTINGS, name="")
+check("без имени — без обращения", msg.startswith("✅ Заказ № 1024"), msg)
+msg = osvc.client_message(_O(), "confirmed", osvc.DEFAULT_SETTINGS, food=True)
+check("еда: «принят и уже готовится»", "принят и уже готовится" in msg, msg)
+msg = osvc.client_message(_O(delivery_fee=0, total=45000), "confirmed",
+                          dict(osvc.DEFAULT_SETTINGS, delivery_note="Яндекс Доставка, оплата курьеру"))
+check("доставка 0 + условия — условия, а не «бесплатно»",
+      "Доставка: Яндекс Доставка, оплата курьеру" in msg and "бесплатно" not in msg, msg)
+msg = osvc.client_message(_O(source="bot", note="без соуса · Оформлен по согласию клиента в конце звонка — сверьте с записью"),
+                          "confirmed", osvc.DEFAULT_SETTINGS)
+check("пожелания клиента — да, служебная пометка — нет", "без соуса" in msg and "сверьте" not in msg, msg)
+msg = osvc.client_message(_O(), "confirmed", osvc.DEFAULT_SETTINGS, lang="ky", name="Азиз")
+check("по-кыргызски: «кабыл алынды», «Жалпы»", "кабыл алынды" in msg and "Жалпы: 45 300 сом" in msg, msg)
 msg = osvc.client_message(_O(client_name=None, delivery_type="pickup"), "packed", dict(osvc.DEFAULT_SETTINGS, pickup_address="ТЦ Ала-Тоо"))
-check("клиенту: самовывоз готов, с адресом", msg == "Заказ № 1024 готов, можно забирать: ТЦ Ала-Тоо.", msg)
+check("клиенту: самовывоз готов, с адресом", msg.startswith("🥡 Заказ № 1024") and "можно забирать" in msg
+      and "📍 ТЦ Ала-Тоо" in msg and "К оплате: 45 300 сом" in msg, msg)
+check("доставка собрана — клиенту не пишем (напишем, когда курьер выехал)",
+      osvc.client_message(_O(), "packed", osvc.DEFAULT_SETTINGS) == "")
 msg = osvc.client_message(_O(), "delivering", osvc.DEFAULT_SETTINGS)
-check("клиенту: передан курьеру, ждать к сроку", "передан курьеру, ждите сегодня после 18:00" in msg, msg)
-check("о выдаче и отмене клиенту не пишем автоматически", osvc.client_message(_O(), "done", {}) == ""
-      and osvc.client_message(_O(), "cancelled", {}) == "")
+check("клиенту: в пути, курьер к сроку, к оплате", "уже в пути" in msg and "сегодня после 18:00" in msg
+      and "К оплате: 45 300 сом" in msg, msg)
+msg = osvc.client_message(_O(paid=True), "delivering", osvc.DEFAULT_SETTINGS)
+check("оплачен — «Оплачено», без «К оплате»", "Оплачено" in msg and "К оплате" not in msg, msg)
+msg = osvc.client_message(_O(), "done", osvc.DEFAULT_SETTINGS, food=True, company="Суши Юми")
+check("еда выдана — «Приятного аппетита» с названием", "Приятного аппетита" in msg and "Суши Юми" in msg, msg)
+check("об отмене клиенту не пишем автоматически", osvc.client_message(_O(), "cancelled", {}) == "")
+check("уведомления: принят, готов, в пути, выдан", set(osvc.NOTIFY_ON) == {"confirmed", "packed", "delivering", "done"})
+check("еда: «Принят» → «Готовится» → «Готов»", osvc.FOOD_TITLES["confirmed"] == "Готовится"
+      and osvc.FOOD_TITLES["packed"] == "Готов")
+
+
+class _C:
+    def __init__(self, name, memory=None):
+        self.name, self.memory = name, memory or {}
+
+
+c = _C("Клиент 0700123456")
+got = osvc.remember_order_name(c, "Азиз Токтогулов")
+check("имя из заказа запоминается в карточке без имени", c.name == "Азиз Токтогулов"
+      and c.memory.get("order_name") == "Азиз" and got == "Азиз Токтогулов")
+got = osvc.remember_order_name(c, "Азим")
+check("второй заказ: «Азим» вместо «Азиз» (распознавание) — в заказ идёт имя карточки",
+      c.name == "Азиз Токтогулов" and got == "Азиз Токтогулов", (c.name, got))
+got = osvc.remember_order_name(c, "Айгуль")
+check("совсем другое имя (заказ для другого) — как назвали, карточку не трогаем",
+      got == "Айгуль" and c.name == "Азиз Токтогулов", (c.name, got))
+check("в сообщениях — имя карточки, а не из заказа", osvc.client_first_name(_O(client_name="Азим"), c) == "Азиз")
+check("нет карточки — имя из заказа", osvc.client_first_name(_O(client_name="Асель Токтогулова"), None) == "Асель")
+check("похожие имена: Азим/Азиз, Айбек/Айбэк — да; Азиз/Айгуль, Али/Аля — нет",
+      osvc._close_names("Азим", "Азиз") and osvc._close_names("Айбек", "Айбэк")
+      and not osvc._close_names("Азиз", "Айгуль") and not osvc._close_names("Али", "Аля"))
 tg = osvc.owner_order_text(_O(items=[{"title": "Сет ЮМИ", "qty": 1, "price": 1340},
                                       {"title": "Coca-Cola 1 л", "qty": 2, "price": 120}],
                                total=1600, delivery_fee=0, client_phone="+996700123456", payment_method="qr",
